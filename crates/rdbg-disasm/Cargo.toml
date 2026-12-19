@@ -1,0 +1,10 @@
+[package]
+name = "rdbg-disasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "x86/x64 disassembly, CFG, call graph, xrefs, and pattern searchers for rdbg."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }
+iced-x86 = "1.21"

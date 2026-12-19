@@ -1,0 +1,19 @@
+@name Example
+@version 1.0
+@description Demo plugin: goto, tab, bottom, search, decompile, cmd, mcp, log, open are available in scripts.
+@disabled false
+@action Functions List
+tab functions
+@action Search Strings
+search ascii ""
+@action Sections View
+tab sections
+@action Decompile Cursor
+decompile
+@action PE Info via MCP
+mcp pe_info {}
+@action Registers In Console
+bottom console
+cmd regs
+@script
+log Example plugin loaded

@@ -1,0 +1,9 @@
+[package]
+name = "rdbg-pe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PE32/PE32+ binary parser, string extractor, and IOC analyzer for rdbg."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }

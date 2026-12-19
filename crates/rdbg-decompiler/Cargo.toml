@@ -1,0 +1,10 @@
+[package]
+name = "rdbg-decompiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "IR lifting, control-flow structuring, and C-like pseudocode emitter for rdbg."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }
+rdbg-disasm = { path = "../rdbg-disasm" }

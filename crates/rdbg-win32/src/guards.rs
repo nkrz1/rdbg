@@ -1,0 +1,138 @@
+use std::fs;
+
+use rdbg_core::{Address, ModuleInfo, Result};
+use rdbg_pe::PeImage;
+use windows_sys::Win32::Foundation::HANDLE;
+
+use crate::ffi;
+use crate::{ApiGuardReport, ApiGuardStatus};
+
+const GUARD_SPECS: &[(&str, &str, &[u8])] = &[
+    ("ntdll.dll", "NtShutdownSystem", &[0xB8, 0x22, 0x00, 0x00, 0xC0, 0xC3]),
+    ("ntdll.dll", "NtSetSystemPowerState", &[0xB8, 0x22, 0x00, 0x00, 0xC0, 0xC3]),
+    ("ntdll.dll", "NtRaiseHardError", &[0xB8, 0x22, 0x00, 0x00, 0xC0, 0xC3]),
+    ("user32.dll", "ExitWindowsEx", &[0x31, 0xC0, 0xC3]),
+    ("advapi32.dll", "InitiateSystemShutdownExW", &[0x31, 0xC0, 0xC3]),
+    ("advapi32.dll", "InitiateShutdownW", &[0x31, 0xC0, 0xC3]),
+];
+
+#[derive(Debug, Clone)]
+pub struct AppliedGuard {
+    pub api: String,
+    pub address: Address,
+    pub original: Vec<u8>,
+}
+
+pub fn apply_anti_bsod_guards(
+    process: HANDLE,
+    pid: u32,
+    modules: &[ModuleInfo],
+) -> (ApiGuardReport, Vec<AppliedGuard>) {
+    let mut statuses = Vec::with_capacity(GUARD_SPECS.len());
+    let mut applied_records = Vec::new();
+    let mut applied_count = 0usize;
+
+    for &(dll, api, stub) in GUARD_SPECS {
+        match resolve_module_export(modules, dll, api) {
+            Some(addr) => match patch_target_api(process, addr, stub) {
+                Ok(orig) => {
+                    applied_count += 1;
+                    applied_records.push(AppliedGuard {
+                        api: api.to_string(),
+                        address: addr,
+                        original: orig,
+                    });
+                    statuses.push(ApiGuardStatus {
+                        api: api.to_string(),
+                        address: Some(addr),
+                        applied: true,
+                        size: stub.len(),
+                        reason: "per-target API guard applied".into(),
+                    });
+                }
+                Err(e) => {
+                    statuses.push(ApiGuardStatus {
+                        api: api.to_string(),
+                        address: Some(addr),
+                        applied: false,
+                        size: 0,
+                        reason: format!("patch failed: {e}"),
+                    });
+                }
+            },
+            None => {
+                statuses.push(ApiGuardStatus {
+                    api: api.to_string(),
+                    address: None,
+                    applied: false,
+                    size: 0,
+                    reason: "module or export unavailable".into(),
+                });
+            }
+        }
+    }
+
+    let report = ApiGuardReport {
+        ok: true,
+        target_pid: pid,
+        scope: "selected engine target only".into(),
+        applied: applied_count,
+        patches: statuses,
+    };
+    (report, applied_records)
+}
+
+pub fn revert_anti_bsod_guards(process: HANDLE, guards: &[AppliedGuard]) -> Result<usize> {
+    let mut reverted = 0usize;
+    for g in guards {
+        ffi::write_memory_forced(process, g.address, &g.original)?;
+        reverted += 1;
+    }
+    Ok(reverted)
+}
+
+pub fn resolve_module_export(modules: &[ModuleInfo], dll_name: &str, export_name: &str) -> Option<Address> {
+    let module = modules
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(dll_name))?;
+    let bytes = fs::read(&module.path).ok()?;
+    let pe = PeImage::parse(bytes).ok()?;
+    let exp = pe
+        .exports
+        .iter()
+        .find(|e| e.name.as_deref() == Some(export_name))?;
+    if exp.forwarder.is_some() {
+        return None;
+    }
+    Some(module.base + exp.rva as u64)
+}
+
+pub fn format_guard_report_lines(report: &ApiGuardReport) -> Vec<String> {
+    let mut lines = Vec::with_capacity(report.patches.len() + 1);
+    lines.push(format!(
+        "anti-BSOD guards: {}/{} applied (pid {}, {})",
+        report.applied,
+        report.patches.len(),
+        report.target_pid,
+        report.scope
+    ));
+    for p in &report.patches {
+        let addr = p
+            .address
+            .map(|a| format!(" @ 0x{a:x}"))
+            .unwrap_or_default();
+        if p.applied {
+            lines.push(format!("  {}{addr}: applied ({} bytes)", p.api, p.size));
+        } else {
+            lines.push(format!("  {}{addr}: not applied ({})", p.api, p.reason));
+        }
+    }
+    lines
+}
+
+fn patch_target_api(process: HANDLE, address: Address, stub: &[u8]) -> Result<Vec<u8>> {
+    let mut orig = vec![0u8; stub.len()];
+    ffi::read_memory(process, address, &mut orig)?;
+    ffi::write_memory_forced(process, address, stub)?;
+    Ok(orig)
+}

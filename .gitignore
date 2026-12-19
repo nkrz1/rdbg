@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.dmp
+*.1337
+sslkeylog_*.log
+ghidra/*
+!ghidra/scripts/

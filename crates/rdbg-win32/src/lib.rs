@@ -1,0 +1,53 @@
+pub mod breakpoints;
+pub mod commands;
+pub mod expr;
+pub mod ffi;
+pub mod guards;
+pub mod memory;
+pub mod monitors;
+pub mod session;
+pub mod trace;
+pub mod tracers;
+
+pub use breakpoints::BreakpointManager;
+pub use commands::{
+    parse_coverage_action, parse_patch_action, parse_trace_action, CoverageAction, PatchAction,
+    TraceAction,
+};
+pub use expr::{eval_condition, eval_expression};
+pub use ffi::enable_debug_privilege;
+pub use guards::{
+    apply_anti_bsod_guards, format_guard_report_lines, resolve_module_export,
+    revert_anti_bsod_guards, AppliedGuard,
+};
+pub use memory::ProcessMemory;
+pub use monitors::{
+    apply_reversible_threat_patch, revert_threat_patch, scan_live_injection, scan_live_iocs,
+    scan_memory_threats, AppliedThreatPatch, InjectionFinding, MemoryThreatCandidate,
+};
+pub use session::{CallstackFrame, DebugSession, WatchEntry};
+pub use trace::{CoverageTracker, TraceEntry, TraceRecorder};
+pub use tracers::{
+    build_sslkeylogfile_env, inspect_input_state, install_messagebox_tracer, InputFocusState,
+    MessageBoxHook,
+};
+
+use rdbg_core::Address;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiGuardStatus {
+    pub api: String,
+    pub address: Option<Address>,
+    pub applied: bool,
+    pub size: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiGuardReport {
+    pub ok: bool,
+    pub target_pid: u32,
+    pub scope: String,
+    pub applied: usize,
+    pub patches: Vec<ApiGuardStatus>,
+}

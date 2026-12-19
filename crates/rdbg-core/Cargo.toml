@@ -1,0 +1,8 @@
+[package]
+name = "rdbg-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core types, register/memory models, breakpoints, patches, and error definitions for rdbg."
+
+[dependencies]

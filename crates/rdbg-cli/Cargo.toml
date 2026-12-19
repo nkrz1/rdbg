@@ -1,0 +1,18 @@
+[package]
+name = "rdbg-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI frontend and interactive debug console for rdbg."
+
+[[bin]]
+name = "rdbg"
+path = "src/main.rs"
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }
+rdbg-pe = { path = "../rdbg-pe" }
+rdbg-disasm = { path = "../rdbg-disasm" }
+rdbg-decompiler = { path = "../rdbg-decompiler" }
+rdbg-win32 = { path = "../rdbg-win32" }
+rdbg-mcp = { path = "../rdbg-mcp" }

@@ -1,0 +1,131 @@
+# Development Roadmap
+
+`rdbg` is built step-by-step in focused milestones. Every feature that can run statically on files is built static-first, and every static analyzer also runs on live process memory via `MemorySource`.
+
+---
+
+## Phase 0 — Project Foundation & Architecture
+- [x] Cargo workspace (`rdbg-core`, `rdbg-pe`, `rdbg-disasm`, `rdbg-decompiler`, `rdbg-win32`, `rdbg-cli`)
+- [x] [README.md](file:///c:/Users/nkrz/Documents/repos/rdbg/README.md), [ARCHITECTURE.md](file:///c:/Users/nkrz/Documents/repos/rdbg/docs/ARCHITECTURE.md), [ROADMAP.md](file:///c:/Users/nkrz/Documents/repos/rdbg/docs/ROADMAP.md)
+- [x] Core data models (`Address`, `Arch`, `RegisterState`, `MemoryRegion`, `ModuleInfo`, `ThreadInfo`, `Breakpoint`, `PatchRecord`, `StopReason`)
+- [x] Unified `MemorySource` trait for static + live memory parity
+
+---
+
+## Phase 1 — Static Binary Inspection & Offline Patching (`rdbg-pe`)
+- [x] **File Information**: DOS/NT headers, machine/arch, subsystem, entry point, image base, timestamps, Rich header, PDB/Debug info
+- [x] **Flags**: PE characteristics, DLL characteristics (ASLR, DEP/NX, CFG, SEH), section flags
+- [x] **Sections**: Virtual/raw addresses, sizes, entropy, permissions
+- [x] **Imports**: DLLs, functions, ordinals, IAT/ILT RVAs
+- [x] **Exports**: Exported functions, ordinals, forwarders, RVAs
+- [x] **Strings**: ASCII & Wide (UTF-16LE) extraction with file offset, RVA, and section mapping
+- [x] **IOCs**: Native engine string-based extraction (URLs, IPs, domains, file paths, registry keys, emails)
+- [x] **Hex Editor (Static)**: Read/edit/patch raw file bytes & RVA-mapped bytes with diff tracking
+- [x] **Patch `.1337` (Static)**: Import `.1337` patches against static binaries
+- [x] **Patch `.1337` (Static)**: Export `.1337` patches from static edits
+- [x] `MemorySource` implementation for static PE images
+
+---
+
+## Phase 2 — Disassembly, Graphs, Xrefs & Searchers (`rdbg-disasm`, Static + Live Memory)
+- [x] **Disassembly**: x86 / x86-64 decoding (`iced-x86`), formatting, flow classification
+- [x] **Control Flow Graph (CFG)**: Basic block discovery, conditional/unconditional edges
+- [x] **Call Graph**: Function discovery, caller/callee edges
+- [x] **References (Xrefs)**: Code-to-code, code-to-data, string/import references
+- [x] **Searcher — String (ASCII)**: Case-sensitive / insensitive search across sections or live memory
+- [x] **Searcher — Wide (UTF-16)**: Wide string search across sections or live memory
+- [x] **Searcher — Hex**: Byte pattern search with `??` wildcards
+- [x] **Searcher — Assembly**: Instruction/mnemonic pattern search
+- [x] **Searcher — ROP Gadgets**: Instruction sequence / gadget finder (`ret` endings)
+- [x] **Searcher — Value**: Immediate / numeric / pointer value search (32/64-bit, endianness)
+- [x] **Searcher — Code Refs**: Find all instructions referencing a target address/function
+- [x] **Searcher — Magic**: Cryptographic & format magic constant scanner (AES, SHA, CRC32, ChaCha20, zlib, etc.)
+
+---
+
+## Phase 3 — Decompiler (`rdbg-decompiler`, Static + Live Memory)
+- [x] **IR Lifting**: Lift x86/x64 instructions to typed Three-Address Code (TAC) / SSA-friendly IR
+- [x] **IR Simplification**: Constant folding, identity elimination, flag/cmp fusion
+- [x] **Control Flow Structuring**: Recover `if / else` and sequential blocks
+- [x] **C-like Pseudocode Emitter**: IDA-style pseudocode output over `MemorySource` (static & live)
+
+---
+
+## Phase 4 — Native Windows Debug Engine (`rdbg-win32`, Live Runtime)
+### Process & State Management
+- [x] Launch process (`CreateProcessW` with debug flags)
+- [x] Attach to running PID (`DebugActiveProcess`)
+- [x] **Refresh state** (re-sync threads, modules, memory maps, registers)
+- [x] **Restart (process)**
+- [x] **Detach** (`DebugActiveProcessStop`)
+- [x] **Save minidump** (`MiniDumpWriteDump` -> `.dmp`)
+- [x] **Stop** (terminate debuggee cleanly)
+
+### Execution Control
+- [x] **Continue** (`ContinueDebugEvent`)
+- [x] **Step Into** (Trap Flag `TF` single-step)
+- [x] **Step Over** (step over `CALL` via temporary `INT3`)
+- [x] **Step Out** (run to caller return address)
+- [x] **Run to cursor** (temporary breakpoint at target address)
+- [x] **Until return** (run until next `RET` in current frame)
+- [x] **Until syscall** (run/step until `SYSCALL` / `SYSENTER`)
+- [x] **Step back** (trace-backed reverse stepping over recorded execution states)
+- [x] **Run to user code** (skip system/DLL frames back to user module)
+
+### Breakpoints & Event Filters
+- [x] Software breakpoints (`INT3` / `0xCC`) with original byte restore
+- [x] Hardware breakpoints (`DR0`–`DR3`, execute/read/write, 1/2/4/8 bytes)
+- [x] Memory breakpoints (`PAGE_GUARD` / protection-based)
+- [x] Conditional breakpoints & hit counters
+- [x] **Break on DLL load** (`LOAD_DLL_DEBUG_EVENT`)
+- [x] **Break on exception** (first-chance / second-chance filtering)
+
+### Runtime Inspection Views & Live Patching
+- [x] **Registers** (`64-bit` / `32-bit` profile, role tags `R0`/`A0`–`A3`/`SP`/`BP`/`PC`, `mxcsr`, `rflags`, double-click/right-click to edit)
+- [x] **Flags** (interactive flag pills: `CF`, `PF`, `AF`, `ZF`, `SF`, `TF`, `IF`, `DF`, `OF`)
+- [x] **Stack** (live `RSP`/`ESP` stack view with pointer/symbol annotations & "Show in memory")
+- [x] **Callstack** (frame index `#N`, address, `sp`, `module!symbol` / `module+offset` resolution)
+- [x] **Threads** (`pid`/`tid`, `status` e.g. `r`/`S`, `current` active flag, `path`, TEB, start address, IP)
+- [x] **Modules** (`addr`, `addr_end`, `name`, `file`, filterable list)
+- [x] **Maps** (live `VirtualQueryEx` memory map with protection, type, state, filterable)
+- [x] **Hex** (address/expression bar `rsp` / `0x401000`, search bar with mode selector, live hex write bar e.g. `9090`)
+- [x] **Watch** (expression evaluator at every stop: registers `rax`, memory dereferences `[rsp+8]`, arithmetic)
+- [x] **Coverage** (`Start recording` / `Refresh`, function-level hit tracking & call counts)
+- [x] **Trace** (`Enable trace` / `Disable`, step/continue instruction recorder)
+- [x] **Console** (interactive debugger command console, e.g. `e dbg.trace=true`)
+- [x] **Import patch `.1337`** (live module RVA resolution)
+- [x] **Export patch `.1337`** (from live memory edits)
+
+---
+
+## Phase 5 — Runtime Safety Guards, Monitors & Tracers (`rdbg-win32`)
+- [x] **Anti Blue Screen (Per-Target API Guards)**:
+  - [x] Guard `NtShutdownSystem`
+  - [x] Guard `NtSetSystemPowerState`
+  - [x] Guard `NtRaiseHardError`
+  - [x] Guard `ExitWindowsEx`
+  - [x] Guard `InitiateSystemShutdownExW`
+  - [x] Guard `InitiateShutdownW`
+  - [x] JSON status report (`ok`, `applied`, `scope: "selected engine target only"`, `targetPid`, per-API `address`/`applied`/`size`/`reason`)
+- [x] **Live Injection Monitor**: Heuristic monitoring of executable private memory (`MEM_PRIVATE` + `PAGE_EXECUTE*`) and thread instruction pointers in the selected target
+- [x] **Memory Threats**: Inspect target memory regions and measured protection loops; review candidate before applying a reversible patch
+- [x] **MessageBox Tracer**: Hook/trace `MessageBoxA`, `MessageBoxW`, `MessageBoxExA`, `MessageBoxExW` calls in the target
+- [x] **Input Tracer**: Inspect target input/wait stacks, active windows, and focus state (**keystrokes are never recorded**)
+- [x] **TLS Key Logging**: Enable `SSLKEYLOGFILE` before launching the debuggee so supported TLS libraries write session keys to a local session file
+- [x] **Live IOCs**: Run IOC extraction on live/unpacked target memory regions
+
+---
+
+## Phase 6 — Frontend (`rdbg-cli` & `rdbg-gui`)
+- [x] **CLI (`rdbg-cli`)**: Full interactive & scriptable command shell for static & live workflows + JSON guard output
+- [x] **Desktop GUI (`rdbg-gui` with `egui`/`eframe`)**:
+  - [x] Disassembly view + graph/CFG view + Call graph view
+  - [x] Decompiler (C-like pseudocode) view synced with Disassembly
+  - [x] Hex Editor (static & live)
+  - [x] Registers & Flags panel
+  - [x] Stack & Callstack panels
+  - [x] Breakpoints, Watch, Coverage, Trace panels
+  - [x] Maps, Modules, Threads, Strings, Imports, Exports, Sections, File Info panels
+  - [x] Searchers panel (String, Wide, Hex, Assembly, ROP gadgets, Value, Code refs, Magic)
+  - [x] Security & Monitors panel (Anti-BSOD Guards, Live Injection Monitor, Memory Threats, MessageBox Tracer, Input Tracer, IOCs, TLS Key Logging)
+  - [x] Interactive Console

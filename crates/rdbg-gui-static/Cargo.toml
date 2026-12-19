@@ -1,0 +1,13 @@
+[package]
+name = "rdbg-gui-static"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Static analysis desktop workbench for rdbg."
+
+[[bin]]
+name = "rdbg-gui-static"
+path = "src/main.rs"
+
+[dependencies]
+rdbg-gui = { path = "../rdbg-gui" }

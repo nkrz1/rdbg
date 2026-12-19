@@ -1,0 +1,23 @@
+[package]
+name = "rdbg-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Windows debugging engine, breakpoints, minidump, .1337 patches, API guards, and runtime monitors."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }
+rdbg-disasm = { path = "../rdbg-disasm" }
+rdbg-pe = { path = "../rdbg-pe" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

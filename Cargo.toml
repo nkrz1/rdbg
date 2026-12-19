@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rdbg-core",
+    "crates/rdbg-pe",
+    "crates/rdbg-disasm",
+    "crates/rdbg-decompiler",
+    "crates/rdbg-win32",
+    "crates/rdbg-mcp",
+    "crates/rdbg-cli",
+    "crates/rdbg-gui",
+    "crates/rdbg-gui-static",
+    "crates/rdbg-gui-runtime",
+    "crates/rdbg-testbin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["nkrz"]
+repository = "https://github.com/nkrz/rdbg"

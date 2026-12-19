@@ -1,0 +1,697 @@
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use eframe::egui;
+use rdbg_core::StopReason;
+use rdbg_mcp::{spawn_auto_mcp, McpEngineState};
+use rdbg_pe::{export_1337, parse_1337, PeImage};
+use rdbg_win32::{build_sslkeylogfile_env, DebugSession};
+
+use crate::favorites;
+use crate::overlay::{self, AiOverlay};
+use crate::panels;
+use crate::panels::{
+    render_bottom_panel, render_center_panel, render_favorites_button, render_registers_panel,
+    CenterTab, GuiState,
+};
+use crate::settings;
+use crate::theme;
+use crate::GuiMode;
+
+struct RdbgApp {
+    state: GuiState,
+    mcp_addr: Option<String>,
+    overlay: AiOverlay,
+    themed: bool,
+    last_title: String,
+}
+
+impl RdbgApp {
+    fn new(mode: GuiMode) -> Self {
+        let shared = Arc::new(Mutex::new(McpEngineState::default()));
+        let activity = shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .activity
+            .clone();
+        let mut state = GuiState::for_mode(mode);
+        state.mcp = Arc::clone(&shared);
+        state.activity = activity;
+        state.favorites = favorites::load_favorites();
+        state.settings = settings::load_settings();
+        panels::reload_plugins(&mut state);
+
+        let args: Vec<String> = std::env::args().collect();
+        let mut enable_mcp = true;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--open" if i + 1 < args.len() => {
+                    state.target_path = args[i + 1].clone();
+                    if mode == GuiMode::Runtime {
+                        launch_debug(&mut state);
+                    } else {
+                        load_static_pe(&mut state);
+                    }
+                    i += 2;
+                }
+                "--tab" if i + 1 < args.len() => {
+                    state.center_tab = match args[i + 1].as_str() {
+                        "functions" => CenterTab::Functions,
+                        "seh" => CenterTab::Seh,
+                        "symbols" => CenterTab::Symbols,
+                        "script" => CenterTab::Script,
+                        "plugins" => CenterTab::Plugins,
+                        "cfg" => CenterTab::Cfg,
+                        "callgraph" => CenterTab::CallGraph,
+                        "decompiler" => CenterTab::Decompiler,
+                        "references" => CenterTab::References,
+                        "searchers" => CenterTab::Searchers,
+                        "sections" => CenterTab::Sections,
+                        "hex" => CenterTab::Hex,
+                        _ => CenterTab::Disassembly,
+                    };
+                    i += 2;
+                }
+                "--settings" => {
+                    settings::open_settings(&mut state);
+                    i += 1;
+                }
+                "--settings-tab" if i + 1 < args.len() => {
+                    state.settings_tab = match args[i + 1].as_str() {
+                        "engine" => settings::SettingsTab::Engine,
+                        "exceptions" => settings::SettingsTab::Exceptions,
+                        "disassembler" => settings::SettingsTab::Disassembler,
+                        "interface" => settings::SettingsTab::Interface,
+                        _ => settings::SettingsTab::Events,
+                    };
+                    i += 2;
+                }
+                "--no-mcp" => {
+                    enable_mcp = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        let mcp_addr = if enable_mcp {
+            let bound = spawn_auto_mcp(Arc::clone(&shared));
+            if let Some(ref addr) = bound {
+                state.console_log.push(format!("MCP auto-started on {addr}"));
+            }
+            bound
+        } else {
+            None
+        };
+        Self {
+            state,
+            mcp_addr,
+            overlay: AiOverlay::default(),
+            themed: false,
+            last_title: String::new(),
+        }
+    }
+}
+
+impl eframe::App for RdbgApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.themed {
+            theme::apply(ctx);
+            self.themed = true;
+        }
+        let now = Instant::now();
+        let RdbgApp {
+            state,
+            mcp_addr,
+            overlay,
+            last_title,
+            ..
+        } = self;
+        handle_dropped_files(ctx, state);
+        render_drop_overlay(ctx, state.mode);
+        poll_continue(state);
+        settings::sync_session(state);
+        let title = if state.settings.interface.full_executable_path_in_title {
+            format!("rdbg {} — {}", state.mode.label(), state.target_path)
+        } else {
+            let name = Path::new(&state.target_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&state.target_path);
+            format!("rdbg {} — {name}", state.mode.label())
+        };
+        if *last_title != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            *last_title = title;
+        }
+        let entries = state.activity.entries();
+        let locked = overlay::lock_remaining(&state.activity, now).is_some();
+        state.action_targets.clear();
+        overlay::sync_ai_console(&mut state.console_log, &mut state.ai_seen_sequence, &entries);
+        panels::update_pending_ai_decompile(state);
+        panels::poll_pdb_load(state);
+
+        egui::TopBottomPanel::top("toolbar")
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    render_toolbar(ui, state, mcp_addr.as_deref());
+                });
+            });
+
+        if state.mode == GuiMode::Runtime {
+            egui::SidePanel::right("registers_panel")
+                .resizable(true)
+                .default_width(340.0)
+                .min_width(240.0)
+                .max_width(560.0)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        render_registers_panel(ui, state);
+                    });
+                });
+        }
+
+        egui::TopBottomPanel::bottom("bottom_panel")
+            .resizable(true)
+            .default_height(210.0)
+            .min_height(120.0)
+            .max_height(420.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    render_bottom_panel(ui, state);
+                });
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                render_center_panel(ui, state);
+            });
+        });
+
+        if !locked {
+            panels::render_favorites_overlay(ctx, state);
+        } else {
+            state.favorites_open = false;
+        }
+        settings::render_settings_window(ctx, state);
+        panels::render_pdb_dialog(ctx, state);
+
+        let clicked = overlay.render(
+            ctx,
+            &entries,
+            &state.action_targets,
+            mcp_addr.as_deref(),
+            now,
+        );
+        if let Some(entry) = clicked {
+            panels::apply_ai_click(state, &entry);
+            panels::update_pending_ai_decompile(state);
+            ctx.request_repaint();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+fn first_dropped_file(ctx: &egui::Context) -> Option<String> {
+    ctx.input(|input| {
+        input.raw.dropped_files.iter().find_map(|file| {
+            file.path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+    })
+}
+
+fn files_hovered(ctx: &egui::Context) -> bool {
+    ctx.input(|input| !input.raw.hovered_files.is_empty())
+}
+
+fn handle_dropped_files(ctx: &egui::Context, state: &mut GuiState) {
+    let Some(path) = first_dropped_file(ctx) else {
+        return;
+    };
+    state.target_path = path;
+    if state.mode == GuiMode::Runtime {
+        launch_debug(state);
+    } else {
+        load_static_pe(state);
+    }
+}
+
+fn render_drop_overlay(ctx: &egui::Context, mode: GuiMode) {
+    if !files_hovered(ctx) {
+        return;
+    }
+    let text = match mode {
+        GuiMode::Static => "Drop PE file to analyze",
+        GuiMode::Runtime => "Drop PE file to launch",
+    };
+    egui::Area::new(egui::Id::new("pe_drop_overlay"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(egui::Color32::from_rgba_unmultiplied(30, 30, 30, 230))
+                .stroke(egui::Stroke::new(2.0_f32, theme::ORANGE))
+                .inner_margin(egui::Margin::same(18.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .size(18.0)
+                            .strong()
+                            .color(theme::ORANGE),
+                    );
+                });
+        });
+}
+
+fn render_toolbar_common(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
+    if let Some(addr) = mcp_addr {
+        ui.colored_label(egui::Color32::from_rgb(110, 210, 140), format!("MCP {addr}"));
+        ui.separator();
+    }
+    render_favorites_button(ui, state);
+    let settings_label = if state.settings.interface.disable_icons {
+        "Settings"
+    } else {
+        "⚙ Settings"
+    };
+    if ui
+        .button(egui::RichText::new(settings_label).color(theme::TEXT))
+        .clicked()
+    {
+        settings::open_settings(state);
+    }
+}
+
+fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
+    ui.horizontal_wrapped(|ui| {
+        render_toolbar_common(ui, state, mcp_addr);
+        ui.separator();
+        ui.add(egui::TextEdit::singleline(&mut state.target_path).desired_width(240.0));
+        if state.mode == GuiMode::Static {
+            let open_resp = ui.button("Open PE");
+            state.action_targets.insert("btn.open_pe", open_resp.rect);
+            if open_resp.clicked() {
+                load_static_pe(state);
+            }
+            return;
+        }
+        let polling_pid = {
+            let guard = mcp_lock(state);
+            guard
+                .session
+                .as_ref()
+                .filter(|sess| sess.is_polling())
+                .map(|sess| sess.pid)
+        };
+        let launch_resp = ui.add_enabled(
+            polling_pid.is_none(),
+            egui::Button::new("Launch Debug"),
+        );
+        state.action_targets.insert("btn.launch_debug", launch_resp.rect);
+        if launch_resp.clicked() {
+            launch_debug(state);
+        }
+
+        ui.separator();
+        if let Some(pid) = polling_pid {
+            ui.label(format!("Running PID {pid}..."));
+            if ui.button("Stop Running").clicked() {
+                let started = Instant::now();
+                if let Some(sess) = take_session(state) {
+                    let _ = sess.stop();
+                }
+                panels::reset_view_after_live_session(state);
+                state.console_log.push(format!(
+                    "Stopped debuggee in {:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            ui.separator();
+        }
+        let has_session = polling_pid.is_none() && mcp_lock(state).session.is_some();
+        if has_session {
+            let continue_resp = ui.button("Continue");
+            state.action_targets.insert("btn.continue", continue_resp.rect);
+            if continue_resp.clicked() {
+                start_continue(state);
+            }
+            if ui.button("Step Over").clicked() {
+                timed_control_action(state, "Step Over", |sess| sess.step_over());
+            }
+            if ui.button("Step Into").clicked() {
+                timed_control_action(state, "Step Into", |sess| sess.step_into());
+            }
+            if ui.button("Step Out").clicked() {
+                timed_control_action(state, "Step Out", |sess| sess.step_out());
+            }
+            if ui.button("Run to Cursor").clicked() && state.cursor_addr != 0 {
+                let cursor = state.cursor_addr;
+                timed_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+            }
+            if ui.button("Until Return").clicked() {
+                timed_control_action(state, "Until Return", |sess| sess.until_return());
+            }
+            if ui.button("Until Syscall").clicked() {
+                timed_control_action(state, "Until Syscall", |sess| sess.until_syscall());
+            }
+            if ui.button("Step Back").clicked() {
+                timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
+            }
+            if ui.button("Run to User Code").clicked() {
+                timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
+            }
+            if ui.button("Refresh").clicked() {
+                timed_session_action(state, "Refresh", |sess| sess.refresh_state());
+            }
+            if ui.button("Restart").clicked() {
+                timed_session_action(state, "Restart", |sess| sess.restart());
+            }
+            let dump_resp = ui.button("Save Minidump");
+            state.action_targets.insert("btn.minidump", dump_resp.rect);
+            if dump_resp.clicked() {
+                timed_session_action(state, "Save Minidump", |sess| {
+                    sess.save_minidump(Path::new("rdbg_dump.dmp"), false)
+                });
+            }
+
+            let (mut break_dll, mut break_exc) = {
+                let guard = mcp_lock(state);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|s| (s.break_on_dll_load, s.break_on_exception))
+                    .unwrap_or((false, false))
+            };
+            if ui.checkbox(&mut break_dll, "Break DLL").changed() {
+                with_session(state, |sess| sess.break_on_dll_load = break_dll);
+            }
+            if ui.checkbox(&mut break_exc, "Break Exc").changed() {
+                with_session(state, |sess| sess.break_on_exception = break_exc);
+            }
+
+            if ui.button("Import .1337").clicked() {
+                let started = Instant::now();
+                let outcome = if let Ok(text) = fs::read_to_string(&state.patch_1337_path) {
+                    if let Ok(recs) = parse_1337(&text) {
+                        match with_session(state, |sess| sess.import_1337(&recs).map(|_| ())) {
+                            Some(Ok(())) => format!("{} records imported", recs.len()),
+                            Some(Err(e)) => format!("error: {e}"),
+                            None => "no active session".to_string(),
+                        }
+                    } else {
+                        "invalid .1337 file".to_string()
+                    }
+                } else {
+                    "cannot read .1337 file".to_string()
+                };
+                state.console_log.push(format!(
+                    "Import .1337: {outcome} in {:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            if ui.button("Export .1337").clicked() {
+                let started = Instant::now();
+                let records = with_session(state, |sess| sess.export_1337());
+                if let Some(records) = records {
+                    let text = export_1337(&records);
+                    let count = records.len();
+                    match fs::write(&state.patch_1337_path, text) {
+                        Ok(()) => state.console_log.push(format!(
+                            "Export .1337: {count} records written in {:.3} ms",
+                            started.elapsed().as_secs_f64() * 1000.0
+                        )),
+                        Err(e) => state.console_log.push(format!("Export .1337 failed: {e}")),
+                    }
+                }
+            }
+            let detach_resp = ui.button("Detach");
+            state.action_targets.insert("btn.detach", detach_resp.rect);
+            if detach_resp.clicked() {
+                let started = Instant::now();
+                if let Some(sess) = take_session(state) {
+                    let _ = sess.detach();
+                }
+                panels::reset_view_after_live_session(state);
+                state.console_log.push(format!(
+                    "Detached in {:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+                return;
+            }
+            let stop_resp = ui.button("Stop");
+            state.action_targets.insert("btn.stop", stop_resp.rect);
+            if stop_resp.clicked() {
+                let started = Instant::now();
+                if let Some(sess) = take_session(state) {
+                    let _ = sess.stop();
+                }
+                panels::reset_view_after_live_session(state);
+                state.console_log.push(format!(
+                    "Stopped debuggee in {:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+        }
+    });
+}
+
+fn mcp_lock(state: &GuiState) -> std::sync::MutexGuard<'_, McpEngineState> {
+    state.mcp.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn with_session<R>(
+    state: &GuiState,
+    action: impl FnOnce(&mut DebugSession) -> R,
+) -> Option<R> {
+    let mut guard = mcp_lock(state);
+    guard.session.as_mut().map(action)
+}
+
+fn take_session(state: &GuiState) -> Option<DebugSession> {
+    mcp_lock(state).session.take()
+}
+
+fn timed_session_action<R>(
+    state: &mut GuiState,
+    label: &str,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<R>,
+) {
+    let started = Instant::now();
+    let result = with_session(state, action);
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let outcome = match result {
+        Some(Ok(_)) => "ok".to_string(),
+        Some(Err(e)) => format!("error: {e}"),
+        None => "no active session".to_string(),
+    };
+    state
+        .console_log
+        .push(format!("{label}: {outcome} in {elapsed:.3} ms"));
+}
+
+fn finish_control_result(
+    state: &mut GuiState,
+    label: &str,
+    result: Option<rdbg_core::Result<StopReason>>,
+    elapsed: f64,
+) {
+    match result {
+        Some(Ok(reason)) => {
+            if matches!(reason, StopReason::ProcessExit(_)) {
+                let _ = take_session(state);
+                panels::reset_view_after_live_session(state);
+            }
+            state
+                .console_log
+                .push(format!("{label}: {reason:?} in {elapsed:.3} ms"));
+        }
+        Some(Err(e)) => state
+            .console_log
+            .push(format!("{label}: error: {e} in {elapsed:.3} ms")),
+        None => state
+            .console_log
+            .push(format!("{label}: no active session")),
+    }
+}
+
+fn timed_control_action(
+    state: &mut GuiState,
+    label: &str,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,
+) {
+    let started = Instant::now();
+    let result = with_session(state, action);
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    finish_control_result(state, label, result, elapsed);
+}
+
+fn start_continue(state: &mut GuiState) {
+    let started = Instant::now();
+    let result = with_session(state, |session| session.continue_poll(0));
+    match result {
+        Some(Ok(None)) => state.console_log.push("Continue: running".into()),
+        Some(Ok(Some(reason))) => {
+            finish_control_result(state, "Continue", Some(Ok(reason)), started.elapsed().as_secs_f64() * 1000.0);
+        }
+        Some(Err(e)) => {
+            finish_control_result(state, "Continue", Some(Err(e)), started.elapsed().as_secs_f64() * 1000.0);
+        }
+        None => finish_control_result(state, "Continue", None, 0.0),
+    }
+}
+
+fn poll_continue(state: &mut GuiState) {
+    let result = {
+        let mut guard = mcp_lock(state);
+        let Some(session) = guard.session.as_mut() else {
+            return;
+        };
+        if !session.is_polling() {
+            return;
+        }
+        session.continue_poll(0)
+    };
+    match result {
+        Ok(Some(reason)) => {
+            if matches!(reason, StopReason::ProcessExit(_)) {
+                let _ = take_session(state);
+                panels::reset_view_after_live_session(state);
+            }
+            state.console_log.push(format!("Continue: {reason:?}"));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = take_session(state);
+            panels::reset_view_after_live_session(state);
+            state.console_log.push(format!("Continue: error: {e}"));
+        }
+    }
+}
+
+fn launch_debug(state: &mut GuiState) {
+    load_static_pe(state);
+    let env = state
+        .tls_keylog_enabled
+        .then(|| build_sslkeylogfile_env(Path::new("sslkeylog_session.log")));
+    let started = Instant::now();
+    let outcome = {
+        let mut guard = mcp_lock(state);
+        match DebugSession::launch(&state.target_path, "", env.as_deref()) {
+            Ok(sess) => {
+                let rip = sess.registers().map(|r| r.rip).unwrap_or(0);
+                guard.session = Some(sess);
+                Ok(rip)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    match outcome {
+        Ok(rip) => {
+            state.cursor_addr = rip;
+            settings::apply_to_session(state);
+            state
+                .console_log
+                .push(format!("Launched debuggee (RIP 0x{rip:x}) in {elapsed:.3} ms"));
+        }
+        Err(e) => state
+            .console_log
+            .push(format!("Launch failed in {elapsed:.3} ms: {e}")),
+    }
+}
+
+pub(crate) fn load_static_pe(state: &mut GuiState) {
+    let started = Instant::now();
+    match fs::read(&state.target_path) {
+        Ok(bytes) => match PeImage::parse(bytes) {
+            Ok(pe) => {
+                let section_count = pe.sections.len();
+                let pdb_prompt = pe
+                    .info
+                    .pdb_path
+                    .as_deref()
+                    .and_then(|declared| panels::pdb_prompt_for(&state.target_path, declared));
+                state.cursor_addr = pe.info.image_base + pe.info.entry_point_rva as u64;
+                {
+                    let mut guard = mcp_lock(state);
+                    guard.pe_path = Some(state.target_path.clone());
+                    guard.pe = Some(pe);
+                }
+                state.pdb_prompt = pdb_prompt;
+                state.pdb_loading = false;
+                state.pdb_rx = None;
+                state.pdb_loaded_name = None;
+                state.pdb_symbols.clear();
+                state.pdb_types.clear();
+                if state.pdb_prompt.is_none() {
+                    rdbg_decompiler::ghidra::prewarm_ghidra(&state.target_path);
+                }
+                state.functions.clear();
+                state.functions_loaded = false;
+                state.selected_function = None;
+                state.search_items.clear();
+                state.search_loaded_mode = None;
+                state.search_loaded_source.clear();
+                state.cfg_node_pos.clear();
+                state.callgraph_node_pos.clear();
+                state.nav_back.clear();
+                state.nav_forward.clear();
+                state.disasm_lines.clear();
+                state.disasm_key.clear();
+                state.last_live_rip = 0;
+                state.console_log.push(format!(
+                    "Loaded PE: {} ({section_count} sections) in {:.3} ms",
+                    state.target_path,
+                    started.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+            Err(e) => state
+                .console_log
+                .push(format!("Failed to parse PE: {e}")),
+        },
+        Err(e) => state
+            .console_log
+            .push(format!("Failed to read {}: {e}", state.target_path)),
+    }
+}
+
+pub fn run(mode: GuiMode) -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--headless") {
+        let mut mcp_state = McpEngineState::default();
+        if let Some(pos) = args.iter().position(|a| a == "--open") {
+            if let Some(path) = args.get(pos + 1) {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(pe) = PeImage::parse(bytes) {
+                        mcp_state.pe = Some(pe);
+                        mcp_state.pe_path = Some(path.clone());
+                        rdbg_decompiler::ghidra::prewarm_ghidra(path);
+                    }
+                }
+            }
+        }
+        let shared = Arc::new(Mutex::new(mcp_state));
+        if let Some(bound) = spawn_auto_mcp(shared) {
+            println!("rdbg-gui-{} headless MCP listening on {bound}", mode.label());
+            loop {
+                std::thread::park();
+            }
+        }
+        return Ok(());
+    }
+
+    let mut options = eframe::NativeOptions::default();
+    options.viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1360.0, 860.0])
+        .with_title(mode.window_title());
+    eframe::run_native(
+        mode.window_title(),
+        options,
+        Box::new(move |_cc| Ok(Box::new(RdbgApp::new(mode)))),
+    )
+}

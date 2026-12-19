@@ -1,0 +1,540 @@
+use std::ffi::OsStr;
+use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+
+use rdbg_core::{
+    Address, MemoryProtection, MemoryRegion, ModuleInfo, RdbgError, RegisterState, Result,
+    ThreadInfo,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, FALSE, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, MAX_PATH, TRUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetFinalPathNameByHandleW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+    FILE_SHARE_READ,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    ContinueDebugEvent, DebugActiveProcess, DebugActiveProcessStop, FlushInstructionCache,
+    GetThreadContext, MiniDumpNormal, MiniDumpWithFullMemory, ReadProcessMemory, SetThreadContext,
+    WaitForDebugEventEx, WriteProcessMemory, CONTEXT, DEBUG_EVENT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Thread32First, Thread32Next,
+    MODULEENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32,
+};
+use windows_sys::Win32::System::Memory::{
+    VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE,
+    PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+};
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread, ResumeThread,
+    SuspendThread, TerminateProcess, CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS,
+    PROCESS_ALL_ACCESS, PROCESS_INFORMATION, STARTUPINFOW, THREAD_ALL_ACCESS,
+};
+
+#[link(name = "dbghelp")]
+extern "system" {
+    fn MiniDumpWriteDump(
+        hprocess: HANDLE,
+        processid: u32,
+        hfile: HANDLE,
+        dumptype: i32,
+        exceptionparam: *const core::ffi::c_void,
+        userstreamparam: *const core::ffi::c_void,
+        callbackparam: *const core::ffi::c_void,
+    ) -> i32;
+}
+
+const CONTEXT_AMD64_ALL: u32 = 0x0010_001F;
+
+#[repr(C, align(16))]
+struct AlignedContext(CONTEXT);
+
+pub fn last_os_error(context: &str) -> RdbgError {
+    let code = unsafe { GetLastError() };
+    RdbgError::Platform {
+        code,
+        message: format!("{context} (win32={code})"),
+    }
+}
+
+pub fn to_wide_null(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+pub fn close_handle(h: HANDLE) {
+    if !h.is_null() && h != INVALID_HANDLE_VALUE {
+        unsafe {
+            CloseHandle(h);
+        }
+    }
+}
+
+pub fn enable_debug_privilege() -> Result<()> {
+    let mut token: HANDLE = null_mut();
+    let ok = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+    };
+    if ok == 0 {
+        return Err(last_os_error("OpenProcessToken"));
+    }
+    let mut tp: TOKEN_PRIVILEGES = unsafe { zeroed() };
+    tp.PrivilegeCount = 1;
+    let name = to_wide_null("SeDebugPrivilege");
+    let ok = unsafe { LookupPrivilegeValueW(null(), name.as_ptr(), &mut tp.Privileges[0].Luid) };
+    if ok == 0 {
+        close_handle(token);
+        return Err(last_os_error("LookupPrivilegeValueW"));
+    }
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    let ok = unsafe {
+        AdjustTokenPrivileges(token, FALSE, &tp, 0, null_mut(), null_mut())
+    };
+    let code = unsafe { GetLastError() };
+    close_handle(token);
+    if ok == 0 || code != 0 {
+        return Err(last_os_error("AdjustTokenPrivileges"));
+    }
+    Ok(())
+}
+
+pub fn open_process(pid: u32) -> Result<HANDLE> {
+    let h = unsafe { OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid) };
+    if h.is_null() {
+        return Err(last_os_error("OpenProcess"));
+    }
+    Ok(h)
+}
+
+pub fn create_debug_process(
+    exe_path: &str,
+    args: &str,
+    env_block: Option<&[u16]>,
+) -> Result<(HANDLE, HANDLE, u32, u32)> {
+    let cmd = if args.trim().is_empty() {
+        format!("\"{exe_path}\"")
+    } else {
+        format!("\"{exe_path}\" {args}")
+    };
+    let mut cmd_w = to_wide_null(&cmd);
+    let mut si: STARTUPINFOW = unsafe { zeroed() };
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+
+    let mut flags = DEBUG_ONLY_THIS_PROCESS;
+    let env_ptr = match env_block {
+        Some(block) => {
+            flags |= CREATE_UNICODE_ENVIRONMENT;
+            block.as_ptr() as *const _
+        }
+        None => null(),
+    };
+
+    let ok = unsafe {
+        CreateProcessW(
+            null(),
+            cmd_w.as_mut_ptr(),
+            null(),
+            null(),
+            FALSE,
+            flags,
+            env_ptr,
+            null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(last_os_error("CreateProcessW"));
+    }
+    Ok((pi.hProcess, pi.hThread, pi.dwProcessId, pi.dwThreadId))
+}
+
+pub fn debug_attach(pid: u32) -> Result<()> {
+    let ok = unsafe { DebugActiveProcess(pid) };
+    if ok == 0 {
+        return Err(last_os_error("DebugActiveProcess"));
+    }
+    Ok(())
+}
+
+pub fn debug_detach(pid: u32) -> Result<()> {
+    let ok = unsafe { DebugActiveProcessStop(pid) };
+    if ok == 0 {
+        return Err(last_os_error("DebugActiveProcessStop"));
+    }
+    Ok(())
+}
+
+pub fn terminate_process(process: HANDLE, exit_code: u32) -> Result<()> {
+    let ok = unsafe { TerminateProcess(process, exit_code) };
+    if ok == 0 {
+        return Err(last_os_error("TerminateProcess"));
+    }
+    Ok(())
+}
+
+pub fn wait_debug_event(timeout_ms: u32) -> Option<DEBUG_EVENT> {
+    let mut ev: DEBUG_EVENT = unsafe { zeroed() };
+    let ok = unsafe { WaitForDebugEventEx(&mut ev, timeout_ms) };
+    if ok == 0 {
+        None
+    } else {
+        Some(ev)
+    }
+}
+
+pub fn continue_debug_event(pid: u32, tid: u32, status: i32) -> Result<()> {
+    let ok = unsafe { ContinueDebugEvent(pid, tid, status) };
+    if ok == 0 {
+        return Err(last_os_error("ContinueDebugEvent"));
+    }
+    Ok(())
+}
+
+pub fn read_memory(process: HANDLE, address: Address, buf: &mut [u8]) -> Result<usize> {
+    let mut read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            process,
+            address as *const _,
+            buf.as_mut_ptr() as *mut _,
+            buf.len(),
+            &mut read,
+        )
+    };
+    if ok == 0 && read == 0 {
+        return Err(last_os_error("ReadProcessMemory"));
+    }
+    Ok(read)
+}
+
+pub fn write_memory(process: HANDLE, address: Address, data: &[u8]) -> Result<usize> {
+    let mut written = 0usize;
+    let ok = unsafe {
+        WriteProcessMemory(
+            process,
+            address as *mut _,
+            data.as_ptr() as *const _,
+            data.len(),
+            &mut written,
+        )
+    };
+    if ok == 0 {
+        return Err(last_os_error("WriteProcessMemory"));
+    }
+    unsafe {
+        FlushInstructionCache(process, address as *const _, data.len());
+    }
+    Ok(written)
+}
+
+pub fn protect_memory(process: HANDLE, address: Address, size: usize, new_prot: u32) -> Result<u32> {
+    let mut old_prot = 0u32;
+    let ok = unsafe { VirtualProtectEx(process, address as *mut _, size, new_prot, &mut old_prot) };
+    if ok == 0 {
+        return Err(last_os_error("VirtualProtectEx"));
+    }
+    Ok(old_prot)
+}
+
+pub fn write_memory_forced(process: HANDLE, address: Address, data: &[u8]) -> Result<usize> {
+    let old = protect_memory(process, address, data.len(), PAGE_EXECUTE_READWRITE).ok();
+    let res = write_memory(process, address, data);
+    if let Some(prev) = old {
+        let _ = protect_memory(process, address, data.len(), prev);
+    }
+    res
+}
+
+pub fn query_regions(process: HANDLE) -> Result<Vec<MemoryRegion>> {
+    let mut regions = Vec::new();
+    let mut addr: usize = 0;
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+
+    loop {
+        let ret = unsafe {
+            VirtualQueryEx(
+                process,
+                addr as *const _,
+                &mut mbi,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if ret == 0 {
+            break;
+        }
+        if mbi.State == MEM_COMMIT && mbi.Protect != PAGE_NOACCESS {
+            regions.push(MemoryRegion {
+                base: mbi.BaseAddress as u64,
+                size: mbi.RegionSize as u64,
+                protection: decode_win32_prot(mbi.Protect),
+                is_private: mbi.Type == MEM_PRIVATE,
+                label: None,
+            });
+        }
+        let next = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
+        if next <= addr {
+            break;
+        }
+        addr = next;
+    }
+    Ok(regions)
+}
+
+pub fn list_modules(pid: u32) -> Result<Vec<ModuleInfo>> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(last_os_error("CreateToolhelp32Snapshot(MODULE)"));
+    }
+
+    let mut me: MODULEENTRY32W = unsafe { zeroed() };
+    me.dwSize = size_of::<MODULEENTRY32W>() as u32;
+    let mut modules = Vec::new();
+
+    if unsafe { Module32FirstW(snap, &mut me) } == TRUE {
+        loop {
+            let name = utf16_z_to_string(&me.szModule);
+            let path = utf16_z_to_string(&me.szExePath);
+            modules.push(ModuleInfo {
+                name,
+                path,
+                base: me.modBaseAddr as u64,
+                size: me.modBaseSize as u64,
+                entry_point: 0,
+            });
+            if unsafe { Module32NextW(snap, &mut me) } == FALSE {
+                break;
+            }
+        }
+    }
+    close_handle(snap);
+    Ok(modules)
+}
+
+pub fn list_threads(pid: u32) -> Result<Vec<ThreadInfo>> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(last_os_error("CreateToolhelp32Snapshot(THREAD)"));
+    }
+
+    let mut te: THREADENTRY32 = unsafe { zeroed() };
+    te.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut threads = Vec::new();
+
+    if unsafe { Thread32First(snap, &mut te) } == TRUE {
+        loop {
+            if te.th32OwnerProcessID == pid {
+                let ip = get_thread_registers(te.th32ThreadID)
+                    .map(|r| r.rip)
+                    .unwrap_or(0);
+                threads.push(ThreadInfo {
+                    tid: te.th32ThreadID,
+                    start_address: 0,
+                    teb_address: 0,
+                    instruction_pointer: ip,
+                    suspended: false,
+                });
+            }
+            if unsafe { Thread32Next(snap, &mut te) } == FALSE {
+                break;
+            }
+        }
+    }
+    close_handle(snap);
+    Ok(threads)
+}
+
+pub fn get_thread_context(tid: u32) -> Result<CONTEXT> {
+    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
+    if th.is_null() {
+        return Err(last_os_error("OpenThread"));
+    }
+    let mut aligned: AlignedContext = unsafe { zeroed() };
+    aligned.0.ContextFlags = CONTEXT_AMD64_ALL;
+    let ok = unsafe { GetThreadContext(th, &mut aligned.0) };
+    close_handle(th);
+    if ok == 0 {
+        return Err(last_os_error("GetThreadContext"));
+    }
+    Ok(aligned.0)
+}
+
+pub fn set_thread_context(tid: u32, ctx: &CONTEXT) -> Result<()> {
+    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
+    if th.is_null() {
+        return Err(last_os_error("OpenThread"));
+    }
+    let aligned = AlignedContext(*ctx);
+    let ok = unsafe { SetThreadContext(th, &aligned.0) };
+    close_handle(th);
+    if ok == 0 {
+        return Err(last_os_error("SetThreadContext"));
+    }
+    Ok(())
+}
+
+pub fn get_thread_registers(tid: u32) -> Result<RegisterState> {
+    let ctx = get_thread_context(tid)?;
+    Ok(context_to_registers(&ctx))
+}
+
+pub fn set_thread_registers(tid: u32, regs: &RegisterState) -> Result<()> {
+    let mut ctx = get_thread_context(tid)?;
+    apply_registers_to_context(regs, &mut ctx);
+    set_thread_context(tid, &ctx)
+}
+
+pub fn suspend_thread(tid: u32) -> Result<u32> {
+    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
+    if th.is_null() {
+        return Err(last_os_error("OpenThread"));
+    }
+    let prev = unsafe { SuspendThread(th) };
+    close_handle(th);
+    if prev == u32::MAX {
+        return Err(last_os_error("SuspendThread"));
+    }
+    Ok(prev)
+}
+
+pub fn resume_thread(tid: u32) -> Result<u32> {
+    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
+    if th.is_null() {
+        return Err(last_os_error("OpenThread"));
+    }
+    let prev = unsafe { ResumeThread(th) };
+    close_handle(th);
+    if prev == u32::MAX {
+        return Err(last_os_error("ResumeThread"));
+    }
+    Ok(prev)
+}
+
+pub fn write_minidump(process: HANDLE, pid: u32, out_path: &Path, full_memory: bool) -> Result<()> {
+    let path_w = to_wide_null(&out_path.to_string_lossy());
+    let file = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ,
+            null(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if file == INVALID_HANDLE_VALUE {
+        return Err(last_os_error("CreateFileW(minidump)"));
+    }
+    let dump_type = if full_memory {
+        MiniDumpWithFullMemory
+    } else {
+        MiniDumpNormal
+    };
+    let ok = unsafe { MiniDumpWriteDump(process, pid, file, dump_type, null(), null(), null()) };
+    close_handle(file);
+    if ok == 0 {
+        return Err(last_os_error("MiniDumpWriteDump"));
+    }
+    Ok(())
+}
+
+pub fn path_from_file_handle(h: HANDLE) -> Option<String> {
+    if h.is_null() || h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut buf = vec![0u16; MAX_PATH as usize * 2];
+    let len = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) };
+    if len == 0 || (len as usize) >= buf.len() {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..len as usize]);
+    Some(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+}
+
+fn context_to_registers(ctx: &CONTEXT) -> RegisterState {
+    RegisterState {
+        rax: ctx.Rax,
+        rbx: ctx.Rbx,
+        rcx: ctx.Rcx,
+        rdx: ctx.Rdx,
+        rsi: ctx.Rsi,
+        rdi: ctx.Rdi,
+        rbp: ctx.Rbp,
+        rsp: ctx.Rsp,
+        r8: ctx.R8,
+        r9: ctx.R9,
+        r10: ctx.R10,
+        r11: ctx.R11,
+        r12: ctx.R12,
+        r13: ctx.R13,
+        r14: ctx.R14,
+        r15: ctx.R15,
+        rip: ctx.Rip,
+        rflags: ctx.EFlags as u64,
+        mxcsr: ctx.MxCsr,
+    }
+}
+
+fn apply_registers_to_context(regs: &RegisterState, ctx: &mut CONTEXT) {
+    ctx.Rax = regs.rax;
+    ctx.Rbx = regs.rbx;
+    ctx.Rcx = regs.rcx;
+    ctx.Rdx = regs.rdx;
+    ctx.Rsi = regs.rsi;
+    ctx.Rdi = regs.rdi;
+    ctx.Rbp = regs.rbp;
+    ctx.Rsp = regs.rsp;
+    ctx.R8 = regs.r8;
+    ctx.R9 = regs.r9;
+    ctx.R10 = regs.r10;
+    ctx.R11 = regs.r11;
+    ctx.R12 = regs.r12;
+    ctx.R13 = regs.r13;
+    ctx.R14 = regs.r14;
+    ctx.R15 = regs.r15;
+    ctx.Rip = regs.rip;
+    ctx.EFlags = regs.rflags as u32;
+    ctx.MxCsr = regs.mxcsr;
+}
+
+fn decode_win32_prot(protect: u32) -> MemoryProtection {
+    let base = protect & 0xFF;
+    MemoryProtection {
+        read: matches!(
+            base,
+            PAGE_READONLY
+                | PAGE_READWRITE
+                | PAGE_WRITECOPY
+                | PAGE_EXECUTE_READ
+                | PAGE_EXECUTE_READWRITE
+                | PAGE_EXECUTE_WRITECOPY
+        ),
+        write: matches!(
+            base,
+            PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+        ),
+        execute: matches!(
+            base,
+            PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+        ),
+        guard: (protect & PAGE_GUARD) != 0,
+    }
+}
+
+fn utf16_z_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}

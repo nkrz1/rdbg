@@ -1,0 +1,10 @@
+[package]
+name = "rdbg-testbin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small fixture executable for rdbg patch and live-debug tests."
+
+[[bin]]
+name = "rdbg-testbin"
+path = "src/main.rs"

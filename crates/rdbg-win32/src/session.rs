@@ -1,0 +1,954 @@
+use std::path::Path;
+
+use rdbg_core::{
+    Address, Arch, BreakpointKind, MemoryRegion, MemorySource, ModuleInfo, PatchRecord, RdbgError,
+    RegisterState, Result, StopReason, ThreadInfo,
+};
+use rdbg_disasm::{disassemble_from, InsnFlow};
+use windows_sys::Win32::Foundation::{
+    DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, HANDLE,
+    STATUS_GUARD_PAGE_VIOLATION,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CREATE_PROCESS_DEBUG_EVENT, CREATE_THREAD_DEBUG_EVENT, DEBUG_EVENT, EXCEPTION_DEBUG_EVENT,
+    EXIT_PROCESS_DEBUG_EVENT, EXIT_THREAD_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT,
+    OUTPUT_DEBUG_STRING_EVENT, UNLOAD_DLL_DEBUG_EVENT,
+};
+
+use crate::breakpoints::BreakpointManager;
+use crate::expr::{eval_condition, eval_expression};
+use crate::ffi;
+use crate::memory::ProcessMemory;
+use crate::trace::{CoverageTracker, TraceRecorder};
+
+#[derive(Debug, Clone)]
+pub struct CallstackFrame {
+    pub index: usize,
+    pub address: Address,
+    pub sp: Address,
+    pub symbol: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchEntry {
+    pub expression: String,
+    pub value: std::result::Result<u64, String>,
+}
+
+pub struct DebugSession {
+    pub pid: u32,
+    pub active_tid: u32,
+    process: HANDLE,
+    exe_path: Option<String>,
+    launch_args: String,
+    exited: Option<u32>,
+    polling: bool,
+    pending_continue: Option<(u32, u32, i32)>,
+    rearm_sw_bp: Option<(u32, Address)>,
+    stop_on_rearm: bool,
+    pub break_on_dll_load: bool,
+    pub break_on_dll_unload: bool,
+    pub break_on_exception: bool,
+    pub break_on_second_chance: bool,
+    pub ignore_first_chance: bool,
+    pub break_on_thread_create: bool,
+    pub break_on_thread_exit: bool,
+    pub break_on_debug_strings: bool,
+    pub exception_ignore_ranges: Vec<(u32, u32)>,
+    pub exception_handled_by_debugger: bool,
+    pub modules: Vec<ModuleInfo>,
+    pub threads: Vec<ThreadInfo>,
+    pub regions: Vec<MemoryRegion>,
+    pub breakpoints: BreakpointManager,
+    pub trace: TraceRecorder,
+    pub coverage: CoverageTracker,
+    pub watches: Vec<String>,
+    pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
+    pub debug_strings: Vec<String>,
+    entered_main: bool,
+}
+
+impl DebugSession {
+    pub fn launch(exe_path: &str, args: &str, env_block: Option<&[u16]>) -> Result<Self> {
+        let (process, thread, pid, tid) = ffi::create_debug_process(exe_path, args, env_block)?;
+        ffi::close_handle(thread);
+        let mut session = Self::new_with_handle(pid, tid, process, Some(exe_path.to_string()), args);
+        let _ = session.wait_until_pause(5000)?;
+        session.refresh_state()?;
+        Ok(session)
+    }
+
+    pub fn attach(pid: u32) -> Result<Self> {
+        ffi::debug_attach(pid)?;
+        let process = ffi::open_process(pid)?;
+        let mut session = Self::new_with_handle(pid, 0, process, None, "");
+        let _ = session.wait_until_pause(5000)?;
+        session.refresh_state()?;
+        Ok(session)
+    }
+
+    fn new_with_handle(
+        pid: u32,
+        tid: u32,
+        process: HANDLE,
+        exe_path: Option<String>,
+        args: &str,
+    ) -> Self {
+        Self {
+            pid,
+            active_tid: tid,
+            process,
+            exe_path,
+            launch_args: args.to_string(),
+            exited: None,
+            polling: false,
+            pending_continue: None,
+            rearm_sw_bp: None,
+            stop_on_rearm: false,
+            break_on_dll_load: false,
+            break_on_dll_unload: false,
+            break_on_exception: true,
+            break_on_second_chance: true,
+            ignore_first_chance: false,
+            break_on_thread_create: false,
+            break_on_thread_exit: false,
+            break_on_debug_strings: false,
+            exception_ignore_ranges: Vec::new(),
+            exception_handled_by_debugger: false,
+            modules: Vec::new(),
+            threads: Vec::new(),
+            regions: Vec::new(),
+            breakpoints: BreakpointManager::default(),
+            trace: TraceRecorder::default(),
+            coverage: CoverageTracker::default(),
+            watches: Vec::new(),
+            live_patches: Vec::new(),
+            debug_strings: Vec::new(),
+            entered_main: false,
+        }
+    }
+
+    pub fn process_handle(&self) -> HANDLE {
+        self.process
+    }
+
+    pub fn memory(&self) -> ProcessMemory {
+        ProcessMemory::new(self.process)
+    }
+
+    pub fn refresh_state(&mut self) -> Result<()> {
+        self.ensure_not_polling()?;
+        self.modules = ffi::list_modules(self.pid).unwrap_or_default();
+        for module in &mut self.modules {
+            module.entry_point = read_module_entry_point(self.process, module.base).unwrap_or(0);
+        }
+        self.threads = ffi::list_threads(self.pid).unwrap_or_default();
+        if self.active_tid == 0 {
+            if let Some(first) = self.threads.first() {
+                self.active_tid = first.tid;
+            }
+        }
+        self.regions = ffi::query_regions(self.process).unwrap_or_default();
+        if !self.entered_main {
+            let in_main = self
+                .main_module()
+                .map(|m| (m.base, m.base.saturating_add(m.size)))
+                .zip(self.registers().ok())
+                .map(|((base, end), regs)| regs.rip >= base && regs.rip < end)
+                .unwrap_or(false);
+            if in_main {
+                self.entered_main = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn registers(&self) -> Result<RegisterState> {
+        ffi::get_thread_registers(self.active_tid)
+    }
+
+    pub fn set_registers(&self, regs: &RegisterState) -> Result<()> {
+        ffi::set_thread_registers(self.active_tid, regs)
+    }
+
+    pub fn eval(&self, expr: &str) -> Result<u64> {
+        let regs = self.registers()?;
+        let mem = self.memory();
+        eval_expression(expr, &regs, Some(&mem))
+    }
+
+    pub fn evaluate_watches(&self) -> Vec<WatchEntry> {
+        let Ok(regs) = self.registers() else {
+            return Vec::new();
+        };
+        let mem = self.memory();
+        self.watches
+            .iter()
+            .map(|w| WatchEntry {
+                expression: w.clone(),
+                value: eval_expression(w, &regs, Some(&mem)).map_err(|e| e.to_string()),
+            })
+            .collect()
+    }
+
+    pub fn read_stack(&self, count: usize) -> Result<Vec<(Address, u64)>> {
+        let regs = self.registers()?;
+        let mem = self.memory();
+        let bytes = mem.read_exact(regs.rsp, count * 8)?;
+        Ok(bytes
+            .chunks_exact(8)
+            .enumerate()
+            .map(|(i, c)| {
+                let val = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+                (regs.rsp + (i * 8) as u64, val)
+            })
+            .collect())
+    }
+
+    pub fn callstack(&self, max_frames: usize) -> Result<Vec<CallstackFrame>> {
+        let regs = self.registers()?;
+        let mem = self.memory();
+        let mut frames = vec![CallstackFrame {
+            index: 0,
+            address: regs.rip,
+            sp: 0,
+            symbol: self.format_symbol(regs.rip),
+        }];
+
+        let stack_bytes = mem.read_exact(regs.rsp, 512).unwrap_or_default();
+        for (i, chunk) in stack_bytes.chunks_exact(8).enumerate() {
+            if frames.len() >= max_frames {
+                break;
+            }
+            let cand = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            if self.find_module_for_addr(cand).is_some() {
+                frames.push(CallstackFrame {
+                    index: frames.len(),
+                    address: cand,
+                    sp: regs.rsp + (i * 8) as u64,
+                    symbol: self.format_symbol(cand),
+                });
+            }
+        }
+        Ok(frames)
+    }
+
+    pub fn is_polling(&self) -> bool {
+        self.polling
+    }
+
+    pub fn continue_run(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        if let Some(code) = self.exited {
+            return Ok(StopReason::ProcessExit(code));
+        }
+        self.stop_on_rearm = false;
+        self.resume_pending()?;
+        let reason = self.wait_until_pause(u32::MAX)?;
+        self.refresh_state()?;
+        Ok(reason)
+    }
+
+    pub fn continue_poll(&mut self, timeout_ms: u32) -> Result<Option<StopReason>> {
+        if let Some(code) = self.exited {
+            return Ok(Some(StopReason::ProcessExit(code)));
+        }
+        if !self.polling {
+            self.stop_on_rearm = false;
+            self.resume_pending()?;
+            self.polling = true;
+        }
+        match self.poll_debug_event(timeout_ms) {
+            Ok(Some(reason)) => {
+                self.polling = false;
+                self.refresh_state()?;
+                Ok(Some(reason))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => {
+                self.polling = false;
+                Err(e)
+            }
+        }
+    }
+
+    pub fn step_into(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        if let Some(code) = self.exited {
+            return Ok(StopReason::ProcessExit(code));
+        }
+        let reason = self.step_into_raw()?;
+        self.record_current_step();
+        self.refresh_state()?;
+        Ok(reason)
+    }
+
+    fn step_into_raw(&mut self) -> Result<StopReason> {
+        self.set_trap_flag(self.active_tid)?;
+        self.stop_on_rearm = self.rearm_sw_bp.is_some();
+        self.resume_pending()?;
+        self.wait_until_pause(5000)
+    }
+
+    pub fn step_over(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        let regs = self.registers()?;
+        let mem = self.memory();
+        let insns = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)?;
+        if let Some(insn) = insns.first() {
+            if matches!(insn.flow, InsnFlow::Call | InsnFlow::IndirectCall) {
+                let next_ip = insn.address + insn.bytes.len() as u64;
+                return self.run_to_cursor(next_ip);
+            }
+        }
+        self.step_into()
+    }
+
+    pub fn step_out(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        let stack = self.read_stack(1)?;
+        let ret_addr = stack
+            .first()
+            .map(|(_, val)| *val)
+            .ok_or_else(|| RdbgError::InvalidAddress(0))?;
+        self.run_to_cursor(ret_addr)
+    }
+
+    pub fn run_to_cursor(&mut self, address: Address) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        self.breakpoints.set_temp_software(self.process, address)?;
+        self.continue_run()
+    }
+
+    pub fn until_return(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        self.step_until_flow(|f| f == InsnFlow::Return, 4096)
+    }
+
+    pub fn until_syscall(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        self.step_until_flow(|f| f == InsnFlow::Syscall, 4096)
+    }
+
+    pub fn run_to_user_code(&mut self) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        let Some((base, end, entry)) = self
+            .main_module()
+            .map(|m| (m.base, m.base.saturating_add(m.size), m.entry_point))
+        else {
+            return Err(RdbgError::Unsupported("no main module loaded".into()));
+        };
+        let regs = self.registers()?;
+        if regs.rip >= base && regs.rip < end {
+            return Ok(StopReason::UserPause);
+        }
+        if !self.entered_main && entry != 0 {
+            return self.run_to_cursor(entry);
+        }
+        if let Some(ret) = self.stack_return_in_range(base, end) {
+            return self.run_to_cursor(ret);
+        }
+        let mut reason = StopReason::UserPause;
+        for _ in 0..8192 {
+            let regs = self.registers()?;
+            if regs.rip >= base && regs.rip < end {
+                reason = StopReason::UserPause;
+                break;
+            }
+            let step = self.step_into_raw()?;
+            if !matches!(step, StopReason::SingleStep) {
+                reason = step;
+                break;
+            }
+        }
+        self.refresh_state()?;
+        Ok(reason)
+    }
+
+    pub fn step_back(&mut self) -> Result<RegisterState> {
+        self.ensure_not_polling()?;
+        let entry = self
+            .trace
+            .pop_last()
+            .ok_or_else(|| RdbgError::Unsupported("trace history is empty".into()))?;
+        self.set_registers(&entry.registers)?;
+        self.refresh_state()?;
+        Ok(entry.registers)
+    }
+
+    pub fn detach(mut self) -> Result<()> {
+        let _ = self.resume_pending();
+        ffi::debug_detach(self.pid)?;
+        ffi::close_handle(self.process);
+        self.process = std::ptr::null_mut();
+        Ok(())
+    }
+
+    pub fn stop(mut self) -> Result<()> {
+        let _ = self.resume_pending();
+        self.terminate_and_drain()
+    }
+
+    pub fn restart(&mut self) -> Result<()> {
+        self.ensure_not_polling()?;
+        let Some(exe) = self.exe_path.clone() else {
+            return Err(RdbgError::Unsupported("cannot restart attached process without exe path".into()));
+        };
+        let args = self.launch_args.clone();
+        let _ = self.resume_pending();
+        let _ = self.terminate_and_drain();
+        self.breakpoints = BreakpointManager::default();
+        self.live_patches.clear();
+        self.debug_strings.clear();
+        self.coverage = CoverageTracker::default();
+        self.trace = TraceRecorder::default();
+        let (process, thread, pid, tid) = ffi::create_debug_process(&exe, &args, None)?;
+        ffi::close_handle(thread);
+        self.process = process;
+        self.pid = pid;
+        self.active_tid = tid;
+        self.exited = None;
+        self.entered_main = false;
+        self.pending_continue = None;
+        self.rearm_sw_bp = None;
+        self.stop_on_rearm = false;
+        self.polling = false;
+        let (break_dll, break_unload, break_thread_create, break_thread_exit, break_debug_strings) = (
+            self.break_on_dll_load,
+            self.break_on_dll_unload,
+            self.break_on_thread_create,
+            self.break_on_thread_exit,
+            self.break_on_debug_strings,
+        );
+        self.break_on_dll_load = false;
+        self.break_on_dll_unload = false;
+        self.break_on_thread_create = false;
+        self.break_on_thread_exit = false;
+        self.break_on_debug_strings = false;
+        let wait_result = self.wait_until_pause(5000);
+        self.break_on_dll_load = break_dll;
+        self.break_on_dll_unload = break_unload;
+        self.break_on_thread_create = break_thread_create;
+        self.break_on_thread_exit = break_thread_exit;
+        self.break_on_debug_strings = break_debug_strings;
+        wait_result?;
+        self.refresh_state()
+    }
+
+    fn terminate_and_drain(&mut self) -> Result<()> {
+        let result = ffi::terminate_process(self.process, 1);
+        if result.is_ok() {
+            self.drain_exit_events();
+        }
+        ffi::close_handle(self.process);
+        self.process = std::ptr::null_mut();
+        result
+    }
+
+    fn drain_exit_events(&mut self) {
+        let pid = self.pid;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let Some(ev) = ffi::wait_debug_event(50) else {
+                if self.exited.is_some() {
+                    break;
+                }
+                continue;
+            };
+            let event_pid = ev.dwProcessId;
+            let event_tid = ev.dwThreadId;
+            if ev.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT {
+                let info = unsafe { ev.u.LoadDll };
+                ffi::close_handle(info.hFile);
+            }
+            let _ = ffi::continue_debug_event(event_pid, event_tid, DBG_CONTINUE);
+            if ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT && event_pid == pid {
+                break;
+            }
+        }
+    }
+
+    pub fn remove_breakpoint(&mut self, id: u32) -> Result<()> {
+        let Some((address, kind)) = self
+            .breakpoints
+            .find_by_id(id)
+            .map(|bp| (bp.address, bp.kind.clone()))
+        else {
+            return Err(RdbgError::InvalidAddress(id as u64));
+        };
+        self.breakpoints.remove(self.process, self.active_tid, id)?;
+        if matches!(kind, BreakpointKind::Software)
+            && self.rearm_sw_bp.map(|(_, addr)| addr) == Some(address)
+        {
+            self.rearm_sw_bp = None;
+            self.stop_on_rearm = false;
+        }
+        Ok(())
+    }
+
+    pub fn set_breakpoint_enabled(&mut self, id: u32, enabled: bool) -> Result<()> {
+        let Some(address) = self.breakpoints.find_by_id(id).map(|bp| bp.address) else {
+            return Err(RdbgError::InvalidAddress(id as u64));
+        };
+        let kind = self.breakpoints.find_by_id(id).map(|bp| bp.kind.clone());
+        self.breakpoints
+            .set_enabled(self.process, self.active_tid, id, enabled)?;
+        if !enabled
+            && matches!(kind, Some(BreakpointKind::Software))
+            && self.rearm_sw_bp.map(|(_, addr)| addr) == Some(address)
+        {
+            self.rearm_sw_bp = None;
+            self.stop_on_rearm = false;
+        }
+        Ok(())
+    }
+
+    pub fn set_breakpoint_condition(&mut self, id: u32, condition: Option<String>) -> Result<()> {
+        self.breakpoints.set_condition(id, condition)
+    }
+
+    pub fn write_memory_patch(&mut self, address: Address, data: &[u8]) -> Result<usize> {
+        let mut original = vec![0u8; data.len()];
+        ffi::read_memory(self.process, address, &mut original)?;
+        ffi::write_memory_forced(self.process, address, data)?;
+        let (module, rva) = self.module_rva_for(address);
+        self.live_patches
+            .push((address, original, data.to_vec(), module, rva));
+        Ok(data.len())
+    }
+
+    pub fn revert_patch(&mut self, index: usize) -> Result<(Address, usize)> {
+        let Some(patch) = self.live_patches.get(index).cloned() else {
+            return Err(RdbgError::InvalidAddress(index as u64));
+        };
+        ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
+        self.live_patches.remove(index);
+        Ok((patch.0, patch.1.len()))
+    }
+
+    pub fn revert_all_patches(&mut self) -> Result<usize> {
+        let mut reverted = 0usize;
+        while let Some(patch) = self.live_patches.last().cloned() {
+            ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
+            self.live_patches.pop();
+            reverted += patch.1.len();
+        }
+        Ok(reverted)
+    }
+
+    fn module_rva_for(&self, address: Address) -> (String, u64) {
+        if let Some(module) = self
+            .modules
+            .iter()
+            .find(|m| address >= m.base && address < m.base.saturating_add(m.size))
+        {
+            return (module.name.clone(), address - module.base);
+        }
+        (String::from("<memory>"), address)
+    }
+
+    pub fn save_minidump(&self, out_path: &Path, full_memory: bool) -> Result<()> {
+        ffi::write_minidump(self.process, self.pid, out_path, full_memory)
+    }
+
+    pub fn import_1337(&mut self, records: &[PatchRecord]) -> Result<usize> {
+        let mut applied = 0usize;
+        for rec in records {
+            let Some(m) = self
+                .modules
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(&rec.module))
+                .cloned()
+            else {
+                continue;
+            };
+            let addr = m.base + rec.rva;
+            let mut current = vec![0u8; rec.patched.len()];
+            ffi::read_memory(self.process, addr, &mut current)?;
+            ffi::write_memory_forced(self.process, addr, &rec.patched)?;
+            self.live_patches
+                .push((addr, current, rec.patched.clone(), m.name, rec.rva));
+            applied += rec.patched.len();
+        }
+        Ok(applied)
+    }
+
+    pub fn export_1337(&self) -> Vec<PatchRecord> {
+        self.live_patches
+            .iter()
+            .map(|(_, orig, patched, module, rva)| PatchRecord {
+                module: module.clone(),
+                rva: *rva,
+                original: orig.clone(),
+                patched: patched.clone(),
+                description: None,
+            })
+            .collect()
+    }
+
+    fn step_until_flow(&mut self, pred: fn(InsnFlow) -> bool, max_steps: usize) -> Result<StopReason> {
+        let mem = self.memory();
+        let mut reason = StopReason::UserPause;
+        for _ in 0..max_steps {
+            let regs = self.registers()?;
+            let insns = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)?;
+            if insns.first().map(|i| pred(i.flow)).unwrap_or(false) {
+                reason = StopReason::SingleStep;
+                break;
+            }
+            let step = self.step_into_raw()?;
+            self.record_current_step();
+            if !matches!(step, StopReason::SingleStep) {
+                reason = step;
+                break;
+            }
+        }
+        self.refresh_state()?;
+        Ok(reason)
+    }
+
+    fn set_trap_flag(&self, tid: u32) -> Result<()> {
+        let mut regs = ffi::get_thread_registers(tid)?;
+        regs.rflags |= 0x100;
+        ffi::set_thread_registers(tid, &regs)
+    }
+
+    fn resume_pending(&mut self) -> Result<()> {
+        if let Some((tid, _addr)) = self.rearm_sw_bp {
+            self.set_trap_flag(tid)?;
+        }
+        if let Some((pid, tid, status)) = self.pending_continue.take() {
+            ffi::continue_debug_event(pid, tid, status)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_not_polling(&self) -> Result<()> {
+        if self.polling {
+            return Err(RdbgError::Unsupported(
+                "debuggee is already running".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn wait_until_pause(&mut self, timeout_ms: u32) -> Result<StopReason> {
+        match self.poll_debug_event(timeout_ms)? {
+            Some(reason) => Ok(reason),
+            None => Ok(StopReason::UserPause),
+        }
+    }
+
+    fn poll_debug_event(&mut self, timeout_ms: u32) -> Result<Option<StopReason>> {
+        loop {
+            let Some(ev) = ffi::wait_debug_event(timeout_ms) else {
+                return Ok(None);
+            };
+            if let Some(reason) = self.handle_debug_event(&ev)? {
+                self.stop_on_rearm = false;
+                return Ok(Some(reason));
+            }
+        }
+    }
+
+    fn handle_debug_event(&mut self, ev: &DEBUG_EVENT) -> Result<Option<StopReason>> {
+        let pid = ev.dwProcessId;
+        let tid = ev.dwThreadId;
+        if pid != self.pid {
+            let _ = ffi::continue_debug_event(pid, tid, DBG_CONTINUE);
+            return Ok(None);
+        }
+        self.active_tid = tid;
+
+        match ev.dwDebugEventCode {
+            CREATE_PROCESS_DEBUG_EVENT => {
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            CREATE_THREAD_DEBUG_EVENT => {
+                if self.break_on_thread_create {
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::ThreadCreate(tid)));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            EXIT_THREAD_DEBUG_EVENT => {
+                if self.break_on_thread_exit {
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::ThreadExit(tid)));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            UNLOAD_DLL_DEBUG_EVENT => {
+                let base = unsafe { ev.u.UnloadDll.lpBaseOfDll } as u64;
+                let name = self
+                    .find_module_for_addr(base)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| format!("0x{base:x}"));
+                if self.break_on_dll_unload {
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::DllUnload(name)));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            LOAD_DLL_DEBUG_EVENT => {
+                let info = unsafe { ev.u.LoadDll };
+                let path = ffi::path_from_file_handle(info.hFile).unwrap_or_default();
+                ffi::close_handle(info.hFile);
+                if self.break_on_dll_load {
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::DllLoad(path)));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            OUTPUT_DEBUG_STRING_EVENT => {
+                let info = unsafe { ev.u.DebugString };
+                let len = info.nDebugStringLength as usize;
+                let mut buf = vec![0u8; len.min(512)];
+                let mut text = String::new();
+                if ffi::read_memory(self.process, info.lpDebugStringData as u64, &mut buf).is_ok() {
+                    text = String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string();
+                    self.debug_strings.push(text.clone());
+                }
+                if self.break_on_debug_strings {
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::DebugString(text)));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+            EXIT_PROCESS_DEBUG_EVENT => {
+                let code = unsafe { ev.u.ExitProcess.dwExitCode };
+                self.exited = Some(code);
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(Some(StopReason::ProcessExit(code)))
+            }
+            EXCEPTION_DEBUG_EVENT => {
+                let ex = unsafe { ev.u.Exception };
+                let code = ex.ExceptionRecord.ExceptionCode as u32;
+                let addr = ex.ExceptionRecord.ExceptionAddress as u64;
+                let first_chance = ex.dwFirstChance != 0;
+
+                if code == EXCEPTION_BREAKPOINT as u32 {
+                    if self.breakpoints.take_temp_software(self.process, addr)? {
+                        let mut regs = ffi::get_thread_registers(tid)?;
+                        regs.rip = addr;
+                        ffi::set_thread_registers(tid, &regs)?;
+                        self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                        return Ok(Some(StopReason::SingleStep));
+                    }
+                    if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
+                        bp.hit_count += 1;
+                        let bp_id = bp.id;
+                        let hit_count = bp.hit_count;
+                        let condition = bp.condition.clone();
+                        let original_byte = bp.original_byte;
+                        let mut cond_met = true;
+                        if let Some(orig) = original_byte {
+                            ffi::write_memory_forced(self.process, addr, &[orig])?;
+                            let mut regs = ffi::get_thread_registers(tid)?;
+                            regs.rip = addr;
+                            if let Some(ref cond) = condition {
+                                let mem = ProcessMemory::new(self.process);
+                                if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
+                                    cond_met = false;
+                                    regs.rflags |= 0x100;
+                                }
+                            }
+                            ffi::set_thread_registers(tid, &regs)?;
+                            self.rearm_sw_bp = Some((tid, addr));
+                            if !cond_met {
+                                self.stop_on_rearm = false;
+                                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                                return Ok(None);
+                            }
+                        } else if let Some(ref cond) = condition {
+                            if let Ok(regs) = ffi::get_thread_registers(tid) {
+                                let mem = ProcessMemory::new(self.process);
+                                if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
+                                    ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                        self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                        return Ok(Some(StopReason::Breakpoint(bp_id)));
+                    }
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::InitialBreak));
+                }
+
+                if code == EXCEPTION_SINGLE_STEP as u32 || code == STATUS_GUARD_PAGE_VIOLATION as u32 {
+                    if let Some((bp_tid, bp_addr)) = self.rearm_sw_bp.take() {
+                        if bp_tid == tid {
+                            ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
+                            if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                regs.rflags &= !0x100;
+                                let _ = ffi::set_thread_registers(tid, &regs);
+                            }
+                            if !self.stop_on_rearm {
+                                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                                return Ok(None);
+                            }
+                        }
+                    } else if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
+                        if !matches!(bp.kind, BreakpointKind::Software) {
+                            bp.hit_count += 1;
+                            let bp_id = bp.id;
+                            let hit_count = bp.hit_count;
+                            let condition = bp.condition.clone();
+                            let is_hw = matches!(bp.kind, BreakpointKind::Hardware { .. });
+                            if let Some(ref cond) = condition {
+                                if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                    let mem = ProcessMemory::new(self.process);
+                                    if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
+                                        if is_hw {
+                                            regs.rflags |= 0x10000;
+                                            let _ = ffi::set_thread_registers(tid, &regs);
+                                        }
+                                        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                                        return Ok(None);
+                                    }
+                                }
+                            }
+                            self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                            return Ok(Some(StopReason::Breakpoint(bp_id)));
+                        }
+                    }
+                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    return Ok(Some(StopReason::SingleStep));
+                }
+
+                let ignored = self
+                    .exception_ignore_ranges
+                    .iter()
+                    .any(|(lo, hi)| code >= *lo && code <= *hi);
+                if ignored || (first_chance && self.ignore_first_chance) {
+                    ffi::continue_debug_event(pid, tid, DBG_EXCEPTION_NOT_HANDLED)?;
+                    return Ok(None);
+                }
+                let should_break = if first_chance {
+                    self.break_on_exception
+                } else {
+                    self.break_on_second_chance
+                };
+                if should_break {
+                    let status = if self.exception_handled_by_debugger {
+                        DBG_CONTINUE
+                    } else {
+                        DBG_EXCEPTION_NOT_HANDLED
+                    };
+                    self.pending_continue = Some((pid, tid, status));
+                    return Ok(Some(StopReason::Exception { code, first_chance }));
+                }
+                ffi::continue_debug_event(pid, tid, DBG_EXCEPTION_NOT_HANDLED)?;
+                Ok(None)
+            }
+            _ => {
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn record_current_step(&mut self) {
+        let Ok(regs) = self.registers() else {
+            return;
+        };
+        self.coverage.record_hit(regs.rip);
+        if self.trace.enabled {
+            let mem = self.memory();
+            let text = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)
+                .ok()
+                .and_then(|v| v.into_iter().next())
+                .map(|i| i.text)
+                .unwrap_or_else(|| "???".into());
+            self.trace.record(self.active_tid, regs.rip, text, regs);
+        }
+    }
+
+    fn main_module(&self) -> Option<&ModuleInfo> {
+        let exe_name = self
+            .exe_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str());
+        if let Some(name) = exe_name {
+            if let Some(module) = self.modules.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                return Some(module);
+            }
+        }
+        self.modules.first()
+    }
+
+    fn stack_return_in_range(&self, base: Address, end: Address) -> Option<Address> {
+        let regs = self.registers().ok()?;
+        let mem = self.memory();
+        let bytes = mem.read_exact(regs.rsp, 512).ok()?;
+        bytes.chunks_exact(8).find_map(|chunk| {
+            let cand = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            (cand >= base.saturating_add(0x1000) && cand < end).then_some(cand)
+        })
+    }
+
+    fn find_module_for_addr(&self, addr: Address) -> Option<&ModuleInfo> {
+        self.modules
+            .iter()
+            .find(|m| addr >= m.base && addr < m.base.saturating_add(m.size))
+    }
+
+    fn format_symbol(&self, addr: Address) -> String {
+        match self.find_module_for_addr(addr) {
+            Some(m) => format!("{}+0x{:x}", m.name, addr - m.base),
+            None => format!("0x{addr:x}"),
+        }
+    }
+}
+
+impl Drop for DebugSession {
+    fn drop(&mut self) {
+        ffi::close_handle(self.process);
+    }
+}
+
+fn read_module_entry_point(process: HANDLE, base: Address) -> Option<Address> {
+    let mut lfanew = [0u8; 4];
+    ffi::read_memory(process, base + 0x3c, &mut lfanew).ok()?;
+    let nt_offset = u32::from_le_bytes(lfanew) as u64;
+    let mut entry = [0u8; 4];
+    ffi::read_memory(process, base + nt_offset + 0x28, &mut entry).ok()?;
+    let rva = u32::from_le_bytes(entry) as u64;
+    (rva != 0).then_some(base + rva)
+}
+
+unsafe impl Send for DebugSession {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continue_after_exit_returns_process_exit() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let exe = format!(r"{dir}\System32\cmd.exe");
+        let mut session = match DebugSession::launch(&exe, "/c exit", None) {
+            Ok(session) => session,
+            Err(e) => panic!("launch failed: {e}"),
+        };
+        let mut first = session.continue_run();
+        while matches!(first, Ok(StopReason::DllLoad(_)) | Ok(StopReason::Breakpoint(_))) {
+            first = session.continue_run();
+        }
+        assert!(matches!(first, Ok(StopReason::ProcessExit(_))), "first: {first:?}");
+        let second = session.continue_run();
+        assert!(matches!(second, Ok(StopReason::ProcessExit(_))), "second: {second:?}");
+    }
+}

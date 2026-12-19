@@ -1,0 +1,13 @@
+[package]
+name = "rdbg-gui-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runtime debugger desktop workbench for rdbg."
+
+[[bin]]
+name = "rdbg-gui-runtime"
+path = "src/main.rs"
+
+[dependencies]
+rdbg-gui = { path = "../rdbg-gui" }
