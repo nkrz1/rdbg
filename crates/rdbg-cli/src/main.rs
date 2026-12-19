@@ -113,7 +113,7 @@ fn main() {
         }
         "decompile" => {
             let va = parse_va_arg(&pe, args.get(3));
-            cmd_decompile(&pe, &args[2], va);
+            cmd_decompile(&pe, va);
         }
         "rop" => {
             let max_insns = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
@@ -163,9 +163,6 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
     let pe_static = fs::read(exe_path)
         .ok()
         .and_then(|bytes| PeImage::parse(bytes).ok());
-    if pe_static.is_some() {
-        rdbg_decompiler::ghidra::prewarm_ghidra(exe_path);
-    }
     let mut applied_guards: Vec<AppliedGuard> = Vec::new();
     println!("rdbg live console attached PID={} TID={} (type 'help')", session.pid, session.active_tid);
 
@@ -441,12 +438,8 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 let name = pe_static.as_ref().and_then(|pe| {
                     resolve_function_name(pe, &session.modules, Some(exe_path), addr)
                 });
-                let ghidra = pe_static.as_ref().and_then(|pe| {
-                    rdbg_mcp::pe_static_address(pe, &session.modules, Some(exe_path), addr)
-                        .map(|static_addr| (exe_path, static_addr))
-                });
                 let arch = pe_static.as_ref().map(|pe| pe.info.arch).unwrap_or(Arch::X64);
-                match decompile_pseudocode(&mem, arch, addr, name.as_deref(), ghidra) {
+                match decompile_pseudocode(&mem, arch, addr, name.as_deref()) {
                     Ok(code) => println!("{code}"),
                     Err(e) => println!("decompile failed: {e}"),
                 }
@@ -803,13 +796,13 @@ fn cmd_disasm(pe: &PeImage, va: u64, count: usize) {
     }
 }
 
-fn cmd_decompile(pe: &PeImage, path: &str, va: u64) {
+fn cmd_decompile(pe: &PeImage, va: u64) {
     let name = resolve_function_name(pe, &[], None, va);
-    match decompile_pseudocode(pe, pe.info.arch, va, name.as_deref(), Some((path, va))) {
+    match decompile_pseudocode(pe, pe.info.arch, va, name.as_deref()) {
         Ok(code) => println!("{code}"),
         Err(e) => eprintln!("decompile failed: {e}"),
     }
-    rdbg_decompiler::ghidra::shutdown_ghidra();
+    rdbg_decompiler::native::shutdown_native();
 }
 
 fn cmd_rop(pe: &PeImage, max_insns: usize) {

@@ -514,26 +514,8 @@ fn dispatch_tool(
                         .unwrap_or(&[]);
                     resolve_function_name(pe, modules, state.pe_path.as_deref(), addr)
                 });
-            let ghidra_target = match (state.pe.as_ref(), state.pe_path.as_deref()) {
-                (Some(pe), Some(path)) => {
-                    let modules = state
-                        .session
-                        .as_ref()
-                        .map(|s| s.modules.as_slice())
-                        .unwrap_or(&[]);
-                    pe_static_address(pe, modules, Some(path), addr)
-                        .map(|static_addr| (path, static_addr))
-                }
-                _ => None,
-            };
-            decompile_pseudocode(
-                src.as_ref(),
-                arch,
-                addr,
-                fn_name.as_deref(),
-                ghidra_target,
-            )
-            .map_err(|e| e.to_string())
+            decompile_pseudocode(src.as_ref(), arch, addr, fn_name.as_deref())
+                .map_err(|e| e.to_string())
         }
         "cfg" => {
             let (src, arch, default_addr) = active_source(state)?;
@@ -1329,7 +1311,6 @@ fn load_pe(state: &mut McpEngineState, path: &str) -> std::result::Result<(), St
     let pe = PeImage::parse(bytes).map_err(|e| e.to_string())?;
     state.pe = Some(pe);
     state.pe_path = Some(path.to_string());
-    rdbg_decompiler::ghidra::prewarm_ghidra(path);
     Ok(())
 }
 

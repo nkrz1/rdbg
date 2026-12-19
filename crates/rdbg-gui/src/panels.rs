@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -82,18 +81,6 @@ pub struct FunctionEntry {
     pub kind: &'static str,
 }
 
-pub struct PdbPrompt {
-    pub display_name: String,
-    pub load_types: bool,
-    pub load_names: bool,
-}
-
-pub struct PdbSymbolEntry {
-    pub address: Address,
-    pub name: String,
-    pub kind: String,
-}
-
 pub struct DisasmLine {
     address: Address,
     hex: String,
@@ -134,14 +121,6 @@ pub struct GuiState {
     pub refs_filter: String,
     pub script_text: String,
     pub symbols_filter: String,
-    pub pdb_prompt: Option<PdbPrompt>,
-    pub pdb_loading: bool,
-    pub pdb_loaded_name: Option<String>,
-    pub pdb_symbols: Vec<PdbSymbolEntry>,
-    pub pdb_types: Vec<String>,
-    pub pdb_request_types: bool,
-    pub pdb_request_names: bool,
-    pub pdb_rx: Option<Receiver<std::result::Result<rdbg_decompiler::ghidra::PdbInfo, String>>>,
 
     pub plugins: Vec<Plugin>,
     pub plugins_loaded: bool,
@@ -210,14 +189,6 @@ impl Default for GuiState {
             refs_filter: String::new(),
             script_text: String::from("regs\nbl\nrefresh\n"),
             symbols_filter: String::new(),
-            pdb_prompt: None,
-            pdb_loading: false,
-            pdb_loaded_name: None,
-            pdb_symbols: Vec::new(),
-            pdb_types: Vec::new(),
-            pdb_request_types: false,
-            pdb_request_names: false,
-            pdb_rx: None,
             plugins: Vec::new(),
             plugins_loaded: false,
             selected_plugin: None,
@@ -1225,33 +1196,15 @@ fn mapped_exec_section(
 }
 
 fn resolve_decompile_name(state: &GuiState, addr: Address) -> Option<String> {
-    let (export_name, static_addr) = {
-        let mcp = mcp_arc(state);
-        let guard = lock_mcp(&mcp);
-        match guard.pe.as_ref() {
-            Some(pe) => {
-                let modules = guard
-                    .session
-                    .as_ref()
-                    .map(|s| s.modules.as_slice())
-                    .unwrap_or(&[]);
-                (
-                    rdbg_mcp::resolve_function_name(pe, modules, guard.pe_path.as_deref(), addr),
-                    rdbg_mcp::pe_static_address(pe, modules, guard.pe_path.as_deref(), addr),
-                )
-            }
-            None => (None, None),
-        }
-    };
-    if export_name.is_some() {
-        return export_name;
-    }
-    let target = static_addr.unwrap_or(addr);
-    state
-        .pdb_symbols
-        .iter()
-        .find(|s| s.address == target && s.kind == "Function")
-        .map(|s| s.name.clone())
+    let mcp = mcp_arc(state);
+    let guard = lock_mcp(&mcp);
+    let pe = guard.pe.as_ref()?;
+    let modules = guard
+        .session
+        .as_ref()
+        .map(|s| s.modules.as_slice())
+        .unwrap_or(&[]);
+    rdbg_mcp::resolve_function_name(pe, modules, guard.pe_path.as_deref(), addr)
 }
 
 fn decompile_to_text(
@@ -1261,27 +1214,7 @@ fn decompile_to_text(
     addr: Address,
 ) -> rdbg_core::Result<String> {
     let fn_name = resolve_decompile_name(state, addr);
-    let ghidra_target = {
-        let mcp = mcp_arc(state);
-        let guard = lock_mcp(&mcp);
-        guard.pe.as_ref().and_then(|pe| {
-            let path = guard.pe_path.as_deref()?;
-            let modules = guard
-                .session
-                .as_ref()
-                .map(|s| s.modules.as_slice())
-                .unwrap_or(&[]);
-            rdbg_mcp::pe_static_address(pe, modules, Some(path), addr)
-                .map(|static_addr| (path.to_string(), static_addr))
-        })
-    };
-    rdbg_decompiler::decompile_pseudocode(
-        src,
-        arch,
-        addr,
-        fn_name.as_deref(),
-        ghidra_target.as_ref().map(|(path, a)| (path.as_str(), *a)),
-    )
+    rdbg_decompiler::decompile_pseudocode(src, arch, addr, fn_name.as_deref())
 }
 
 fn current_address_translation(state: &GuiState) -> Option<(Address, Address, u64)> {
@@ -1698,25 +1631,6 @@ fn discover_functions(state: &mut GuiState) {
             kind: f.kind,
         })
         .collect();
-    let pdb_functions: Vec<(Address, String)> = state
-        .pdb_symbols
-        .iter()
-        .filter(|s| s.kind == "Function")
-        .map(|s| (s.address, s.name.clone()))
-        .collect();
-    for (address, name) in pdb_functions {
-        if let Some(existing) = state.functions.iter_mut().find(|f| f.address == address) {
-            existing.name = name;
-            existing.kind = "pdb";
-        } else {
-            state.functions.push(FunctionEntry {
-                address,
-                name,
-                size: 0,
-                kind: "pdb",
-            });
-        }
-    }
     state.functions.sort_by_key(|f| f.address);
     state.functions_loaded = true;
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -2351,26 +2265,6 @@ fn render_symbols_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         (names, rows)
     };
-    if !state.pdb_symbols.is_empty() || !state.pdb_types.is_empty() {
-        let pdb_name = state
-            .pdb_loaded_name
-            .clone()
-            .unwrap_or_else(|| "PDB".to_string());
-        if !module_names.contains(&pdb_name) {
-            module_names.push(pdb_name.clone());
-        }
-        for symbol in &state.pdb_symbols {
-            rows.push((
-                pdb_name.clone(),
-                symbol.address,
-                symbol.name.clone(),
-                "pdb",
-            ));
-        }
-        for ty in &state.pdb_types {
-            rows.push((pdb_name.clone(), 0, ty.clone(), "type"));
-        }
-    }
     let translation = current_address_translation(state);
     for row in &mut rows {
         if row.1 != 0 {
@@ -5619,146 +5513,6 @@ pub fn apply_ai_click(state: &mut GuiState, entry: &AiActivity) {
         }
         "debug_launch" | "debug_attach" => state.bottom_tab = BottomTab::Console,
         _ => {}
-    }
-}
-
-pub(crate) fn pdb_prompt_for(pe_path: &str, declared: &str) -> Option<PdbPrompt> {
-    let declared_path = std::path::Path::new(declared);
-    let display_name = declared_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(declared)
-        .to_string();
-    let candidate = if declared_path.is_absolute() && declared_path.is_file() {
-        declared_path.to_path_buf()
-    } else {
-        let dir = std::path::Path::new(pe_path).parent()?;
-        dir.join(declared_path.file_name()?)
-    };
-    if !candidate.is_file() {
-        return None;
-    }
-    Some(PdbPrompt {
-        display_name,
-        load_types: true,
-        load_names: true,
-    })
-}
-
-pub fn poll_pdb_load(state: &mut GuiState) {
-    let Some(rx) = &state.pdb_rx else {
-        return;
-    };
-    let result = match rx.try_recv() {
-        Ok(result) => result,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => Err("PDB loader stopped".to_string()),
-    };
-    state.pdb_rx = None;
-    state.pdb_loading = false;
-    match result {
-        Ok(info) => {
-            let names = if state.pdb_request_names {
-                let count = info.symbols.len();
-                state.pdb_symbols = info
-                    .symbols
-                    .into_iter()
-                    .map(|symbol| PdbSymbolEntry {
-                        address: symbol.address,
-                        name: symbol.name,
-                        kind: symbol.kind,
-                    })
-                    .collect();
-                state.functions_loaded = false;
-                count
-            } else {
-                0
-            };
-            let types = if state.pdb_request_types {
-                let count = info.types.len();
-                state.pdb_types = info.types;
-                count
-            } else {
-                0
-            };
-            push_log(
-                state,
-                format!("PDB loaded: {names} names, {types} types"),
-            );
-        }
-        Err(e) => {
-            state.pdb_loaded_name = None;
-            push_log(state, format!("PDB load failed: {e}"));
-        }
-    }
-}
-
-fn start_pdb_load(state: &mut GuiState, prompt: PdbPrompt) {
-    if !prompt.load_types && !prompt.load_names {
-        push_log(state, "PDB skipped: nothing selected".into());
-        rdbg_decompiler::ghidra::prewarm_ghidra(&state.target_path);
-        return;
-    }
-    let pe_path = state.target_path.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    state.pdb_rx = Some(rx);
-    state.pdb_loading = true;
-    state.pdb_request_types = prompt.load_types;
-    state.pdb_request_names = prompt.load_names;
-    state.pdb_loaded_name = Some(prompt.display_name.clone());
-    state.pdb_symbols.clear();
-    state.pdb_types.clear();
-    std::thread::spawn(move || {
-        let result = rdbg_decompiler::ghidra::load_pdb_info(&pe_path).map_err(|e| e.to_string());
-        let _ = tx.send(result);
-    });
-    push_log(state, format!("Loading PDB {}...", prompt.display_name));
-}
-
-pub fn render_pdb_dialog(ctx: &egui::Context, state: &mut GuiState) {
-    let Some(mut prompt) = state.pdb_prompt.take() else {
-        return;
-    };
-    let mut accept = false;
-    let mut decline = false;
-    egui::Window::new("Load PDB file")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.set_min_width(330.0);
-            ui.label("The input file was linked with debug information stored here:");
-            ui.label(egui::RichText::new(&prompt.display_name).strong().monospace());
-            ui.add_space(6.0);
-            ui.label("Do you want to look for this file at the specified path and the Microsoft Symbol Server?");
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.checkbox(&mut prompt.load_types, "Load types");
-                ui.checkbox(&mut prompt.load_names, "Load names");
-            });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_sized([90.0, 28.0], egui::Button::new("Yes"))
-                    .clicked()
-                {
-                    accept = true;
-                }
-                if ui
-                    .add_sized([90.0, 28.0], egui::Button::new("No"))
-                    .clicked()
-                {
-                    decline = true;
-                }
-            });
-        });
-    if accept {
-        start_pdb_load(state, prompt);
-    } else if decline {
-        push_log(state, format!("PDB load declined: {}", prompt.display_name));
-        rdbg_decompiler::ghidra::prewarm_ghidra(&state.target_path);
-    } else {
-        state.pdb_prompt = Some(prompt);
     }
 }
 

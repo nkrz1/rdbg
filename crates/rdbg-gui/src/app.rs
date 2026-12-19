@@ -151,7 +151,6 @@ impl eframe::App for RdbgApp {
         state.action_targets.clear();
         overlay::sync_ai_console(&mut state.console_log, &mut state.ai_seen_sequence, &entries);
         panels::update_pending_ai_decompile(state);
-        panels::poll_pdb_load(state);
 
         egui::TopBottomPanel::top("toolbar")
             .resizable(false)
@@ -197,7 +196,6 @@ impl eframe::App for RdbgApp {
             state.favorites_open = false;
         }
         settings::render_settings_window(ctx, state);
-        panels::render_pdb_dialog(ctx, state);
 
         let clicked = overlay.render(
             ctx,
@@ -611,25 +609,11 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
         Ok(bytes) => match PeImage::parse(bytes) {
             Ok(pe) => {
                 let section_count = pe.sections.len();
-                let pdb_prompt = pe
-                    .info
-                    .pdb_path
-                    .as_deref()
-                    .and_then(|declared| panels::pdb_prompt_for(&state.target_path, declared));
                 state.cursor_addr = pe.info.image_base + pe.info.entry_point_rva as u64;
                 {
                     let mut guard = mcp_lock(state);
                     guard.pe_path = Some(state.target_path.clone());
                     guard.pe = Some(pe);
-                }
-                state.pdb_prompt = pdb_prompt;
-                state.pdb_loading = false;
-                state.pdb_rx = None;
-                state.pdb_loaded_name = None;
-                state.pdb_symbols.clear();
-                state.pdb_types.clear();
-                if state.pdb_prompt.is_none() {
-                    rdbg_decompiler::ghidra::prewarm_ghidra(&state.target_path);
                 }
                 state.functions.clear();
                 state.functions_loaded = false;
@@ -670,7 +654,6 @@ pub fn run(mode: GuiMode) -> eframe::Result<()> {
                     if let Ok(pe) = PeImage::parse(bytes) {
                         mcp_state.pe = Some(pe);
                         mcp_state.pe_path = Some(path.clone());
-                        rdbg_decompiler::ghidra::prewarm_ghidra(path);
                     }
                 }
             }

@@ -1,7 +1,7 @@
 pub mod emitter;
-pub mod ghidra;
 pub mod ir;
 pub mod lifter;
+pub mod native;
 pub mod simplify;
 pub mod structurer;
 
@@ -9,7 +9,6 @@ use rdbg_core::{Address, Arch, MemorySource, Result};
 use rdbg_disasm::build_cfg;
 
 use emitter::emit_c;
-use ghidra::decompile_with_ghidra;
 use lifter::lift_cfg;
 use simplify::simplify_function;
 use structurer::structure_function;
@@ -47,18 +46,10 @@ pub fn decompile_pseudocode(
     arch: Arch,
     entry: Address,
     name: Option<&str>,
-    ghidra_target: Option<(&str, Address)>,
 ) -> Result<String> {
-    if let Some((pe_path, pe_addr)) = ghidra_target {
-        match decompile_with_ghidra(pe_path, pe_addr) {
-            Ok(code) if !code.trim().is_empty() => return Ok(code),
-            Ok(_) => {}
-            Err(ghidra_err) => {
-                if let Ok(func) = decompile_function(source, arch, entry, name) {
-                    return Ok(func.pseudocode);
-                }
-                return Err(ghidra_err);
-            }
+    if let Ok(code) = native::decompile_with_native(source, arch, entry, name) {
+        if !code.trim().is_empty() {
+            return Ok(code);
         }
     }
     decompile_function(source, arch, entry, name).map(|func| func.pseudocode)
