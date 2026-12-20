@@ -298,8 +298,8 @@ pub(crate) fn render_searchers_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     }
                     if is_asm {
                         let formatted = settings::format_disasm_text(text, &settings);
-                        let color = disasm_flow_color(asm_text_flow(text));
-                        ui.label(egui::RichText::new(formatted).monospace().color(color));
+                        let job = highlight_asm(&formatted, asm_text_flow(text), 12.0);
+                        ui.add(egui::Label::new(job));
                     } else {
                         ui.label(egui::RichText::new(text).monospace());
                     }

@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rdbg_core::Address;
 use rdbg_disasm::{CallGraph, CfgEdge, ControlFlowGraph};
 
-use crate::panels::disasm_flow_color;
+use crate::panels::highlight_asm;
 use crate::settings::{format_disasm_text, Settings};
 use crate::theme;
 
@@ -165,13 +165,9 @@ pub fn draw_cfg_canvas(
                 header_rect.bottom() + 4.0 * z + i as f32 * line_h,
             );
             let formatted = format_disasm_text(&insn.text, settings);
-            painter.text(
-                text_pos,
-                egui::Align2::LEFT_TOP,
-                formatted,
-                egui::FontId::monospace(11.0 * z),
-                disasm_flow_color(insn.flow),
-            );
+            let job = highlight_asm(&formatted, insn.flow, 11.0 * z);
+            let galley = ui.fonts(|fonts| fonts.layout_job(job));
+            painter.galley(text_pos, galley, theme::TEXT);
         }
     }
 }

@@ -287,10 +287,8 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         let line = lines.get(&x.from);
                         let raw = line.map(|l| l.text.as_str()).unwrap_or("");
                         let text = settings::format_disasm_text(raw, &settings);
-                        let color = line
-                            .map(|l| disasm_flow_color(l.flow))
-                            .unwrap_or(theme::TEXT);
-                        ui.label(egui::RichText::new(text).monospace().color(color));
+                        let flow = line.map(|l| l.flow).unwrap_or_else(|| asm_text_flow(raw));
+                        ui.add(egui::Label::new(highlight_asm(&text, flow, 12.0)));
                         ui.end_row();
                     }
                 });

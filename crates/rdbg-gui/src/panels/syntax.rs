@@ -11,6 +11,37 @@ const COLOR_STRING: egui::Color32 = egui::Color32::from_rgb(0xCE, 0x91, 0x78);
 const COLOR_COMMENT: egui::Color32 = egui::Color32::from_rgb(0x6A, 0x99, 0x55);
 const COLOR_DIRECTIVE: egui::Color32 = egui::Color32::from_rgb(0xC5, 0x86, 0xC0);
 const COLOR_COMMAND: egui::Color32 = egui::Color32::from_rgb(0x4E, 0xC9, 0xB0);
+const COLOR_ASM_REGISTER: egui::Color32 = egui::Color32::from_rgb(0xFF, 0x8C, 0x8C);
+const COLOR_ASM_PUNCT: egui::Color32 = egui::Color32::from_rgb(0xA6, 0xA6, 0xB2);
+
+fn push_run(runs: &mut Vec<(String, egui::Color32)>, text: &str, color: egui::Color32) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = runs.last_mut() {
+        if last.1 == color {
+            last.0.push_str(text);
+            return;
+        }
+    }
+    runs.push((text.to_string(), color));
+}
+
+fn layout_job_from_runs(runs: Vec<(String, egui::Color32)>, font_size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, color) in runs {
+        job.append(
+            &text,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(font_size),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
 
 fn classify_ident(ident: &str, next_is_call: bool) -> egui::Color32 {
     const CONTROL: &[&str] = &[
@@ -57,18 +88,6 @@ fn next_non_space(chars: &[(usize, char)], mut i: usize) -> Option<char> {
 pub(crate) fn highlight_cpp(code: &str, font_size: f32) -> egui::text::LayoutJob {
     let chars: Vec<(usize, char)> = code.char_indices().collect();
     let mut runs: Vec<(String, egui::Color32)> = Vec::new();
-    let push_run = |runs: &mut Vec<(String, egui::Color32)>, text: &str, color: egui::Color32| {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(last) = runs.last_mut() {
-            if last.1 == color {
-                last.0.push_str(text);
-                return;
-            }
-        }
-        runs.push((text.to_string(), color));
-    };
     let mut i = 0usize;
     while i < chars.len() {
         let c = chars[i].1;
@@ -148,19 +167,7 @@ pub(crate) fn highlight_cpp(code: &str, font_size: f32) -> egui::text::LayoutJob
             i += 1;
         }
     }
-    let mut job = egui::text::LayoutJob::default();
-    for (text, color) in runs {
-        job.append(
-            &text,
-            0.0,
-            egui::TextFormat {
-                font_id: egui::FontId::monospace(font_size),
-                color,
-                ..Default::default()
-            },
-        );
-    }
-    job
+    layout_job_from_runs(runs, font_size)
 }
 
 #[cfg(test)]
@@ -200,18 +207,6 @@ mod tests {
 pub(crate) fn highlight_rdbg(code: &str, font_size: f32) -> egui::text::LayoutJob {
         let chars: Vec<(usize, char)> = code.char_indices().collect();
         let mut runs: Vec<(String, egui::Color32)> = Vec::new();
-        let push_run = |runs: &mut Vec<(String, egui::Color32)>, text: &str, color: egui::Color32| {
-            if text.is_empty() {
-                return;
-            }
-            if let Some(last) = runs.last_mut() {
-                if last.1 == color {
-                    last.0.push_str(text);
-                    return;
-                }
-            }
-            runs.push((text.to_string(), color));
-        };
         let mut line_start = true;
         let mut command_seen = false;
         let mut i = 0usize;
@@ -317,20 +312,172 @@ pub(crate) fn highlight_rdbg(code: &str, font_size: f32) -> egui::text::LayoutJo
             push_run(&mut runs, &code[start..end], COLOR_PLAIN);
             i += 1;
         }
-        let mut job = egui::text::LayoutJob::default();
-        for (text, color) in runs {
-            job.append(
-                &text,
-                0.0,
-                egui::TextFormat {
-                    font_id: egui::FontId::monospace(font_size),
-                    color,
-                    ..Default::default()
-                },
-            );
-        }
-        job
+        layout_job_from_runs(runs, font_size)
     }
+
+fn is_asm_register(token: &str) -> bool {
+    let lower = token.trim_start_matches('%').to_ascii_lowercase();
+    const FIXED: &[&str] = &[
+        "al", "ah", "bl", "bh", "cl", "ch", "dl", "dh", "sil", "dil", "bpl", "spl",
+        "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "ip", "flags", "eflags",
+        "rflags", "cs", "ds", "es", "fs", "gs", "ss", "mxcsr", "efer", "rax", "rbx",
+        "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip",
+    ];
+    if FIXED.contains(&lower.as_str()) {
+        return true;
+    }
+    for prefix in ["xmm", "ymm", "zmm", "mm", "st", "cr", "dr"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    if let Some(rest) = lower.strip_prefix('r') {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let suffix = &rest[digits.len()..];
+        if !digits.is_empty()
+            && digits.len() <= 2
+            && (suffix.is_empty() || matches!(suffix, "d" | "w" | "b"))
+        {
+            if let Ok(n) = digits.parse::<u32>() {
+                return n <= 15;
+            }
+        }
+    }
+    if let Some(rest) = lower.strip_prefix('e') {
+        return matches!(
+            rest,
+            "ax" | "bx" | "cx" | "dx" | "si" | "di" | "bp" | "sp" | "ip" | "flags"
+        );
+    }
+    false
+}
+
+fn is_asm_keyword(lower: &str) -> bool {
+    matches!(
+        lower,
+        "byte"
+            | "word"
+            | "dword"
+            | "qword"
+            | "tbyte"
+            | "xmmword"
+            | "ymmword"
+            | "zmmword"
+            | "ptr"
+            | "offset"
+            | "short"
+            | "near"
+            | "far"
+            | "abs"
+            | "rep"
+            | "repe"
+            | "repne"
+            | "lock"
+    )
+}
+
+pub(crate) fn highlight_asm(text: &str, flow: InsnFlow, font_size: f32) -> egui::text::LayoutJob {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut runs: Vec<(String, egui::Color32)> = Vec::new();
+    let mut first_token = true;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i].1;
+        if c.is_whitespace() {
+            let start = chars[i].0;
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1.is_whitespace() {
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            push_run(&mut runs, &text[start..end], COLOR_PLAIN);
+            i = j;
+            continue;
+        }
+        if c == ';' || (c == '/' && chars.get(i + 1).map(|(_, ch)| *ch) == Some('/')) {
+            let start = chars[i].0;
+            let mut j = i;
+            while j < chars.len() && chars[j].1 != '\n' {
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            push_run(&mut runs, &text[start..end], COLOR_COMMENT);
+            i = j;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let quote = c;
+            let start = chars[i].0;
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j].1 == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if chars[j].1 == quote {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            let j = j.min(chars.len());
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            push_run(&mut runs, &text[start..end], COLOR_STRING);
+            i = j;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = chars[i].0;
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_') {
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            push_run(&mut runs, &text[start..end], COLOR_NUMBER);
+            first_token = false;
+            i = j;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || matches!(c, '_' | '@' | '.' | '?' | '$') {
+            let start = chars[i].0;
+            let mut j = i + 1;
+            while j < chars.len()
+                && (chars[j].1.is_ascii_alphanumeric()
+                    || matches!(chars[j].1, '_' | '@' | '.' | '?' | '$'))
+            {
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { text.len() };
+            let token = &text[start..end];
+            let lower = token.to_ascii_lowercase();
+            let color = if first_token {
+                disasm_flow_color(flow)
+            } else if is_asm_register(token) {
+                COLOR_ASM_REGISTER
+            } else if is_asm_keyword(&lower) {
+                COLOR_KEYWORD
+            } else {
+                COLOR_PLAIN
+            };
+            first_token = false;
+            push_run(&mut runs, token, color);
+            i = j;
+            continue;
+        }
+        let start = chars[i].0;
+        let end = chars.get(i + 1).map(|(idx, _)| *idx).unwrap_or(text.len());
+        let color = if matches!(c, '[' | ']' | '(' | ')' | ',' | ':' | '+' | '-' | '*') {
+            COLOR_ASM_PUNCT
+        } else {
+            COLOR_PLAIN
+        };
+        push_run(&mut runs, &text[start..end], color);
+        i += 1;
+    }
+    layout_job_from_runs(runs, font_size)
+}
 
 #[cfg(test)]
 mod rdbg_syntax_tests {
@@ -348,5 +495,35 @@ mod rdbg_syntax_tests {
         assert!(colors.contains(&COLOR_NUMBER));
         let _ = job.sections.len();
         assert!(!job.sections.is_empty());
+    }
+
+    #[test]
+    fn highlight_asm_colors_mnemonic_registers_numbers_and_memory() {
+        let text = "mov rax, qword ptr [rbp-20] ; note";
+        let job = highlight_asm(text, InsnFlow::Next, 12.0);
+        let colors: Vec<egui::Color32> = job.sections.iter().map(|s| s.format.color).collect();
+        assert_eq!(job.sections[0].format.color, disasm_flow_color(InsnFlow::Next));
+        assert!(colors.contains(&COLOR_ASM_REGISTER));
+        assert!(colors.contains(&COLOR_KEYWORD));
+        assert!(colors.contains(&COLOR_NUMBER));
+        assert!(colors.contains(&COLOR_COMMENT));
+        let rebuilt: String = job
+            .sections
+            .iter()
+            .map(|s| &text[s.byte_range.clone()])
+            .collect();
+        assert_eq!(rebuilt, text);
+    }
+
+    #[test]
+    fn highlight_asm_detects_register_names_and_keywords() {
+        for reg in ["rax", "r15d", "esp", "al", "xmm0", "fs", "r8b"] {
+            assert!(is_asm_register(reg), "{reg}");
+        }
+        for non_reg in ["mov", "ptr", "raxz", "r16", "name"] {
+            assert!(!is_asm_register(non_reg), "{non_reg}");
+        }
+        assert!(is_asm_keyword("qword"));
+        assert!(!is_asm_keyword("mov"));
     }
 }

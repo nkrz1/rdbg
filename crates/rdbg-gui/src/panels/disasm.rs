@@ -313,11 +313,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .color(theme::MUTED),
                                 );
                                 let text = settings::format_disasm_text(&line.text, settings_ref);
-                                ui.label(
-                                    egui::RichText::new(text)
-                                        .monospace()
-                                        .color(disasm_flow_color(line.flow)),
-                                );
+                                ui.add(egui::Label::new(highlight_asm(&text, line.flow, 12.0)));
                                 if let Some(dst) = line.target {
                                     let (label, btn_color) = if line.is_call {
                                         (format!("call 0x{dst:x}"), theme::BLUE)
