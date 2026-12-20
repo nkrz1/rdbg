@@ -31,19 +31,76 @@ pub(crate) fn open_comment_editor_at_cursor(state: &mut GuiState) {
 }
 
 pub(crate) fn load_annotations(state: &mut GuiState) {
-    let loaded = annotations::load(&state.target_path);
-    state.asm_comments = annotations::to_address_map(&loaded.comments);
-    state.asm_labels = annotations::to_address_map(&loaded.labels);
+    let loaded = rdbg_core::TargetAnnotations::load(&state.target_path);
+    state.asm_comments = loaded.comments.into_iter().collect();
+    state.asm_labels = loaded.labels.into_iter().collect();
 }
 
 pub(crate) fn persist_annotations(state: &mut GuiState) {
-    let saved = annotations::TargetAnnotations {
-        comments: annotations::from_address_map(&state.asm_comments),
-        labels: annotations::from_address_map(&state.asm_labels),
+    let saved = rdbg_core::TargetAnnotations {
+        comments: state.asm_comments.clone().into_iter().collect(),
+        labels: state.asm_labels.clone().into_iter().collect(),
     };
-    if let Err(e) = annotations::save(&state.target_path, &saved) {
+    if let Err(e) = saved.save(&state.target_path) {
         push_log(state, format!("[annotations] save error: {e}"));
     }
+}
+
+pub(crate) fn run_annotation_command(state: &mut GuiState, head: &str, rest: &str) {
+    let kind = if matches!(head, "label" | "labels") {
+        rdbg_core::AnnotationKind::Label
+    } else {
+        rdbg_core::AnnotationKind::Comment
+    };
+    let noun = kind.noun();
+    let rest = rest.trim();
+    if rest.is_empty() {
+        let list = rdbg_core::TargetAnnotations {
+            comments: state.asm_comments.clone().into_iter().collect(),
+            labels: state.asm_labels.clone().into_iter().collect(),
+        }
+        .list_lines();
+        if list.is_empty() {
+            push_log(state, format!("(no annotations)"));
+            return;
+        }
+        for line in list {
+            push_log(state, line);
+        }
+        return;
+    }
+    let (addr_token, text) = match rest.split_once(char::is_whitespace) {
+        Some((a, t)) => (a, t.trim()),
+        None => (rest, ""),
+    };
+    let addr = if addr_token.eq_ignore_ascii_case("cursor") {
+        state.cursor_addr
+    } else {
+        match parse_hex(addr_token) {
+            Some(addr) => addr,
+            None => {
+                push_log(state, format!("usage: {noun} [<addr> [<text>]]"));
+                return;
+            }
+        }
+    };
+    if addr == 0 {
+        push_log(state, format!("usage: {noun} <addr> <text>"));
+        return;
+    }
+    let target_map = if matches!(kind, rdbg_core::AnnotationKind::Label) {
+        &mut state.asm_labels
+    } else {
+        &mut state.asm_comments
+    };
+    if text.is_empty() {
+        target_map.remove(&addr);
+        push_log(state, format!("removed {noun} at 0x{addr:x}"));
+    } else {
+        target_map.insert(addr, text.to_string());
+        push_log(state, format!("set {noun} at 0x{addr:x}: {text}"));
+    }
+    persist_annotations(state);
 }
 
 pub(crate) fn open_label_editor_at_cursor(state: &mut GuiState) {

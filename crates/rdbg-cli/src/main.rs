@@ -23,7 +23,8 @@ use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, coverage_action,
     export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
     format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
-    remove_breakpoints, resolve_breakpoint_ids, revert_live_patches, set_breakpoints_condition,
+    redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
+    set_breakpoints_condition,
     set_breakpoints_enabled, trace_action, watch_action,
 };
 use rdbg_win32::{
@@ -427,6 +428,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     Err(e) => println!("{e}"),
                 }
             }
+            "label" | "comment" => run_live_annotation(&session, parts[0], &parts[1..]),
             "patch" => {
                 match parse_patch_action(parts.get(1).copied()) {
                     Some(PatchAction::List) => {
@@ -455,7 +457,14 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                             Err(e) => println!("patch revert failed: {e}"),
                         }
                     },
-                    None => println!("usage: patch [list|import <file>|export <file>|revert [index]]"),
+                    Some(PatchAction::Redo) => {
+                        let index = parts.get(2).and_then(|s| s.parse::<usize>().ok());
+                        match redo_live_patches(&mut session, index) {
+                            Ok(line) => println!("{line}"),
+                            Err(e) => println!("patch redo failed: {e}"),
+                        }
+                    },
+                    None => println!("usage: patch [list|import <file>|export <file>|revert [index]|redo [index]]"),
                 }
             }
             "hex" => {
@@ -694,13 +703,53 @@ fn live_symbol_lines(session: &DebugSession) -> Vec<String> {
     lines
 }
 
+fn run_live_annotation(session: &DebugSession, head: &str, args: &[&str]) {
+    let kind = if head.starts_with("label") {
+        rdbg_core::AnnotationKind::Label
+    } else {
+        rdbg_core::AnnotationKind::Comment
+    };
+    let Some(target) = session.executable_path().map(str::to_string) else {
+        println!("annotations: no executable path for this session");
+        return;
+    };
+    let mut annotations = rdbg_core::TargetAnnotations::load(&target);
+    if args.is_empty() {
+        let lines = annotations.list_lines();
+        if lines.is_empty() {
+            println!("(no annotations)");
+        } else {
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        return;
+    }
+    let Some(addr) = parse_hex_u64(args[0]) else {
+        println!("usage: {} <addr> [text]", kind.noun());
+        return;
+    };
+    let text = args.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+    if text.is_empty() {
+        annotations.remove(kind, addr);
+        println!("removed {} at 0x{addr:x}", kind.noun());
+    } else {
+        annotations.set(kind, addr, &text);
+        println!("set {} at 0x{addr:x}: {text}", kind.noun());
+    }
+    if let Err(e) = annotations.save(&target) {
+        println!("annotations save failed: {e}");
+    }
+}
+
 fn print_console_help() {
     println!("Execution: c, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
     println!("Views:     regs, stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
     println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
     println!("Modules:   loadlib <dll_path>, freelib <module>");
     println!("Breakpoints: bp <addr>, bph <addr> [slot] [size], bpm <addr> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
-    println!("Patches:   patch [list|import <file>|export <file>|revert [index]]");
+    println!("Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]");
+    println!("Notes:     label [addr [text]] | comment [addr [text]]");
     println!("Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|magic> <q>");
     println!("Security:  guards, guards-revert, inj, threats, iocs-live, msgbox, input, dump [file]");
     println!("Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false");

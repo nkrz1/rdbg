@@ -12,6 +12,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         run_pdb_command(state, rest);
         return;
     }
+    if matches!(head, "label" | "labels" | "comment" | "comments") {
+        run_annotation_command(state, head, rest);
+        return;
+    }
     if state.mode == GuiMode::Static && is_runtime_console_cmd(head) {
         push_log(state, format!("{head}: runtime only"));
         return;

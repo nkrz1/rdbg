@@ -20,6 +20,7 @@ pub enum PatchAction {
     Import,
     Export,
     Revert,
+    Redo,
 }
 
 pub fn parse_coverage_action(token: Option<&str>) -> Option<CoverageAction> {
@@ -48,6 +49,7 @@ pub fn parse_patch_action(token: Option<&str>) -> Option<PatchAction> {
         "import" => Some(PatchAction::Import),
         "export" => Some(PatchAction::Export),
         "revert" => Some(PatchAction::Revert),
+        "redo" | "redo-all" | "redo_all" => Some(PatchAction::Redo),
         _ => None,
     }
 }
@@ -116,6 +118,8 @@ mod tests {
         assert_eq!(parse_patch_action(Some("import")), Some(PatchAction::Import));
         assert_eq!(parse_patch_action(Some("export")), Some(PatchAction::Export));
         assert_eq!(parse_patch_action(Some("revert")), Some(PatchAction::Revert));
+        assert_eq!(parse_patch_action(Some("redo")), Some(PatchAction::Redo));
+        assert_eq!(parse_patch_action(Some("redo-all")), Some(PatchAction::Redo));
     }
 
     #[test]
@@ -123,6 +127,7 @@ mod tests {
         assert_eq!(parse_patch_action(Some("  IMPORT  ")), Some(PatchAction::Import));
         assert_eq!(parse_patch_action(Some("\tExport\n")), Some(PatchAction::Export));
         assert_eq!(parse_patch_action(Some("ReVeRt")), Some(PatchAction::Revert));
+        assert_eq!(parse_patch_action(Some("  REDO  ")), Some(PatchAction::Redo));
     }
 
     #[test]

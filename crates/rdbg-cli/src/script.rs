@@ -382,6 +382,7 @@ impl<'a> HeadlessRunner<'a> {
             "hex" | "mem" => self.hex_command(&parts),
             "write" => self.write_command(rest),
             "patch" => self.patch_command(&parts),
+            "label" | "comment" => self.annotation_command(head, &parts),
             "guards" => self.call_and_push("debug_security", json!({ "action": "anti_bsod" })),
             "guards-revert" | "revert-guards" => {
                 self.call_and_push("debug_security", json!({ "action": "revert_anti_bsod" }))
@@ -589,15 +590,46 @@ impl<'a> HeadlessRunner<'a> {
                 payload[key] = json!(path);
                 self.call_and_push("debug_patch", payload);
             }
-            "revert" => {
-                let mut payload = json!({ "action": "revert" });
+            "revert" | "redo" => {
+                let mut payload = json!({ "action": action });
                 if let Some(index) = parts.get(1).and_then(|s| s.parse::<u64>().ok()) {
                     payload["index"] = json!(index);
                 }
                 self.call_and_push("debug_patch", payload);
             }
+            "redo-all" | "redo_all" => {
+                self.call_and_push("debug_patch", json!({ "action": "redo" }))
+            }
             other => self.push(format!("error: unknown patch action: {other}")),
         }
+    }
+
+    fn annotation_command(&mut self, head: &str, parts: &[&str]) {
+        let kind = if head.starts_with("label") { "label" } else { "comment" };
+        let Some(target) = parts.first() else {
+            self.call_and_push("debug_annotation", json!({ "action": "list" }));
+            return;
+        };
+        let addr = if target.eq_ignore_ascii_case("cursor") {
+            self.cursor
+        } else {
+            parse_hex_u64(target)
+        };
+        let Some(addr) = addr else {
+            self.push(format!("error: usage: {kind} [<addr> [<text>]]"));
+            return;
+        };
+        let text = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+        let action = if text.is_empty() {
+            format!("remove_{kind}")
+        } else {
+            format!("set_{kind}")
+        };
+        let mut payload = json!({ "action": action, "address": format!("0x{addr:x}") });
+        if !text.is_empty() {
+            payload["text"] = json!(text);
+        }
+        self.call_and_push("debug_annotation", payload);
     }
 
     fn add_bp_command(&mut self, parts: &[&str], kind: &str) {

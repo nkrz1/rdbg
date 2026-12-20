@@ -170,13 +170,22 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "action": { "type": "string" } },
             "required": ["action"]
         })),
-        tool("debug_patch", "Inspect, import, export or revert live patches: list, import, export, revert", json!({
+        tool("debug_patch", "Inspect, import, export, revert or redo live patches: list, import, export, revert, redo", json!({
             "type": "object",
             "properties": {
                 "action": { "type": "string" },
                 "path": { "type": "string" },
                 "out_path": { "type": "string" },
                 "index": { "type": "integer" }
+            },
+            "required": ["action"]
+        })),
+        tool("debug_annotation", "List, set or remove persistent labels and comments: list, set_label, remove_label, set_comment, remove_comment", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "address": { "type": "string" },
+                "text": { "type": "string" }
             },
             "required": ["action"]
         })),
@@ -256,6 +265,7 @@ mod tests {
         "debug_coverage",
         "debug_trace",
         "debug_patch",
+        "debug_annotation",
         "debug_thread",
         "debug_module",
         "debug_pdb",

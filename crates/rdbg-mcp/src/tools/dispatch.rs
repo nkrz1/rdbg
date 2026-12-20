@@ -26,7 +26,7 @@ pub(crate) fn dispatch_tool(
         }
         "disassemble" | "decompile" | "cfg" | "search" | "functions" | "callgraph"
         | "references" | "seh" | "symbols" => dispatch_analysis(state, name, args),
-        "patch_apply_1337" | "debug_patch" => dispatch_patch(state, name, args),
+        "patch_apply_1337" | "debug_patch" | "debug_annotation" => dispatch_patch(state, name, args),
         "debug_launch" | "debug_attach" | "debug_control" | "debug_state" | "debug_bp_add"
         | "debug_bp_list" | "debug_bp_remove" | "debug_bp_toggle" | "debug_eval"
         | "debug_security" | "debug_minidump" | "debug_thread" | "debug_module" | "debug_pdb" => {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rdbg_core::{
     format_hex_dump, parse_hex_bytes as parse_core_hex_bytes, parse_hex_u64 as parse_hex, Address,
-    Arch, HexByteError, MemorySource, ModuleInfo,
+    Arch, HexByteError, MemorySource, ModuleInfo, TargetAnnotations,
 };
 use rdbg_decompiler::decompile_pseudocode_with_symbols;
 use rdbg_disasm::{
@@ -17,7 +17,7 @@ use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, apply_guards,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
-    import_live_patch_file, revert_guards, revert_live_patches,
+    import_live_patch_file, redo_live_patches, revert_guards, revert_live_patches,
     seh_candidates, trace_action, watch_action,
 };
 use rdbg_win32::{

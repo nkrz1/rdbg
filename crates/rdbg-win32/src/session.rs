@@ -134,6 +134,10 @@ impl DebugSession {
         self.process
     }
 
+    pub fn executable_path(&self) -> Option<&str> {
+        self.exe_path.as_deref()
+    }
+
     pub fn memory(&self) -> ProcessMemory {
         ProcessMemory::new(self.process)
     }

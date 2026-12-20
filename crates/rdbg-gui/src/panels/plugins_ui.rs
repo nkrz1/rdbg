@@ -609,7 +609,7 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
                 "  plugin <name> [action] | script <name> [action]",
                 "  pdb auto | pdb <file.pdb> | settings [events|engine|exceptions|disassembler|interface]",
                 "  log <text>",
-                "console commands: c, si, so, sout, sb, untilret, untilsyscall, runtouser, runtocursor <addr>, restart, refresh, detach, stop, regs, bt, stack, bp/bph/bpm/bl/bpc/bc/bd/be, suspend/resume/kill/select <tid>, loadlib <path>, freelib <module>, pdb [auto|file], patch, guards, watch, coverage, trace, e dbg.*, disasm, functions, decompile, cfg, refs, search, hex, write, info, sections, imports, exports, strings, iocs, symbols, seh, maps, modules, threads, open, goto, tab, bottom, clear, help",
+                "console commands: c, si, so, sout, sb, untilret, untilsyscall, runtouser, runtocursor <addr>, restart, refresh, detach, stop, regs, bt, stack, bp/bph/bpm/bl/bpc/bc/bd/be, suspend/resume/kill/select <tid>, loadlib <path>, freelib <module>, pdb [auto|file], label <addr> [text], comment <addr> [text], patch, guards, watch, coverage, trace, e dbg.*, disasm, functions, decompile, cfg, refs, search, hex, write, info, sections, imports, exports, strings, iocs, symbols, seh, maps, modules, threads, open, goto, tab, bottom, clear, help",
             ] {
                 state.console_log.push(help_line.to_string());
             }
@@ -719,6 +719,7 @@ fn run_settings_command(state: &mut GuiState, rest: &str) {
         "exceptions" => settings::SettingsTab::Exceptions,
         "disassembler" => settings::SettingsTab::Disassembler,
         "interface" => settings::SettingsTab::Interface,
+        "theme" => settings::SettingsTab::Theme,
         _ => settings::SettingsTab::Events,
     };
     state.settings_tab = tab;

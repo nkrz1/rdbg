@@ -5,6 +5,7 @@ pub(crate) fn dispatch_analysis(
     name: &str,
     args: &Value,
 ) -> std::result::Result<String, String> {
+    state.sync_annotations();
     match name {
         "disassemble" => {
             let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
@@ -277,6 +278,14 @@ pub(crate) fn dispatch_analysis(
             for symbol in &state.pdb_symbols {
                 let addr = apply_address_translation(translation, symbol.address);
                 lines.push(format!("pdb 0x{addr:x} {} {}", symbol.kind, symbol.name));
+            }
+            for (addr, text) in &state.annotations.labels {
+                let addr = apply_address_translation(translation, *addr);
+                lines.push(format!("label 0x{addr:x} {text}"));
+            }
+            for (addr, text) in &state.annotations.comments {
+                let addr = apply_address_translation(translation, *addr);
+                lines.push(format!("comment 0x{addr:x} {text}"));
             }
             Ok(lines.join("\n"))
         }

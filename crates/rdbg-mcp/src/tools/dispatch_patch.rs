@@ -46,9 +46,62 @@ pub(crate) fn dispatch_patch(
                     let index = args.get("index").and_then(|v| v.as_u64()).map(|v| v as usize);
                     revert_live_patches(sess, index)
                 }
+                Some(PatchAction::Redo) => {
+                    let sess = state.session.as_mut().ok_or("no active debug session")?;
+                    let index = args.get("index").and_then(|v| v.as_u64()).map(|v| v as usize);
+                    redo_live_patches(sess, index)
+                }
                 None => Err(format!("unknown patch action: {action}")),
             }
         }
+        "debug_annotation" => dispatch_annotation(state, args),
         _ => Err(format!("unknown tool: {name}")),
+    }
+}
+
+pub(crate) fn dispatch_annotation(
+    state: &mut McpEngineState,
+    args: &Value,
+) -> std::result::Result<String, String> {
+    state.sync_annotations();
+    let action = req_str(args, "action")?.trim().to_ascii_lowercase();
+    match action.as_str() {
+        "list" => {
+            let lines = state.annotations.list_lines();
+            if lines.is_empty() {
+                Ok(String::from("(no annotations)"))
+            } else {
+                Ok(lines.join("\n"))
+            }
+        }
+        "set_label" | "remove_label" | "set_comment" | "remove_comment" => {
+            let addr_text = req_str(args, "address")?;
+            let addr = parse_hex(addr_text.trim())
+                .ok_or_else(|| format!("invalid address: {addr_text}"))?;
+            let kind = if action.ends_with("label") {
+                rdbg_core::AnnotationKind::Label
+            } else {
+                rdbg_core::AnnotationKind::Comment
+            };
+            let noun = kind.noun();
+            let remove = action.starts_with("remove");
+            let text = if remove {
+                String::new()
+            } else {
+                req_str(args, "text")?.trim().to_string()
+            };
+            if remove || text.is_empty() {
+                state.annotations.remove(kind, addr);
+            } else {
+                state.annotations.set(kind, addr, &text);
+            }
+            state.save_annotations()?;
+            if remove || text.is_empty() {
+                Ok(format!("removed {noun} at 0x{addr:x}"))
+            } else {
+                Ok(format!("set {noun} at 0x{addr:x}: {text}"))
+            }
+        }
+        other => Err(format!("unknown annotation action: {other}")),
     }
 }

@@ -557,9 +557,21 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         None => push_log(state, "(no active debug session)".into()),
                     }
                 }
+                Some(PatchAction::Redo) => {
+                    let index = parts.get(2).and_then(|s| s.parse::<usize>().ok());
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    match guard.session.as_mut() {
+                        Some(sess) => match redo_live_patches(sess, index) {
+                            Ok(line) => push_log(state, line),
+                            Err(e) => push_log(state, format!("patch redo failed: {e}")),
+                        },
+                        None => push_log(state, "(no active debug session)".into()),
+                    }
+                }
                 None => push_log(
                     state,
-                    "usage: patch [list|import <file.1337>|export <file.1337>|revert [index]]".into(),
+                    "usage: patch [list|import <file.1337>|export <file.1337>|revert [index]|redo [index]]".into(),
                 ),
             }
         },
@@ -895,6 +907,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "info | sections | imports | exports | strings | iocs | symbols",
                     "open <path> | launch <exe> | attach <pid> | mcp <tool> [json args]",
                     "callgraph [addr] | iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input",
+                    "label [addr [text]] | comment [addr [text]]",
                     "patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             } else {
@@ -907,7 +920,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "seh | maps | modules | threads | select <tid> | suspend <tid> | resume <tid> | kill <tid>",
                     "loadlib <dll_path> | freelib <module> | pdb [auto|file.pdb]",
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
-                    "patch [list|import <file>|export <file>|revert [index]] | guards | guards-revert",
+                    "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
+                    "label [addr [text]] | comment [addr [text]]",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>",
                     "regs | bt | stack | bp <addr> | bph <addr> [slot] [size] | bpm <addr> [size] | bl",
                     "bc [id|addr] | bd <id|addr> | be <id|addr> | refresh | restart | detach | stop",

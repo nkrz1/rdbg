@@ -17,8 +17,9 @@ use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, apply_guards,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
-    import_live_patch_file, remove_breakpoints, resolve_breakpoint_ids, revert_guards,
-    revert_live_patches, seh_candidates, set_breakpoints_condition, set_breakpoints_enabled,
+    import_live_patch_file, redo_live_patches, remove_breakpoints, resolve_breakpoint_ids,
+    revert_guards, revert_live_patches, seh_candidates, set_breakpoints_condition,
+    set_breakpoints_enabled,
     trace_action, watch_action,
 };
 use rdbg_win32::{
@@ -27,7 +28,6 @@ use rdbg_win32::{
     scan_live_iocs, scan_memory_threats, PatchAction,
 };
 
-use crate::annotations;
 use crate::favorites::{self, Favorite, FavoriteAction};
 use crate::graph::{draw_callgraph_canvas, draw_cfg_canvas};
 use crate::mode::GuiMode;

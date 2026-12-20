@@ -356,6 +356,19 @@ pub fn export_live_patch_file(sess: &DebugSession, path: &str) -> std::result::R
     Ok(format!("exported {count} patch records -> {path}"))
 }
 
+pub fn redo_live_patches(sess: &mut DebugSession, index: Option<usize>) -> std::result::Result<String, String> {
+    match index {
+        Some(i) => {
+            let (addr, len) = sess.redo_patch(i).map_err(|e| e.to_string())?;
+            Ok(format!("redid patch #{i}: {len} bytes at 0x{addr:x}"))
+        }
+        None => {
+            let len = sess.redo_all_patches().map_err(|e| e.to_string())?;
+            Ok(format!("redid all live patches ({len} bytes)"))
+        }
+    }
+}
+
 pub fn revert_live_patches(sess: &mut DebugSession, index: Option<usize>) -> std::result::Result<String, String> {
     match index {
         Some(i) => {

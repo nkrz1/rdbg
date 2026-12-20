@@ -10,6 +10,34 @@ pub struct McpEngineState {
     pub threat_patches: Vec<AppliedThreatPatch>,
     pub pdb_symbols: Vec<rdbg_decompiler::pdb::PdbSymbol>,
     pub pdb_loaded: Option<String>,
+    pub annotations: TargetAnnotations,
+    pub annotations_target: Option<String>,
+}
+
+impl McpEngineState {
+    pub fn sync_annotations(&mut self) {
+        let target = self
+            .session
+            .as_ref()
+            .and_then(|sess| sess.executable_path().map(str::to_string))
+            .or_else(|| self.pe_path.clone());
+        if self.annotations_target == target {
+            return;
+        }
+        self.annotations_target = target.clone();
+        self.annotations = target
+            .map(|path| TargetAnnotations::load(&path))
+            .unwrap_or_default();
+    }
+
+    pub fn save_annotations(&self) -> std::result::Result<(), String> {
+        let Some(target) = self.annotations_target.as_deref() else {
+            return Err(String::from("no PE target loaded"));
+        };
+        self.annotations
+            .save(target)
+            .map_err(|e| format!("annotations save failed: {e}"))
+    }
 }
 
 #[derive(Debug, Clone)]
