@@ -13,6 +13,7 @@ pub enum FavoriteAction {
     Address(Address),
     Command(String),
     PluginAction { plugin: String, action: String },
+    ScriptAction { script: String, action: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +174,10 @@ fn parse_line(line: &str) -> Option<Favorite> {
             plugin: payload.to_string(),
             action: extra.to_string(),
         },
+        "script" => FavoriteAction::ScriptAction {
+            script: payload.to_string(),
+            action: extra.to_string(),
+        },
         _ => return None,
     };
     Some(Favorite { label, action })
@@ -187,6 +192,9 @@ pub fn format_favorite(fav: &Favorite) -> String {
         FavoriteAction::Command(c) => format!("cmd\t{label}\t{}", c.replace('\n', " ")),
         FavoriteAction::PluginAction { plugin, action } => {
             format!("plugin\t{label}\t{}\t{}", plugin.replace('\t', " "), action.replace('\t', " "))
+        }
+        FavoriteAction::ScriptAction { script, action } => {
+            format!("script\t{label}\t{}\t{}", script.replace('\t', " "), action.replace('\t', " "))
         }
     }
 }
@@ -312,6 +320,13 @@ mod tests {
                 action: FavoriteAction::PluginAction {
                     plugin: String::from("Tools"),
                     action: String::from("Run"),
+                },
+            },
+            Favorite {
+                label: String::from("Script action"),
+                action: FavoriteAction::ScriptAction {
+                    script: String::from("Demo"),
+                    action: String::from("Analyze"),
                 },
             },
         ];

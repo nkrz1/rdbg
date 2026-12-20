@@ -1,5 +1,83 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RdbgFileKind {
+    Plugin,
+    Script,
+}
+
+impl RdbgFileKind {
+    fn title(self) -> &'static str {
+        match self {
+            RdbgFileKind::Plugin => "Plugins",
+            RdbgFileKind::Script => "Scripts",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            RdbgFileKind::Plugin => "plugin",
+            RdbgFileKind::Script => "script",
+        }
+    }
+
+    fn items(self, state: &GuiState) -> &Vec<Plugin> {
+        match self {
+            RdbgFileKind::Plugin => &state.plugins,
+            RdbgFileKind::Script => &state.scripts,
+        }
+    }
+
+    fn items_mut(self, state: &mut GuiState) -> &mut Vec<Plugin> {
+        match self {
+            RdbgFileKind::Plugin => &mut state.plugins,
+            RdbgFileKind::Script => &mut state.scripts,
+        }
+    }
+
+    fn loaded(self, state: &GuiState) -> bool {
+        match self {
+            RdbgFileKind::Plugin => state.plugins_loaded,
+            RdbgFileKind::Script => state.scripts_loaded,
+        }
+    }
+
+    fn set_loaded(self, state: &mut GuiState, loaded: bool) {
+        match self {
+            RdbgFileKind::Plugin => state.plugins_loaded = loaded,
+            RdbgFileKind::Script => state.scripts_loaded = loaded,
+        }
+    }
+
+    fn selected(self, state: &GuiState) -> Option<usize> {
+        match self {
+            RdbgFileKind::Plugin => state.selected_plugin,
+            RdbgFileKind::Script => state.selected_script,
+        }
+    }
+
+    fn set_selected(self, state: &mut GuiState, selected: Option<usize>) {
+        match self {
+            RdbgFileKind::Plugin => state.selected_plugin = selected,
+            RdbgFileKind::Script => state.selected_script = selected,
+        }
+    }
+
+    fn editor_text(self, state: &GuiState) -> &String {
+        match self {
+            RdbgFileKind::Plugin => &state.plugin_editor_text,
+            RdbgFileKind::Script => &state.script_editor_text,
+        }
+    }
+
+    fn editor_text_mut(self, state: &mut GuiState) -> &mut String {
+        match self {
+            RdbgFileKind::Plugin => &mut state.plugin_editor_text,
+            RdbgFileKind::Script => &mut state.script_editor_text,
+        }
+    }
+}
+
 pub fn add_favorite(state: &mut GuiState, fav: Favorite) {
     if favorites::add_favorite(&mut state.favorites, fav) {
         if let Err(e) = favorites::save_favorites(&state.favorites) {
@@ -10,148 +88,211 @@ pub fn add_favorite(state: &mut GuiState, fav: Favorite) {
     }
 }
 
-pub fn reload_plugins(state: &mut GuiState) {
-    if let Err(e) = plugins::ensure_defaults() {
-        state.console_log.push(format!("[plugins] {e}"));
+fn reload_kind(state: &mut GuiState, kind: RdbgFileKind) {
+    let ensured = match kind {
+        RdbgFileKind::Plugin => plugins::ensure_defaults(),
+        RdbgFileKind::Script => plugins::ensure_script_defaults(),
+    };
+    if let Err(e) = ensured {
+        state.console_log.push(format!("[{}] {e}", kind.prefix()));
     }
-    state.plugins = plugins::load_plugins();
-    state.plugins_loaded = true;
-    if let Some(idx) = state.selected_plugin {
-        if let Some(plugin) = state.plugins.get(idx) {
-            state.plugin_editor_text = plugin.source.clone();
-        } else {
-            state.selected_plugin = None;
-            state.plugin_editor_text.clear();
+    let loaded = match kind {
+        RdbgFileKind::Plugin => plugins::load_plugins(),
+        RdbgFileKind::Script => plugins::load_scripts(),
+    };
+    *kind.items_mut(state) = loaded;
+    kind.set_loaded(state, true);
+    if let Some(idx) = kind.selected(state) {
+        let source = kind.items(state).get(idx).map(|p| p.source.clone());
+        match source {
+            Some(source) => *kind.editor_text_mut(state) = source,
+            None => {
+                kind.set_selected(state, None);
+                kind.editor_text_mut(state).clear();
+            }
         }
     }
-    state
-        .console_log
-        .push(format!("[plugins] loaded {}", state.plugins.len()));
+    state.console_log.push(format!(
+        "[{}] loaded {}",
+        kind.prefix(),
+        kind.items(state).len()
+    ));
+}
+
+pub fn reload_plugins(state: &mut GuiState) {
+    reload_kind(state, RdbgFileKind::Plugin);
+}
+
+pub fn reload_scripts(state: &mut GuiState) {
+    reload_kind(state, RdbgFileKind::Script);
 }
 
 pub(crate) enum PluginUiEvent {
     RunScript(String),
-    ToggleDisabled(usize, bool),
-    Edit(usize),
-    CloseEditor,
-    SaveEditor,
-    Reload,
-    NewPlugin,
-    AddFavorite(usize, String),
+    ToggleDisabled(RdbgFileKind, usize, bool),
+    Edit(RdbgFileKind, usize),
+    CloseEditor(RdbgFileKind),
+    SaveEditor(RdbgFileKind),
+    Reload(RdbgFileKind),
+    NewFile(RdbgFileKind),
+    AddFavorite(RdbgFileKind, usize, String),
 }
 
 pub(crate) fn apply_plugin_event(state: &mut GuiState, event: PluginUiEvent) {
     match event {
         PluginUiEvent::RunScript(script) => run_plugin_script(state, &script),
-        PluginUiEvent::ToggleDisabled(idx, disabled) => {
-            if let Some(plugin) = state.plugins.get_mut(idx) {
+        PluginUiEvent::ToggleDisabled(kind, idx, disabled) => {
+            if let Some(plugin) = kind.items_mut(state).get_mut(idx) {
                 plugin.disabled = disabled;
                 plugin.source = plugins::source_with_disabled(&plugin.source, disabled);
                 if let Err(e) = plugins::save_plugin(plugin) {
-                    state.console_log.push(format!("[plugins] save error: {e}"));
+                    state
+                        .console_log
+                        .push(format!("[{}] save error: {e}", kind.prefix()));
                 }
             }
         }
-        PluginUiEvent::Edit(idx) => {
-            if state.selected_plugin == Some(idx) {
-                state.selected_plugin = None;
-                state.plugin_editor_text.clear();
-            } else if let Some(plugin) = state.plugins.get(idx) {
-                state.selected_plugin = Some(idx);
-                state.plugin_editor_text = plugin.source.clone();
+        PluginUiEvent::Edit(kind, idx) => {
+            if kind.selected(state) == Some(idx) {
+                kind.set_selected(state, None);
+                kind.editor_text_mut(state).clear();
+            } else if let Some(source) = kind.items(state).get(idx).map(|p| p.source.clone()) {
+                kind.set_selected(state, Some(idx));
+                *kind.editor_text_mut(state) = source;
             }
         }
-        PluginUiEvent::CloseEditor => {
-            state.selected_plugin = None;
-            state.plugin_editor_text.clear();
+        PluginUiEvent::CloseEditor(kind) => {
+            kind.set_selected(state, None);
+            kind.editor_text_mut(state).clear();
         }
-        PluginUiEvent::SaveEditor => {
-            let Some(idx) = state.selected_plugin else {
+        PluginUiEvent::SaveEditor(kind) => {
+            let Some(idx) = kind.selected(state) else {
                 return;
             };
-            let Some(path) = state.plugins.get(idx).map(|p| p.path.clone()) else {
+            let Some(path) = kind.items(state).get(idx).map(|p| p.path.clone()) else {
                 return;
             };
-            match fs::write(&path, &state.plugin_editor_text) {
+            let text = kind.editor_text(state).clone();
+            match fs::write(&path, text) {
                 Ok(()) => {
-                    reload_plugins(state);
-                    state.selected_plugin = Some(idx.min(state.plugins.len().saturating_sub(1)));
-                    if let Some(plugin) = state.plugins.get(state.selected_plugin.unwrap_or(0)) {
-                        state.plugin_editor_text = plugin.source.clone();
+                    reload_kind(state, kind);
+                    let last = kind.items(state).len().saturating_sub(1);
+                    kind.set_selected(state, Some(idx.min(last)));
+                    if let Some(source) = kind
+                        .items(state)
+                        .get(kind.selected(state).unwrap_or(0))
+                        .map(|p| p.source.clone())
+                    {
+                        *kind.editor_text_mut(state) = source;
                     }
-                    state.console_log.push("[plugins] saved".into());
+                    state
+                        .console_log
+                        .push(format!("[{}] saved", kind.prefix()));
                 }
-                Err(e) => state.console_log.push(format!("[plugins] save error: {e}")),
+                Err(e) => state
+                    .console_log
+                    .push(format!("[{}] save error: {e}", kind.prefix())),
             }
         }
-        PluginUiEvent::Reload => reload_plugins(state),
-        PluginUiEvent::NewPlugin => match plugins::create_plugin_file("plugin") {
-            Ok(path) => {
-                reload_plugins(state);
-                if let Some(idx) = state.plugins.iter().position(|p| p.path == path) {
-                    state.selected_plugin = Some(idx);
-                    state.plugin_editor_text = state.plugins[idx].source.clone();
+        PluginUiEvent::Reload(kind) => reload_kind(state, kind),
+        PluginUiEvent::NewFile(kind) => {
+            let name = match kind {
+                RdbgFileKind::Plugin => "plugin",
+                RdbgFileKind::Script => "script",
+            };
+            let created = match kind {
+                RdbgFileKind::Plugin => plugins::create_plugin_file(name),
+                RdbgFileKind::Script => plugins::create_script_file(name),
+            };
+            match created {
+                Ok(path) => {
+                    reload_kind(state, kind);
+                    if let Some(idx) = kind.items(state).iter().position(|p| p.path == path) {
+                        let source = kind.items(state)[idx].source.clone();
+                        kind.set_selected(state, Some(idx));
+                        *kind.editor_text_mut(state) = source;
+                    }
+                    state
+                        .console_log
+                        .push(format!("[{}] created {}", kind.prefix(), path.display()));
                 }
-                state
+                Err(e) => state
                     .console_log
-                    .push(format!("[plugins] created {}", path.display()));
+                    .push(format!("[{}] create error: {e}", kind.prefix())),
             }
-            Err(e) => state.console_log.push(format!("[plugins] create error: {e}")),
-        },
-        PluginUiEvent::AddFavorite(idx, action_label) => {
-            let Some(plugin) = state.plugins.get(idx) else {
+        }
+        PluginUiEvent::AddFavorite(kind, idx, action_label) => {
+            let Some(plugin) = kind.items(state).get(idx) else {
                 return;
             };
             let name = plugin.name.clone();
-            let label = if action_label.is_empty() {
-                format!("Plugin: {name}")
-            } else {
-                format!("Plugin: {name} › {action_label}")
+            let label = match kind {
+                RdbgFileKind::Plugin => "Plugin",
+                RdbgFileKind::Script => "Script",
             };
-            add_favorite(
-                state,
-                Favorite {
-                    label,
-                    action: FavoriteAction::PluginAction {
-                        plugin: name,
-                        action: action_label,
-                    },
+            let label = if action_label.is_empty() {
+                format!("{label}: {name}")
+            } else {
+                format!("{label}: {name} › {action_label}")
+            };
+            let action = match kind {
+                RdbgFileKind::Plugin => FavoriteAction::PluginAction {
+                    plugin: name,
+                    action: action_label,
                 },
-            );
+                RdbgFileKind::Script => FavoriteAction::ScriptAction {
+                    script: name,
+                    action: action_label,
+                },
+            };
+            add_favorite(state, Favorite { label, action });
         }
     }
 }
 
-pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
-    if !state.plugins_loaded {
-        reload_plugins(state);
+fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) {
+    if !kind.loaded(state) {
+        reload_kind(state, kind);
     }
     let mut events: Vec<PluginUiEvent> = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Plugins").strong().color(theme::ORANGE));
+        ui.label(egui::RichText::new(kind.title()).strong().color(theme::ORANGE));
         if ui.button("Reload").clicked() {
-            events.push(PluginUiEvent::Reload);
+            events.push(PluginUiEvent::Reload(kind));
         }
-        if ui.button("New Plugin").clicked() {
-            events.push(PluginUiEvent::NewPlugin);
+        if ui
+            .button(match kind {
+                RdbgFileKind::Plugin => "New Plugin",
+                RdbgFileKind::Script => "New Script",
+            })
+            .clicked()
+        {
+            events.push(PluginUiEvent::NewFile(kind));
         }
         ui.label(
             egui::RichText::new(
-                "scripts in plugins/*.rdbg: open, goto, tab, bottom, search, decompile, cmd, mcp, log",
+                "*.rdbg with @action blocks; open, launch, attach, goto, tab, bottom, search, decompile, cmd, mcp, plugin, script, pdb, settings, sleep, log + all console commands",
             )
             .weak()
             .small(),
         );
     });
     ui.separator();
+    let dir_label = match kind {
+        RdbgFileKind::Plugin => "plugins/*.rdbg",
+        RdbgFileKind::Script => "scripts/*.rdbg",
+    };
     egui::ScrollArea::vertical()
-        .id_salt("plugins_scroll")
+        .id_salt(match kind {
+            RdbgFileKind::Plugin => "plugins_scroll",
+            RdbgFileKind::Script => "scripts_scroll",
+        })
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if state.plugins.is_empty() {
-                ui.label(egui::RichText::new("No plugins found in plugins/").weak());
+            if kind.items(state).is_empty() {
+                ui.label(egui::RichText::new(format!("No files found in {dir_label}")).weak());
             }
-            for (idx, plugin) in state.plugins.iter().enumerate() {
+            for (idx, plugin) in kind.items(state).iter().enumerate() {
                 egui::Frame::group(ui.style())
                     .fill(theme::BG)
                     .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
@@ -177,10 +318,10 @@ pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             );
                             let mut disabled = plugin.disabled;
                             if ui.checkbox(&mut disabled, "disabled").changed() {
-                                events.push(PluginUiEvent::ToggleDisabled(idx, disabled));
+                                events.push(PluginUiEvent::ToggleDisabled(kind, idx, disabled));
                             }
                             if ui.small_button("Edit").clicked() {
-                                events.push(PluginUiEvent::Edit(idx));
+                                events.push(PluginUiEvent::Edit(kind, idx));
                             }
                             if !plugin.default_script.is_empty() {
                                 if ui.small_button("Run").clicked() {
@@ -193,7 +334,11 @@ pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     .on_hover_text("Add default script to Favorites")
                                     .clicked()
                                 {
-                                    events.push(PluginUiEvent::AddFavorite(idx, String::new()));
+                                    events.push(PluginUiEvent::AddFavorite(
+                                        kind,
+                                        idx,
+                                        String::new(),
+                                    ));
                                 }
                             }
                         });
@@ -215,18 +360,18 @@ pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     .on_hover_text("Add action to Favorites")
                                     .clicked()
                                 {
-                                    events
-                                        .push(PluginUiEvent::AddFavorite(idx, action.label.clone()));
+                                    events.push(PluginUiEvent::AddFavorite(
+                                        kind,
+                                        idx,
+                                        action.label.clone(),
+                                    ));
                                 }
                             });
                         }
                     });
             }
-            if let Some(idx) = state.selected_plugin {
-                let path_label = state
-                    .plugins
-                    .get(idx)
-                    .map(|p| p.path.display().to_string());
+            if let Some(idx) = kind.selected(state) {
+                let path_label = kind.items(state).get(idx).map(|p| p.path.display().to_string());
                 if let Some(path_label) = path_label {
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -236,14 +381,14 @@ pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 .color(theme::YELLOW),
                         );
                         if ui.button("Save").clicked() {
-                            events.push(PluginUiEvent::SaveEditor);
+                            events.push(PluginUiEvent::SaveEditor(kind));
                         }
                         if ui.button("Close Editor").clicked() {
-                            events.push(PluginUiEvent::CloseEditor);
+                            events.push(PluginUiEvent::CloseEditor(kind));
                         }
                     });
                     ui.add(
-                        egui::TextEdit::multiline(&mut state.plugin_editor_text)
+                        egui::TextEdit::multiline(kind.editor_text_mut(state))
                             .code_editor()
                             .desired_width(f32::INFINITY)
                             .desired_rows(14),
@@ -256,6 +401,30 @@ pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     }
 }
 
+pub(crate) fn render_plugins_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    render_rdbg_tab(ui, state, RdbgFileKind::Plugin);
+}
+
+pub(crate) fn render_script_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    render_rdbg_tab(ui, state, RdbgFileKind::Script);
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("OUTPUT").weak().small());
+        if ui.button("Clear Output").clicked() {
+            state.console_log.clear();
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("script_output")
+        .max_height(240.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for line in &state.console_log {
+                ui.label(egui::RichText::new(line).monospace().size(12.0));
+            }
+        });
+}
+
 pub fn run_plugin_script(state: &mut GuiState, script: &str) {
     for raw in script.lines() {
         let line = raw.trim();
@@ -266,7 +435,7 @@ pub fn run_plugin_script(state: &mut GuiState, script: &str) {
     }
 }
 
-pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
+pub fn run_plugin_line(state: &mut GuiState, line: &str) {
     let (cmd, rest) = match line.split_once(char::is_whitespace) {
         Some((head, tail)) => (head, tail.trim()),
         None => (line, ""),
@@ -280,6 +449,23 @@ pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
             state.target_path = rest.to_string();
             crate::load_static_pe(state);
         }
+        "launch" => {
+            if rest.is_empty() {
+                state.console_log.push("[plugin] usage: launch <path>".into());
+                return;
+            }
+            state.target_path = rest.to_string();
+            crate::app::launch_debug(state);
+        }
+        "attach" => match rest.parse::<u32>() {
+            Ok(pid) => {
+                let (is_err, text) = run_mcp_call(state, "debug_attach", &serde_json::json!({ "pid": pid }));
+                if is_err {
+                    state.console_log.push(format!("[plugin] attach failed: {text}"));
+                }
+            }
+            Err(_) => state.console_log.push("[plugin] usage: attach <pid>".into()),
+        },
         "goto" => match parse_hex(rest) {
             Some(addr) => {
                 navigate_to(state, addr);
@@ -329,32 +515,6 @@ pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
                     .push(format!("[plugin] decompiled 0x{addr:x}"));
             }
         }
-        "search" => {
-            let (mode_token, query) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            state.search_mode = match mode_token.to_ascii_lowercase().as_str() {
-                "wide" => SearchMode::Wide,
-                "hex" => SearchMode::Hex,
-                "asm" | "assembly" => SearchMode::Assembly,
-                "rop" => SearchMode::RopGadgets,
-                "value" => SearchMode::Value,
-                "coderefs" | "refs" => SearchMode::CodeRefs,
-                "magic" => SearchMode::Magic,
-                _ => SearchMode::Ascii,
-            };
-            state.search_query = query.trim().trim_matches('"').to_string();
-            state.search_items.clear();
-            state.search_loaded_mode = None;
-            if matches!(
-                state.search_mode,
-                SearchMode::Hex
-                    | SearchMode::Assembly
-                    | SearchMode::Value
-                    | SearchMode::CodeRefs
-            ) {
-                run_gui_search(state);
-            }
-            state.center_tab = CenterTab::Searchers;
-        }
         "mcp" => {
             let (tool, args_text) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
             let tool = tool.trim();
@@ -377,28 +537,12 @@ pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
                     }
                 }
             };
-            let result = {
-                let mcp = mcp_arc(state);
-                let mut guard = lock_mcp(&mcp);
-                let before = guard.activity.last_sequence();
-                let result = rdbg_mcp::call_tool(&mut guard, tool, &args);
-                guard.activity.remove_after(before);
-                result
-            };
-            let is_err = result
-                .get("isError")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let text = result
-                .pointer("/content/0/text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("(no output)")
-                .to_string();
+            let (is_err, text) = run_mcp_call(state, tool, &args);
             state.console_log.push(format!(
                 "[plugin] mcp {tool}: {}",
                 if is_err { "error" } else { "ok" }
             ));
-            for output_line in text.lines().take(30) {
+            for output_line in text.lines().take(60) {
                 state.console_log.push(output_line.to_string());
             }
             if tool == "pe_open" && !is_err {
@@ -423,18 +567,35 @@ pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
                 state.last_live_rip = 0;
             }
         }
+        "plugin" => {
+            let (name, action) = resolve_target_action(state, RdbgFileKind::Plugin, rest);
+            run_plugin_action(state, &name, &action);
+        }
+        "script" => {
+            let (name, action) = resolve_target_action(state, RdbgFileKind::Script, rest);
+            run_script_action(state, &name, &action);
+        }
+        "pdb" => run_pdb_command(state, rest),
+        "settings" => run_settings_command(state, rest),
+        "reload" => {
+            reload_kind(state, RdbgFileKind::Plugin);
+            reload_kind(state, RdbgFileKind::Script);
+        }
+        "sleep" => match rest.parse::<u64>() {
+            Ok(ms) => std::thread::sleep(std::time::Duration::from_millis(ms.min(60_000))),
+            Err(_) => state.console_log.push("[plugin] usage: sleep <ms>".into()),
+        },
         "help" => {
             for help_line in [
-                "plugin commands:",
-                "  open <path>",
-                "  goto 0xADDR",
-                "  tab <disassembly|functions|decompiler|cfg|callgraph|references|seh|symbols|script|plugins|searchers|hex|strings|imports|exports|sections|fileinfo|iocs|security>",
-                "  bottom <breakpoints|watch|coverage|trace|maps|modules|threads|console>",
-                "  search <ascii|wide|hex|asm|rop|value|coderefs|magic> <query>",
-                "  decompile",
-                "  cmd <debugger console command>",
-                "  mcp <tool> <json args>",
+                "plugin commands / script commands:",
+                "  open <path> | launch <path> | attach <pid> | reload | sleep <ms>",
+                "  goto 0xADDR | tab <name> | bottom <panel> | search <mode> <query> | decompile",
+                "  cmd <debugger console command> | <any console command>",
+                "  mcp <tool> <json args> (all MCP tools, same as AI/MCP clients)",
+                "  plugin <name> [action] | script <name> [action]",
+                "  pdb auto | pdb <file.pdb> | settings [events|engine|exceptions|disassembler|interface]",
                 "  log <text>",
+                "console commands: c, si, so, sout, sb, untilret, untilsyscall, runtouser, runtocursor <addr>, restart, refresh, detach, stop, regs, bt, stack, bp/bph/bpm/bl/bpc/bc/bd/be, patch, guards, watch, coverage, trace, e dbg.*, disasm, functions, decompile, cfg, refs, search, hex, write, info, sections, imports, exports, strings, iocs, symbols, seh, maps, modules, threads, open, goto, tab, bottom, clear, help",
             ] {
                 state.console_log.push(help_line.to_string());
             }
@@ -443,8 +604,108 @@ pub(crate) fn run_plugin_line(state: &mut GuiState, line: &str) {
     }
 }
 
-pub fn run_plugin_action(state: &mut GuiState, plugin_name: &str, action_label: &str) {
-    let script = state.plugins.iter().find(|p| p.name == plugin_name).and_then(|p| {
+fn resolve_target_action(
+    state: &GuiState,
+    kind: RdbgFileKind,
+    rest: &str,
+) -> (String, String) {
+    let rest = rest.trim();
+    let matched = kind
+        .items(state)
+        .iter()
+        .filter_map(|item| {
+            if rest == item.name {
+                Some((item.name.clone(), String::new()))
+            } else {
+                rest.strip_prefix(&item.name)
+                    .and_then(|tail| tail.strip_prefix(char::is_whitespace))
+                    .map(|tail| (item.name.clone(), tail.trim().to_string()))
+            }
+        })
+        .max_by_key(|(name, _)| name.len());
+    matched.unwrap_or_else(|| (rest.to_string(), String::new()))
+}
+
+fn run_mcp_call(state: &mut GuiState, tool: &str, args: &serde_json::Value) -> (bool, String) {
+    let result = {
+        let mcp = mcp_arc(state);
+        let mut guard = lock_mcp(&mcp);
+        let before = guard.activity.last_sequence();
+        let result = rdbg_mcp::call_tool(&mut guard, tool, args);
+        guard.activity.remove_after(before);
+        result
+    };
+    let is_err = result
+        .get("isError")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(no output)")
+        .to_string();
+    (is_err, text)
+}
+
+fn run_pdb_command(state: &mut GuiState, rest: &str) {
+    let path = if rest.is_empty() || rest.eq_ignore_ascii_case("auto") {
+        let declared = {
+            let mcp = mcp_arc(state);
+            let guard = lock_mcp(&mcp);
+            guard.pe.as_ref().and_then(|pe| pe.info.pdb_path.clone())
+        };
+        let Some(declared) = declared else {
+            state.console_log.push("[plugin] no PDB declared for current PE".into());
+            return;
+        };
+        let Some(prompt) = pdb_prompt_for(&state.target_path, &declared) else {
+            state.console_log.push(format!("[plugin] PDB not found: {declared}"));
+            return;
+        };
+        start_pdb_load(state, prompt);
+        return;
+    } else {
+        rest.trim_matches('"').to_string()
+    };
+    if !std::path::Path::new(&path).is_file() {
+        state.console_log.push(format!("[plugin] PDB not found: {path}"));
+        return;
+    }
+    let display_name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&path)
+        .to_string();
+    start_pdb_load(
+        state,
+        PdbPrompt {
+            display_name,
+            pdb_path: path,
+            load_types: true,
+            load_names: true,
+        },
+    );
+}
+
+fn run_settings_command(state: &mut GuiState, rest: &str) {
+    settings::open_settings(state);
+    let tab = match rest.trim().to_ascii_lowercase().as_str() {
+        "engine" => settings::SettingsTab::Engine,
+        "exceptions" => settings::SettingsTab::Exceptions,
+        "disassembler" => settings::SettingsTab::Disassembler,
+        "interface" => settings::SettingsTab::Interface,
+        _ => settings::SettingsTab::Events,
+    };
+    state.settings_tab = tab;
+}
+
+fn run_rdbg_action(
+    state: &mut GuiState,
+    kind: RdbgFileKind,
+    name: &str,
+    action_label: &str,
+) {
+    let script = kind.items(state).iter().find(|p| p.name == name).and_then(|p| {
         if p.disabled {
             return None;
         }
@@ -460,18 +721,30 @@ pub fn run_plugin_action(state: &mut GuiState, plugin_name: &str, action_label: 
     match script {
         Some(script) => {
             if action_label.is_empty() {
-                state.console_log.push(format!("[plugin] {plugin_name}"));
-            } else {
                 state
                     .console_log
-                    .push(format!("[plugin] {plugin_name} › {action_label}"));
+                    .push(format!("[{}] {name}", kind.prefix()));
+            } else {
+                state.console_log.push(format!(
+                    "[{}] {name} › {action_label}",
+                    kind.prefix()
+                ));
             }
             run_plugin_script(state, &script);
         }
-        None => state
-            .console_log
-            .push(format!("[plugin] unavailable: {plugin_name} / {action_label}")),
+        None => state.console_log.push(format!(
+            "[{}] unavailable: {name} / {action_label}",
+            kind.prefix()
+        )),
     }
+}
+
+pub fn run_plugin_action(state: &mut GuiState, plugin_name: &str, action_label: &str) {
+    run_rdbg_action(state, RdbgFileKind::Plugin, plugin_name, action_label);
+}
+
+pub fn run_script_action(state: &mut GuiState, script_name: &str, action_label: &str) {
+    run_rdbg_action(state, RdbgFileKind::Script, script_name, action_label);
 }
 
 pub fn execute_favorite(state: &mut GuiState, fav: &Favorite) {
@@ -488,6 +761,9 @@ pub fn execute_favorite(state: &mut GuiState, fav: &Favorite) {
         FavoriteAction::Command(cmd) => execute_console_cmd(state, cmd),
         FavoriteAction::PluginAction { plugin, action } => {
             run_plugin_action(state, plugin, action)
+        }
+        FavoriteAction::ScriptAction { script, action } => {
+            run_script_action(state, script, action)
         }
     }
 }
@@ -568,6 +844,9 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
                                     FavoriteAction::Command(_) => ("CMD", theme::GREEN),
                                     FavoriteAction::PluginAction { .. } => {
                                         ("PLG", theme::PURPLE)
+                                    }
+                                    FavoriteAction::ScriptAction { .. } => {
+                                        ("SCR", theme::YELLOW)
                                     }
                                 };
                                 ui.horizontal(|ui| {
@@ -683,5 +962,3 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
         state.favorites_popup_rect = None;
     }
 }
-
-

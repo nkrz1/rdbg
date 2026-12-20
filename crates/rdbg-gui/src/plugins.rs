@@ -22,7 +22,7 @@ pub struct Plugin {
 
 const SAMPLE_PLUGIN: &str = "@name Example
 @version 1.0
-@description Demo plugin: goto, tab, bottom, search, decompile, cmd, mcp, log, open are available in scripts.
+@description Demo plugin: open, launch, attach, goto, tab, bottom, search, decompile, cmd, mcp, plugin, script, pdb, settings, sleep, log and all console commands are available.
 @disabled false
 @action Functions List
 tab functions
@@ -41,28 +41,64 @@ cmd regs
 log Example plugin loaded
 ";
 
+const SAMPLE_SCRIPT: &str = "@name Example Script
+@version 1.0
+@description Demo script: every console command and every MCP tool is available. Choose an action or run the default script.
+@disabled false
+@action Analyze Entry
+tab disassembly
+cmd functions
+mcp pe_info {}
+@action Strings & IOCs
+tab strings
+search ascii http
+cmd iocs
+@action Decompile Entry
+decompile
+@action Sections & Imports
+tab sections
+cmd imports
+@action Live Registers
+mcp debug_state {\"view\":\"registers\"}
+cmd bl
+@action Load PDB
+pdb auto
+@script
+log Example script ready
+";
+
 pub fn plugins_dir() -> PathBuf {
     PathBuf::from("plugins")
 }
 
-pub fn ensure_defaults() -> io::Result<()> {
-    let dir = plugins_dir();
-    fs::create_dir_all(&dir)?;
-    let has_plugin = fs::read_dir(&dir)
+pub fn scripts_dir() -> PathBuf {
+    PathBuf::from("scripts")
+}
+
+fn ensure_default_in(dir: &PathBuf, file_name: &str, sample: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let has_file = fs::read_dir(dir)
         .map(|entries| {
             entries
                 .filter_map(|e| e.ok())
                 .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("rdbg"))
         })
         .unwrap_or(false);
-    if !has_plugin {
-        fs::write(dir.join("example.rdbg"), SAMPLE_PLUGIN)?;
+    if !has_file {
+        fs::write(dir.join(file_name), sample)?;
     }
     Ok(())
 }
 
-pub fn load_plugins() -> Vec<Plugin> {
-    let dir = plugins_dir();
+pub fn ensure_defaults() -> io::Result<()> {
+    ensure_default_in(&plugins_dir(), "example.rdbg", SAMPLE_PLUGIN)
+}
+
+pub fn ensure_script_defaults() -> io::Result<()> {
+    ensure_default_in(&scripts_dir(), "example.rdbg", SAMPLE_SCRIPT)
+}
+
+fn load_from_dir(dir: PathBuf) -> Vec<Plugin> {
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -79,6 +115,14 @@ pub fn load_plugins() -> Vec<Plugin> {
             Some(parse_plugin(path, source))
         })
         .collect()
+}
+
+pub fn load_plugins() -> Vec<Plugin> {
+    load_from_dir(plugins_dir())
+}
+
+pub fn load_scripts() -> Vec<Plugin> {
+    load_from_dir(scripts_dir())
 }
 
 pub fn parse_plugin(path: PathBuf, source: String) -> Plugin {
@@ -168,8 +212,7 @@ pub fn source_with_disabled(source: &str, disabled: bool) -> String {
     joined
 }
 
-pub fn create_plugin_file(name: &str) -> io::Result<PathBuf> {
-    let dir = plugins_dir();
+fn create_file_in(dir: PathBuf, name: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let mut idx = 1usize;
     loop {
@@ -189,10 +232,18 @@ pub fn create_plugin_file(name: &str) -> io::Result<PathBuf> {
         if idx > 999 {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "could not allocate plugin filename",
+                "could not allocate script filename",
             ));
         }
     }
+}
+
+pub fn create_plugin_file(name: &str) -> io::Result<PathBuf> {
+    create_file_in(plugins_dir(), name)
+}
+
+pub fn create_script_file(name: &str) -> io::Result<PathBuf> {
+    create_file_in(scripts_dir(), name)
 }
 
 #[cfg(test)]
@@ -306,6 +357,32 @@ mod tests {
         save_plugin(&plugin).expect("save plugin");
         assert_eq!(fs::read_to_string(&path).expect("read plugin"), "@name Demo\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_script_defaults_creates_action_script() {
+        let _lock = CWD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = TempCwd::enter("script_defaults");
+        ensure_script_defaults().expect("script defaults");
+        let scripts = load_scripts();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].name, "Example Script");
+        assert!(scripts[0].actions.len() >= 5);
+        assert!(scripts[0].actions.iter().any(|a| a.label == "Decompile Entry"));
+    }
+
+    #[test]
+    fn create_script_file_allocates_unique_names_in_scripts_dir() {
+        let _lock = CWD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = TempCwd::enter("create_script");
+        let first = create_script_file("beta").expect("first script");
+        let second = create_script_file("beta").expect("second script");
+        assert!(first.starts_with(scripts_dir()));
+        assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("beta.rdbg"));
+        assert_eq!(second.file_name().and_then(|n| n.to_str()), Some("beta_2.rdbg"));
+        let loaded = load_scripts();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].actions[0].label, "Status");
     }
 
     #[test]

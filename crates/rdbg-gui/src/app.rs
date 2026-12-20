@@ -42,6 +42,7 @@ impl RdbgApp {
         state.favorites = favorites::load_favorites();
         state.settings = settings::load_settings();
         panels::reload_plugins(&mut state);
+        panels::reload_scripts(&mut state);
 
         let args: Vec<String> = std::env::args().collect();
         let mut enable_mcp = true;
@@ -573,7 +574,7 @@ fn poll_continue(state: &mut GuiState) {
     }
 }
 
-fn launch_debug(state: &mut GuiState) {
+pub(crate) fn launch_debug(state: &mut GuiState) {
     load_static_pe(state);
     let env = state
         .tls_keylog_enabled

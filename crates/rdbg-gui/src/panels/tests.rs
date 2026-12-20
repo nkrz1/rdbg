@@ -124,9 +124,51 @@
         assert!(log.contains("[plugin] decompiled 0x"), "{log}");
         assert!(log.contains("[plugin] mcp pe_info: ok"), "{log}");
         assert!(log.contains("[plugin] mcp nope: error"), "{log}");
-        assert!(log.contains("plugin commands:"), "{log}");
+        assert!(log.contains("script commands:"), "{log}");
         assert!(log.contains("Loaded PE:"), "{log}");
         assert_eq!(state.center_tab, CenterTab::Decompiler);
+    }
+
+    #[test]
+    fn script_actions_select_and_run_all_command_families() {
+        let mut state = loaded_state("notepad.exe");
+        let entry = state.cursor_addr;
+        let source = format!(
+            "@name Demo Script\n@action Inspect\nlog script-log\ncmd info\nsearch ascii This\ntab sections\nbottom console\ngoto 0x{entry:x}\nsettings engine\nsleep 1\nmcp pe_info {{}}\n@action Decompile\ndecompile\n@script\nlog default-ran\n"
+        );
+        state.scripts = vec![plugins::parse_plugin(
+            std::path::PathBuf::from("demo.rdbg"),
+            source,
+        )];
+        state.scripts_loaded = true;
+        run_script_action(&mut state, "Demo Script", "Inspect");
+        let log = state.console_log.join("\n");
+        assert!(log.contains("script-log"), "{log}");
+        assert!(log.contains("Arch:"), "{log}");
+        assert!(log.contains("results collected (Ascii)"), "{log}");
+        assert!(log.contains("[plugin] mcp pe_info: ok"), "{log}");
+        assert!(state.settings_open);
+        assert_eq!(state.settings_tab, settings::SettingsTab::Engine);
+        assert_eq!(state.center_tab, CenterTab::Disassembly);
+        assert_eq!(state.bottom_tab, BottomTab::Console);
+        run_script_action(&mut state, "Demo Script", "Decompile");
+        assert!(state.console_log.join("\n").contains("[plugin] decompiled 0x"));
+        assert_eq!(state.center_tab, CenterTab::Decompiler);
+        run_plugin_script(&mut state, "script Demo Script\n");
+        assert!(state.console_log.join("\n").contains("default-ran"));
+    }
+
+    #[test]
+    fn script_action_chain_plugins_and_scripts_by_name() {
+        let mut state = loaded_state("notepad.exe");
+        let script = plugins::parse_plugin(
+            std::path::PathBuf::from("a.rdbg"),
+            String::from("@name Chain\n@action Ping\nlog ping-ok\n"),
+        );
+        state.scripts = vec![script];
+        state.scripts_loaded = true;
+        run_plugin_script(&mut state, "script Chain Ping\n");
+        assert!(state.console_log.join("\n").contains("ping-ok"));
     }
 
     fn launch_session(state: &mut GuiState) {
