@@ -60,7 +60,7 @@ pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         ];
         for &(name, bit) in FLAGS {
             let active = (regs.rflags & (1 << bit)) != 0;
-            let color = if active { theme::ORANGE } else { theme::MUTED };
+            let color = if active { theme::orange() } else { theme::muted() };
             let text = egui::RichText::new(name).monospace().strong().color(color);
             let resp = if active {
                 ui.selectable_label(true, text)
@@ -122,7 +122,7 @@ pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 .spacing([10.0, 3.0])
                 .show(ui, |ui| {
                 for &(tag, name, val) in rows {
-                    ui.label(egui::RichText::new(tag).monospace().color(theme::MUTED));
+                    ui.label(egui::RichText::new(tag).monospace().color(theme::muted()));
                     ui.label(
                         egui::RichText::new(name)
                             .monospace()
@@ -175,7 +175,7 @@ pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         let resp = ui.link(
                             egui::RichText::new(formatted)
                                 .monospace()
-                                .color(theme::CYAN),
+                                .color(theme::cyan()),
                         );
                         if resp.double_clicked() && has_session {
                             state.editing_reg = Some((name.to_string(), format!("0x{val:x}")));
@@ -483,7 +483,7 @@ fn draw_dock_drop_overlay(
             painter.rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(1.5_f32, theme::ORANGE),
+                egui::Stroke::new(1.5_f32, theme::orange()),
             );
         } else {
             painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(60, 140, 220, 25));
@@ -495,7 +495,7 @@ fn draw_dock_drop_overlay(
         egui::Align2::LEFT_TOP,
         label,
         egui::FontId::proportional(13.0),
-        theme::ORANGE,
+        theme::orange(),
     );
 }
 
@@ -620,7 +620,7 @@ fn render_docked_center(
             egui::CursorIcon::ResizeHorizontal
         });
     }
-    ui.painter().rect_filled(splitter_rect, 0.0, theme::BORDER);
+    ui.painter().rect_filled(splitter_rect, 0.0, theme::border());
     let mut dock_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(dock_rect)
@@ -631,7 +631,7 @@ fn render_docked_center(
     dock_ui.painter().rect_stroke(
         dock_rect.shrink(0.5),
         0.0,
-        egui::Stroke::new(1.0_f32, theme::BORDER),
+        egui::Stroke::new(1.0_f32, theme::border()),
     );
 }
 
@@ -653,13 +653,13 @@ fn render_window_title_bar(ui: &mut egui::Ui, title: &str, close_id: &'static st
     let drag_resp = ui.allocate_rect(bar_rect, egui::Sense::click_and_drag());
     let close_resp = ui.interact(close_rect, egui::Id::new(close_id), egui::Sense::click());
     let painter = ui.painter().clone();
-    painter.rect_filled(bar_rect, 0.0, theme::HEADER);
+    painter.rect_filled(bar_rect, 0.0, theme::header());
     painter.line_segment(
         [bar_rect.left_bottom(), bar_rect.right_bottom()],
-        egui::Stroke::new(1.0_f32, theme::BORDER),
+        egui::Stroke::new(1.0_f32, theme::border()),
     );
     if close_resp.hovered() {
-        painter.rect_filled(close_rect, 0.0, theme::BORDER);
+        painter.rect_filled(close_rect, 0.0, theme::border());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     painter.text(
@@ -667,7 +667,7 @@ fn render_window_title_bar(ui: &mut egui::Ui, title: &str, close_id: &'static st
         egui::Align2::LEFT_CENTER,
         title,
         egui::FontId::proportional(13.0),
-        theme::TEXT,
+        theme::text(),
     );
     painter.text(
         close_rect.center(),
@@ -675,9 +675,9 @@ fn render_window_title_bar(ui: &mut egui::Ui, title: &str, close_id: &'static st
         "✖",
         egui::FontId::proportional(12.0),
         if close_resp.hovered() {
-            theme::ORANGE
+            theme::orange()
         } else {
-            theme::MUTED
+            theme::muted()
         },
     );
     let pointer_pos = ui
@@ -750,7 +750,7 @@ fn render_main_window(ui: &mut egui::Ui, state: &mut GuiState, main_tab: CenterT
         ui.painter().rect_stroke(
             rect.shrink(0.5),
             0.0,
-            egui::Stroke::new(1.0_f32, theme::BORDER),
+            egui::Stroke::new(1.0_f32, theme::border()),
         );
     } else {
         render_empty_center_view(ui);
@@ -762,7 +762,7 @@ fn render_empty_center_view(ui: &mut egui::Ui) {
         ui.add_space(40.0);
         ui.label(
             egui::RichText::new("No view open. Click a tab or drag a tab into the center.")
-                .color(theme::MUTED),
+                .color(theme::muted()),
         );
     });
 }
@@ -780,6 +780,8 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Modules, "Modules"),
             (BottomTab::Symbols, "Symbols"),
             (BottomTab::Threads, "Threads"),
+            (BottomTab::History, "History"),
+            (BottomTab::Mcp, "MCP"),
             (BottomTab::Console, "Console"),
         ]
         .into_iter()
@@ -888,13 +890,13 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         BottomTab::Patches => {
             let started = std::time::Instant::now();
-            let patches = {
+            let (patches, redo) = {
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 guard
                     .session
                     .as_ref()
-                    .map(|sess| sess.live_patches.clone())
+                    .map(|sess| (sess.live_patches.clone(), sess.redo_patches.clone()))
                     .unwrap_or_default()
             };
             let source = source_key(state);
@@ -909,6 +911,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 ),
             );
             let mut revert: Option<Option<usize>> = None;
+            let mut redo_action: Option<Option<usize>> = None;
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("{} live patches", patches.len()))
@@ -921,12 +924,25 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 {
                     revert = Some(None);
                 }
+                if ui
+                    .add_enabled(!redo.is_empty(), egui::Button::new("Redo all"))
+                    .clicked()
+                {
+                    redo_action = Some(None);
+                }
+                if !redo.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("{} reverted (redo available)", redo.len()))
+                            .weak()
+                            .small(),
+                    );
+                }
             });
             egui::ScrollArea::both()
                 .id_salt("patches_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if patches.is_empty() {
+                    if patches.is_empty() && redo.is_empty() {
                         ui.label(egui::RichText::new("(no live patches)").weak());
                     }
                     for (index, (addr, original, patched, module, rva)) in
@@ -952,6 +968,25 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                             }
                         });
                     }
+                    for (index, (addr, original, patched, module, rva)) in
+                        redo.iter().enumerate()
+                    {
+                        let old_hex = format_byte_slice(original);
+                        let new_hex = format_byte_slice(patched);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "reverted #{index} {module}+0x{rva:x} 0x{addr:x} len={} {old_hex} -> {new_hex}",
+                                    patched.len()
+                                ))
+                                .monospace()
+                                .weak(),
+                            );
+                            if ui.small_button("Redo").clicked() {
+                                redo_action = Some(Some(index));
+                            }
+                        });
+                    }
                 });
             if let Some(index) = revert {
                 let message = {
@@ -961,6 +996,29 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         Some(sess) => match revert_live_patches(sess, index) {
                             Ok(line) => line,
                             Err(e) => format!("patch revert failed: {e}"),
+                        },
+                        None => String::from("(no active debug session)"),
+                    }
+                };
+                push_log(state, message);
+                invalidate_disasm_cache(state);
+            }
+            if let Some(index) = redo_action {
+                let message = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    match guard.session.as_mut() {
+                        Some(sess) => match index {
+                            Some(i) => match sess.redo_patch(i) {
+                                Ok((addr, len)) => {
+                                    format!("redid patch at 0x{addr:x} ({len} bytes)")
+                                }
+                                Err(e) => format!("patch redo failed: {e}"),
+                            },
+                            None => match sess.redo_all_patches() {
+                                Ok(len) => format!("redid all patches ({len} bytes)"),
+                                Err(e) => format!("patch redo failed: {e}"),
+                            },
                         },
                         None => String::from("(no active debug session)"),
                     }
@@ -1393,10 +1451,10 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                 ui.label(
                                     egui::RichText::new(format!("0x{:016x}", entry.address))
                                         .monospace()
-                                        .color(theme::CYAN),
+                                        .color(theme::cyan()),
                                 );
                                 if ui
-                                    .link(egui::RichText::new(&entry.module).monospace().color(theme::YELLOW))
+                                    .link(egui::RichText::new(&entry.module).monospace().color(theme::yellow()))
                                     .clicked()
                                 {
                                     clicked = Some(entry.address);
@@ -1411,9 +1469,9 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .monospace()
                                         .small()
                                         .color(if entry.kind == "pdb" {
-                                            theme::GREEN
+                                            theme::green()
                                         } else {
-                                            theme::ORANGE
+                                            theme::orange()
                                         }),
                                 );
                             });
@@ -1482,14 +1540,14 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                             egui::RichText::new(format!("{}", t.tid))
                                                 .monospace()
                                                 .strong()
-                                                .color(theme::ORANGE),
+                                                .color(theme::orange()),
                                         );
                                     } else if ui
                                         .link(
                                             egui::RichText::new(format!("{}", t.tid))
                                                 .monospace()
                                                 .strong()
-                                                .color(theme::CYAN),
+                                                .color(theme::cyan()),
                                         )
                                         .on_hover_text("Select this thread as current")
                                         .clicked()
@@ -1499,12 +1557,12 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                     ui.label(
                                         egui::RichText::new(if current { "*" } else { "" })
                                             .monospace()
-                                            .color(theme::GREEN),
+                                            .color(theme::green()),
                                     );
                                     ui.label(
                                         egui::RichText::new(format!("0x{:x}", t.start_address))
                                             .monospace()
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                     if ui
                                         .link(
@@ -1513,7 +1571,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                                 t.instruction_pointer
                                             ))
                                             .monospace()
-                                            .color(theme::CYAN),
+                                            .color(theme::cyan()),
                                         )
                                         .clicked()
                                     {
@@ -1522,15 +1580,15 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                     ui.label(
                                         egui::RichText::new(format!("0x{:x}", t.teb_address))
                                             .monospace()
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                     ui.label(
                                         egui::RichText::new(if t.suspended { "yes" } else { "no" })
                                             .monospace()
                                             .color(if t.suspended {
-                                                theme::YELLOW
+                                                theme::yellow()
                                             } else {
-                                                theme::GREEN
+                                                theme::green()
                                             }),
                                     );
                                     ui.label(
@@ -1539,7 +1597,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                             t.instruction_pointer,
                                         ))
                                         .monospace()
-                                        .color(theme::YELLOW),
+                                        .color(theme::yellow()),
                                     );
                                     ui.horizontal(|ui| {
                                         if ui.small_button("Suspend").clicked() {
@@ -1592,6 +1650,121 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     None => push_log(state, "(no active debug session)".into()),
                 }
             }
+        }
+        BottomTab::History => {
+            ui.horizontal(|ui| {
+                if ui.button("Clear history").clicked() {
+                    state.stop_history.clear();
+                }
+                ui.label(
+                    egui::RichText::new(format!("{} stops (latest first)", state.stop_history.len()))
+                        .weak()
+                        .small(),
+                );
+            });
+            egui::ScrollArea::both()
+                .id_salt("history_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state.stop_history.is_empty() {
+                        ui.label(egui::RichText::new("(no stops recorded yet)").weak());
+                    }
+                    let mut nav = None;
+                    for entry in state.stop_history.iter().rev() {
+                        ui.horizontal(|ui| {
+                            if ui.link(format!("0x{:x}", entry.address)).clicked() {
+                                nav = Some(entry.address);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "tid={}  {}",
+                                    entry.tid, entry.reason
+                                ))
+                                .monospace(),
+                            );
+                        });
+                    }
+                    if let Some(addr) = nav {
+                        state.cursor_addr = addr;
+                        state.center_tab = CenterTab::Disassembly;
+                        state.main_open = true;
+                        state.scroll_to_cursor = true;
+                    }
+                });
+        }
+        BottomTab::Mcp => {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Filter:").small());
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.mcp_filter)
+                        .desired_width(220.0)
+                        .hint_text("tool or text..."),
+                );
+                let entries = state.activity.entries();
+                ui.label(
+                    egui::RichText::new(format!("{} calls", entries.len()))
+                        .weak()
+                        .small(),
+                );
+            });
+            let entries = state.activity.entries();
+            let filter = state.mcp_filter.trim().to_lowercase();
+            egui::ScrollArea::both()
+                .id_salt("mcp_journal_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut shown = 0usize;
+                    for entry in entries.iter().rev() {
+                        let status = match entry.status {
+                            rdbg_mcp::ActivityStatus::Running => "running",
+                            rdbg_mcp::ActivityStatus::Done => "ok",
+                            rdbg_mcp::ActivityStatus::Error => "error",
+                        };
+                        let line = format!(
+                            "#{} {} {} args=[{}] {}",
+                            entry.sequence, status, entry.tool, entry.args_text, entry.summary
+                        );
+                        if !filter.is_empty() && !line.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        shown += 1;
+                        let duration = entry
+                            .finished_at
+                            .map(|end| {
+                                end.saturating_duration_since(entry.started_at)
+                                    .as_secs_f64()
+                                    * 1000.0
+                            })
+                            .unwrap_or(0.0);
+                        let color = match entry.status {
+                            rdbg_mcp::ActivityStatus::Running => theme::yellow(),
+                            rdbg_mcp::ActivityStatus::Done => theme::green(),
+                            rdbg_mcp::ActivityStatus::Error => theme::red(),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("#{}", entry.sequence))
+                                    .monospace()
+                                    .color(theme::muted()),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("{status:>7} {:.1}ms", duration))
+                                    .monospace()
+                                    .color(color),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} ({}) -> {}",
+                                    entry.tool, entry.args_text, entry.summary
+                                ))
+                                .monospace(),
+                            );
+                        });
+                    }
+                    if shown == 0 {
+                        ui.label(egui::RichText::new("(no MCP calls recorded)").weak());
+                    }
+                });
         }
         BottomTab::Console => {
             ui.horizontal(|ui| {

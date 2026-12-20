@@ -6,6 +6,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::panels::GuiState;
+use crate::theme::{self, ThemeColors};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HexNotation {
@@ -35,6 +36,7 @@ pub enum SettingsTab {
     Exceptions,
     Disassembler,
     Interface,
+    Theme,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +113,10 @@ pub struct DisassemblerSettings {
     pub uppercase: bool,
     pub hex_notation: HexNotation,
     pub max_module_name_size: i32,
+    pub show_address: bool,
+    pub show_bytes: bool,
+    pub show_arrows: bool,
+    pub show_info: bool,
 }
 
 impl Default for DisassemblerSettings {
@@ -123,6 +129,10 @@ impl Default for DisassemblerSettings {
             uppercase: false,
             hex_notation: HexNotation::None,
             max_module_name_size: -1,
+            show_address: true,
+            show_bytes: true,
+            show_arrows: true,
+            show_info: true,
         }
     }
 }
@@ -153,6 +163,7 @@ pub struct Settings {
     pub exceptions: ExceptionSettings,
     pub disassembler: DisassemblerSettings,
     pub interface: InterfaceSettings,
+    pub theme: ThemeColors,
 }
 
 pub fn settings_path() -> PathBuf {
@@ -295,15 +306,21 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
     let mut cancel = false;
     let mut reset = false;
 
+    let theme_tab = state.settings_tab == SettingsTab::Theme;
+    let (win_w, win_h, inner_w, scroll_h) = if theme_tab {
+        (940.0, 660.0, 900.0, 520.0)
+    } else {
+        (580.0, 580.0, 540.0, 440.0)
+    };
     egui::Window::new("⚙ Preferences")
         .open(&mut window_open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(egui::vec2(580.0, 580.0))
+        .fixed_size(egui::vec2(win_w, win_h))
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            ui.set_max_width(540.0);
+            ui.set_max_width(inner_w);
             ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
                     (SettingsTab::Events, "Events"),
@@ -311,6 +328,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     (SettingsTab::Exceptions, "Exceptions"),
                     (SettingsTab::Disassembler, "Disassembler"),
                     (SettingsTab::Interface, "Interface"),
+                    (SettingsTab::Theme, "Theme"),
                 ] {
                     ui.selectable_value(&mut state.settings_tab, tab, label);
                 }
@@ -318,8 +336,8 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("settings_scroll")
-                .max_height(440.0)
-                .max_width(540.0)
+                .max_height(scroll_h)
+                .max_width(inner_w)
                 .auto_shrink([false, true])
                 .show(ui, |ui| match state.settings_tab {
                     SettingsTab::Events => render_events_tab(ui, &mut draft),
@@ -327,6 +345,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     SettingsTab::Exceptions => render_exceptions_tab(ui, state, &mut draft),
                     SettingsTab::Disassembler => render_disassembler_tab(ui, &mut draft),
                     SettingsTab::Interface => render_interface_tab(ui, &mut draft),
+                    SettingsTab::Theme => render_theme_tab(ui, &mut draft),
                 });
             ui.separator();
             ui.horizontal(|ui| {
@@ -353,7 +372,10 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
         draft = Settings::default();
     }
     if save {
+        let new_theme = draft.theme;
         state.settings = draft;
+        theme::set_active(new_theme);
+        theme::apply(ctx);
         if let Err(e) = save_settings(&state.settings) {
             state
                 .console_log
@@ -538,6 +560,146 @@ fn render_disassembler_tab(ui: &mut egui::Ui, draft: &mut Settings) {
             egui::DragValue::new(&mut draft.disassembler.max_module_name_size).speed(1.0),
         );
     });
+    ui.separator();
+    ui.label(egui::RichText::new("Columns:").strong());
+    for (value, label) in [
+        (&mut draft.disassembler.show_address, "Show address column"),
+        (&mut draft.disassembler.show_bytes, "Show bytes column"),
+        (&mut draft.disassembler.show_arrows, "Show jump arrows in CPU view"),
+        (&mut draft.disassembler.show_info, "Show info column in CPU view"),
+    ] {
+        ui.checkbox(value, label);
+    }
+}
+
+fn theme_color_row(ui: &mut egui::Ui, label: &str, value: &mut [u8; 3]) {
+    ui.horizontal(|ui| {
+        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label)));
+        ui.color_edit_button_srgb(value);
+        ui.label(
+            egui::RichText::new(format!("#{:02X}{:02X}{:02X}", value[0], value[1], value[2]))
+                .monospace()
+                .weak(),
+        );
+    });
+}
+
+fn render_theme_tab(ui: &mut egui::Ui, draft: &mut Settings) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Presets:").strong());
+        if ui.button("Default Dark").clicked() {
+            draft.theme = ThemeColors::default();
+        }
+        if ui.button("Light").clicked() {
+            draft.theme = ThemeColors::light();
+        }
+        if ui.button("High Contrast").clicked() {
+            draft.theme = ThemeColors::high_contrast();
+        }
+    });
+    ui.separator();
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(340.0);
+            ui.label(egui::RichText::new("Colors:").strong());
+            let t = &mut draft.theme;
+            theme_color_row(ui, "Text", &mut t.text);
+            theme_color_row(ui, "Muted text", &mut t.muted);
+            theme_color_row(ui, "Accent (addresses, titles)", &mut t.accent);
+            theme_color_row(ui, "Blue (links, calls)", &mut t.blue);
+            theme_color_row(ui, "Green (jumps, ok)", &mut t.green);
+            theme_color_row(ui, "Red (errors, returns)", &mut t.red);
+            theme_color_row(ui, "Cyan (branches)", &mut t.cyan);
+            theme_color_row(ui, "Yellow (comments)", &mut t.yellow);
+            theme_color_row(ui, "Purple (interrupts)", &mut t.purple);
+            ui.add_space(4.0);
+            theme_color_row(ui, "Background", &mut t.bg);
+            theme_color_row(ui, "Panel", &mut t.panel);
+            theme_color_row(ui, "Header", &mut t.header);
+            theme_color_row(ui, "Border", &mut t.border);
+            theme_color_row(ui, "Extreme background", &mut t.extreme_bg);
+            theme_color_row(ui, "Faint background", &mut t.faint_bg);
+            theme_color_row(ui, "Widget background", &mut t.widget_bg);
+            theme_color_row(ui, "Widget hover", &mut t.widget_hover);
+            theme_color_row(ui, "Widget active", &mut t.widget_active);
+            theme_color_row(ui, "Selection background", &mut t.selection_bg);
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("Preview:").strong());
+            render_theme_preview(ui, &draft.theme);
+        });
+    });
+}
+
+fn render_theme_preview(ui: &mut egui::Ui, t: &ThemeColors) {
+    egui::Frame::none()
+        .fill(t.panel())
+        .stroke(egui::Stroke::new(1.0_f32, t.border()))
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(480.0);
+            egui::Frame::none()
+                .fill(t.header())
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Disassembly").monospace().strong().color(t.accent()));
+                        ui.label(egui::RichText::new("CPU").monospace().color(t.text()));
+                        ui.label(egui::RichText::new("Console").monospace().color(t.muted()));
+                    });
+                });
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(t.selection_bg())
+                .inner_margin(2.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("0x7FF8B15262").monospace().color(t.accent()));
+                        ui.label(egui::RichText::new("41 B8 30 00 01 00").monospace().color(t.muted()));
+                        ui.label(egui::RichText::new("mov r8d, 0x10030").monospace().color(t.text()));
+                        ui.label(egui::RichText::new("; comment").monospace().color(t.yellow()));
+                    });
+                });
+            egui::Frame::none()
+                .fill(t.bg())
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("entry_0:  jmp 0x140001020").monospace().color(t.green()));
+                    ui.label(egui::RichText::new("call 0x140002000    ; call").monospace().color(t.blue()));
+                    ui.label(egui::RichText::new("cmp eax, 0x10       ; value").monospace().color(t.yellow()));
+                    ui.label(egui::RichText::new("int 2e              ; syscall").monospace().color(t.purple()));
+                    ui.label(egui::RichText::new("ret                 ; return").monospace().color(t.red()));
+                    ui.label(egui::RichText::new("je 0x140001040      ; branch").monospace().color(t.cyan()));
+                    ui.label(egui::RichText::new("error: invalid address").color(t.red()));
+                    ui.label(egui::RichText::new("muted helper text").color(t.muted()));
+                });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for (label, fill, stroke, text) in [
+                    ("Normal", t.widget_bg(), t.border(), t.text()),
+                    ("Hover", t.widget_hover(), t.accent(), t.text()),
+                    ("Active", t.widget_active(), t.accent(), t.text()),
+                ] {
+                    egui::Frame::none()
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, stroke))
+                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(label).color(text));
+                        });
+                }
+            });
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(t.extreme_bg())
+                .stroke(egui::Stroke::new(1.0_f32, t.border()))
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("0x140001000").monospace().color(t.accent()));
+                    ui.label(egui::RichText::new("command input...").monospace().color(t.muted()));
+                });
+        });
 }
 
 fn render_interface_tab(ui: &mut egui::Ui, draft: &mut Settings) {
@@ -577,6 +739,8 @@ mod tests {
         assert!(!settings.disassembler.hide_pointer_sizes);
         assert_eq!(settings.disassembler.max_module_name_size, -1);
         assert_eq!(settings.interface, InterfaceSettings::default());
+        assert_eq!(settings.theme, ThemeColors::default());
+        assert!(settings.disassembler.show_address);
     }
 
     #[test]

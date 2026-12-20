@@ -51,7 +51,16 @@ pub enum BottomTab {
     Modules,
     Symbols,
     Threads,
+    History,
+    Mcp,
     Console,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopEntry {
+    pub address: Address,
+    pub tid: u32,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,7 +153,9 @@ pub struct GuiState {
     pub decompiler_tabs: Vec<DecompilerTab>,
     pub active_decompiler_tab: Option<usize>,
     pub asm_comments: std::collections::HashMap<Address, String>,
+    pub asm_labels: std::collections::HashMap<Address, String>,
     pub comment_edit: Option<(Address, String)>,
+    pub label_edit: Option<(Address, String)>,
     pub assemble_dialog: Option<AssembleDialog>,
     pub goto_open: bool,
     pub goto_focus: bool,
@@ -209,6 +220,11 @@ pub struct GuiState {
     pub module_load_input: String,
     pub nav_back: Vec<Address>,
     pub nav_forward: Vec<Address>,
+    pub stop_history: Vec<StopEntry>,
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_focus: bool,
+    pub mcp_filter: String,
     pub scroll_to_cursor: bool,
     pub disasm_lines: Vec<DisasmLine>,
     pub disasm_key: String,
@@ -247,7 +263,9 @@ impl Default for GuiState {
             decompiler_tabs: Vec::new(),
             active_decompiler_tab: None,
             asm_comments: std::collections::HashMap::new(),
+            asm_labels: std::collections::HashMap::new(),
             comment_edit: None,
+            label_edit: None,
             assemble_dialog: None,
             goto_open: false,
             goto_focus: false,
@@ -312,6 +330,11 @@ impl Default for GuiState {
             module_load_input: String::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
+            stop_history: Vec::new(),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_focus: false,
+            mcp_filter: String::new(),
             scroll_to_cursor: false,
             disasm_lines: Vec::new(),
             disasm_key: String::new(),

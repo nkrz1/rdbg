@@ -256,7 +256,7 @@ fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) 
     }
     let mut events: Vec<PluginUiEvent> = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(kind.title()).strong().color(theme::ORANGE));
+        ui.label(egui::RichText::new(kind.title()).strong().color(theme::orange()));
         if ui.button("Reload").clicked() {
             events.push(PluginUiEvent::Reload(kind));
         }
@@ -294,15 +294,15 @@ fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) 
             }
             for (idx, plugin) in kind.items(state).iter().enumerate() {
                 egui::Frame::group(ui.style())
-                    .fill(theme::BG)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::bg())
+                    .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             let color = if plugin.disabled {
-                                theme::MUTED
+                                theme::muted()
                             } else {
-                                theme::ORANGE
+                                theme::orange()
                             };
                             ui.label(
                                 egui::RichText::new(&plugin.name)
@@ -350,7 +350,7 @@ fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) 
                                 ui.label(
                                     egui::RichText::new(format!("  {}", action.label))
                                         .monospace()
-                                        .color(theme::CYAN),
+                                        .color(theme::cyan()),
                                 );
                                 if ui.small_button("Run").clicked() {
                                     events.push(PluginUiEvent::RunScript(action.script.clone()));
@@ -378,7 +378,7 @@ fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) 
                         ui.label(
                             egui::RichText::new(format!("Editing {path_label}"))
                                 .monospace()
-                                .color(theme::YELLOW),
+                                .color(theme::yellow()),
                         );
                         if ui.button("Save").clicked() {
                             events.push(PluginUiEvent::SaveEditor(kind));
@@ -802,7 +802,7 @@ pub fn render_favorites_button(ui: &mut egui::Ui, state: &mut GuiState) {
     } else {
         format!("★ Favorites ({})", state.favorites.len())
     };
-    let resp = ui.button(egui::RichText::new(label).color(theme::YELLOW));
+    let resp = ui.button(egui::RichText::new(label).color(theme::yellow()));
     state.favorites_button_rect = Some(resp.rect);
     if resp.hovered() {
         state.favorites_open = true;
@@ -838,8 +838,8 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
         .fixed_pos(pos)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                .fill(theme::panel())
+                .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                 .show(ui, |ui| {
                     ui.set_min_width(330.0);
                     ui.set_max_width(420.0);
@@ -847,7 +847,7 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
                         ui.label(
                             egui::RichText::new("★ Favorites")
                                 .strong()
-                                .color(theme::YELLOW),
+                                .color(theme::yellow()),
                         );
                         ui.label(egui::RichText::new("hover menu").weak().small());
                     });
@@ -869,15 +869,15 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
                         .show(ui, |ui| {
                             for (i, fav) in state.favorites.iter().enumerate() {
                                 let (tag, color) = match &fav.action {
-                                    FavoriteAction::CenterTab(_) => ("TAB", theme::ORANGE),
-                                    FavoriteAction::BottomTab(_) => ("PAN", theme::BLUE),
-                                    FavoriteAction::Address(_) => ("ADR", theme::CYAN),
-                                    FavoriteAction::Command(_) => ("CMD", theme::GREEN),
+                                    FavoriteAction::CenterTab(_) => ("TAB", theme::orange()),
+                                    FavoriteAction::BottomTab(_) => ("PAN", theme::blue()),
+                                    FavoriteAction::Address(_) => ("ADR", theme::cyan()),
+                                    FavoriteAction::Command(_) => ("CMD", theme::green()),
                                     FavoriteAction::PluginAction { .. } => {
-                                        ("PLG", theme::PURPLE)
+                                        ("PLG", theme::purple())
                                     }
                                     FavoriteAction::ScriptAction { .. } => {
-                                        ("SCR", theme::YELLOW)
+                                        ("SCR", theme::yellow())
                                     }
                                 };
                                 ui.horizontal(|ui| {

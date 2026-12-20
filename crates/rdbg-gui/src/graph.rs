@@ -18,6 +18,7 @@ pub fn draw_cfg_canvas(
     image_base: Option<u64>,
     show_rva: bool,
     settings: &Settings,
+    labels: &HashMap<Address, String>,
 ) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, egui::Sense::drag());
@@ -32,7 +33,7 @@ pub fn draw_cfg_canvas(
     }
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::BG);
+    painter.rect_filled(rect, 0.0, theme::bg());
 
     if cfg.blocks.is_empty() {
         painter.text(
@@ -142,26 +143,30 @@ pub fn draw_cfg_canvas(
         };
         let is_selected = *selected_addr == addr;
         let border_color = if is_selected {
-            theme::ORANGE
+            theme::orange()
         } else {
-            theme::BORDER
+            theme::border()
         };
-        painter.rect_filled(box_rect, 4.0 * z, theme::PANEL);
+        painter.rect_filled(box_rect, 4.0 * z, theme::panel());
         painter.rect_stroke(box_rect, 4.0 * z, Stroke::new(1.5_f32, border_color));
 
         let header_h = 22.0 * z;
         let header_rect = Rect::from_min_size(box_rect.min, Vec2::new(box_rect.width(), header_h));
-        painter.rect_filled(header_rect, 4.0 * z, theme::HEADER);
+        painter.rect_filled(header_rect, 4.0 * z, theme::header());
         let shown = match (show_rva, image_base) {
             (true, Some(base)) => addr.wrapping_sub(base),
             _ => addr,
         };
+        let header_text = match labels.get(&addr) {
+            Some(label) => format!("{label} ({shown:x})"),
+            None => format!("loc_{shown:x}"),
+        };
         painter.text(
             header_rect.left_center() + Vec2::new(8.0 * z, 0.0),
             egui::Align2::LEFT_CENTER,
-            format!("loc_{shown:x}"),
+            header_text,
             egui::FontId::monospace(11.5 * z),
-            theme::ORANGE,
+            theme::orange(),
         );
 
         let line_h = 15.0 * z;
@@ -173,7 +178,7 @@ pub fn draw_cfg_canvas(
             let formatted = format_disasm_text(&insn.text, settings);
             let job = highlight_asm(&formatted, insn.flow, 11.0 * z);
             let galley = ui.fonts(|fonts| fonts.layout_job(job));
-            painter.galley(text_pos, galley, theme::TEXT);
+            painter.galley(text_pos, galley, theme::text());
         }
     }
 }
@@ -203,6 +208,7 @@ pub fn draw_callgraph_canvas(
     node_positions: &mut HashMap<Address, Pos2>,
     image_base: Option<u64>,
     show_rva: bool,
+    labels: &HashMap<Address, String>,
 ) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, egui::Sense::drag());
@@ -217,7 +223,7 @@ pub fn draw_callgraph_canvas(
     }
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, theme::BG);
+    painter.rect_filled(rect, 0.0, theme::bg());
 
     if cg.nodes.is_empty() {
         painter.text(
@@ -309,18 +315,18 @@ pub fn draw_callgraph_canvas(
         };
         let is_selected = *selected_addr == addr;
         let border = if is_selected {
-            theme::ORANGE
+            theme::orange()
         } else {
-            theme::BLUE
+            theme::blue()
         };
-        painter.rect_filled(box_rect, 5.0 * z, theme::PANEL);
+        painter.rect_filled(box_rect, 5.0 * z, theme::panel());
         painter.rect_stroke(box_rect, 5.0 * z, Stroke::new(1.5_f32, border));
         painter.text(
             Pos2::new(box_rect.left() + 10.0 * z, box_rect.top() + 8.0 * z),
             egui::Align2::LEFT_TOP,
-            node.name.clone(),
+            labels.get(&addr).cloned().unwrap_or_else(|| node.name.clone()),
             egui::FontId::monospace(12.0 * z),
-            theme::ORANGE,
+            theme::orange(),
         );
         painter.text(
             Pos2::new(box_rect.left() + 10.0 * z, box_rect.top() + 28.0 * z),
@@ -335,7 +341,7 @@ pub fn draw_callgraph_canvas(
                 node.callees.len()
             ),
             egui::FontId::monospace(10.5 * z),
-            theme::MUTED,
+            theme::muted(),
         );
     }
 }

@@ -64,6 +64,7 @@ pub struct DebugSession {
     pub coverage: CoverageTracker,
     pub watches: Vec<String>,
     pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
+    pub redo_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub debug_strings: Vec<String>,
     entered_main: bool,
 }
@@ -123,6 +124,7 @@ impl DebugSession {
             coverage: CoverageTracker::default(),
             watches: Vec::new(),
             live_patches: Vec::new(),
+            redo_patches: Vec::new(),
             debug_strings: Vec::new(),
             entered_main: false,
         }
@@ -692,6 +694,7 @@ impl DebugSession {
         ffi::read_memory(self.process, address, &mut original)?;
         ffi::write_memory_forced(self.process, address, data)?;
         let (module, rva) = self.module_rva_for(address);
+        self.redo_patches.clear();
         self.live_patches
             .push((address, original, data.to_vec(), module, rva));
         Ok(data.len())
@@ -703,17 +706,38 @@ impl DebugSession {
         };
         ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
         self.live_patches.remove(index);
+        self.redo_patches.push(patch.clone());
         Ok((patch.0, patch.1.len()))
     }
 
     pub fn revert_all_patches(&mut self) -> Result<usize> {
         let mut reverted = 0usize;
-        while let Some(patch) = self.live_patches.last().cloned() {
+        while let Some(patch) = self.live_patches.pop() {
             ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
-            self.live_patches.pop();
             reverted += patch.1.len();
+            self.redo_patches.push(patch);
         }
         Ok(reverted)
+    }
+
+    pub fn redo_patch(&mut self, index: usize) -> Result<(Address, usize)> {
+        let Some(patch) = self.redo_patches.get(index).cloned() else {
+            return Err(RdbgError::InvalidAddress(index as u64));
+        };
+        ffi::write_memory_forced(self.process, patch.0, &patch.2)?;
+        self.redo_patches.remove(index);
+        self.live_patches.push(patch.clone());
+        Ok((patch.0, patch.2.len()))
+    }
+
+    pub fn redo_all_patches(&mut self) -> Result<usize> {
+        let mut redone = 0usize;
+        while let Some(patch) = self.redo_patches.pop() {
+            ffi::write_memory_forced(self.process, patch.0, &patch.2)?;
+            redone += patch.2.len();
+            self.live_patches.push(patch);
+        }
+        Ok(redone)
     }
 
     fn module_rva_for(&self, address: Address) -> (String, u64) {

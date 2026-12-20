@@ -201,14 +201,14 @@ pub(crate) fn render_symbols_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         ui.label(
                             egui::RichText::new(module_view)
                                 .monospace()
-                                .color(theme::YELLOW),
+                                .color(theme::yellow()),
                         );
                         ui.label(egui::RichText::new(symbol).monospace().strong());
                         if ui
                             .link(
                                 egui::RichText::new(format!("0x{addr:016x}"))
                                     .monospace()
-                                    .color(theme::CYAN),
+                                    .color(theme::cyan()),
                             )
                             .clicked()
                         {
@@ -216,11 +216,11 @@ pub(crate) fn render_symbols_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             state.center_tab = CenterTab::Disassembly;
                         }
                         let kind_color = match *kind {
-                            "export" => theme::ORANGE,
-                            "import" => theme::PURPLE,
-                            "pdb" => theme::GREEN,
-                            "type" => theme::CYAN,
-                            _ => theme::BLUE,
+                            "export" => theme::orange(),
+                            "import" => theme::purple(),
+                            "pdb" => theme::green(),
+                            "type" => theme::cyan(),
+                            _ => theme::blue(),
                         };
                         ui.label(
                             egui::RichText::new(*kind)

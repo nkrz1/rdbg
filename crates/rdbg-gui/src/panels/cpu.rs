@@ -490,6 +490,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let settings = state.settings.clone();
     let info = CpuInfo::build(state);
     let comments = state.asm_comments.clone();
+    let labels = state.asm_labels.clone();
     let lines = &state.disasm_lines;
     let mut nav: Option<Address> = None;
     let mut row_action: Option<RowMenuAction> = None;
@@ -519,10 +520,18 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             }
             let rows_origin = ui.cursor().min;
             let content_w = ui.available_width().max(1100.0);
-            let gutter_w = 60.0;
-            let addr_w = 145.0;
-            let hex_w = 216.0;
-            let right_w = (content_w * 0.32).clamp(220.0, 520.0);
+            let show_address = settings.disassembler.show_address;
+            let show_bytes = settings.disassembler.show_bytes;
+            let show_arrows = settings.disassembler.show_arrows;
+            let show_info = settings.disassembler.show_info;
+            let gutter_w = if show_arrows { 60.0 } else { 16.0 };
+            let addr_w = if show_address { 145.0 } else { 0.0 };
+            let hex_w = if show_bytes { 216.0 } else { 0.0 };
+            let right_w = if show_info {
+                (content_w * 0.32).clamp(220.0, 520.0)
+            } else {
+                0.0
+            };
             let asm_w = (content_w - gutter_w - addr_w - hex_w - right_w - 24.0).max(200.0);
             for line in lines[first..last].iter() {
                 let is_rip = live_rip == Some(line.address);
@@ -537,10 +546,14 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 let addr_color = if is_rip {
                     egui::Color32::from_rgb(130, 225, 150)
                 } else {
-                    theme::ORANGE
+                    theme::orange()
                 };
                 let formatted = settings::format_disasm_text(&line.text, &settings);
-                let comment = info.comment_for(line);
+                let comment = if show_info {
+                    info.comment_for(line)
+                } else {
+                    String::new()
+                };
                 ui.allocate_ui_with_layout(
                     egui::vec2(content_w, row_h),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -558,7 +571,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     egui::Sense::hover(),
                                 );
                                 if is_cursor {
-                                    ui.painter().rect_filled(sel_rect, 0.0, theme::BLUE);
+                                    ui.painter().rect_filled(sel_rect, 0.0, theme::blue());
                                 }
                                 let (gutter_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(gutter_w, row_h - 2.0),
@@ -570,40 +583,52 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         egui::Align2::CENTER_CENTER,
                                         "●",
                                         egui::FontId::monospace(11.0),
-                                        theme::RED,
+                                        theme::red(),
                                     );
                                 }
-                                let addr_resp = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("0x{:016x}", line.address))
-                                            .monospace()
-                                            .color(addr_color),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                if addr_resp.clicked() {
-                                    nav = Some(line.address);
-                                }
-                                addr_resp.context_menu(|ui| {
-                                    if let Some(action) =
-                                        disasm_row_context_menu(ui, line, &line.text)
-                                    {
-                                        row_action = Some(action);
-                                    }
-                                });
-                                ui.add_space(8.0);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(hex_w, 18.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        let hex: String = line.hex.chars().take(30).collect();
-                                        ui.label(
-                                            egui::RichText::new(format!("{hex:<30}"))
+                                if show_address {
+                                    let addr_resp = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("0x{:016x}", line.address))
                                                 .monospace()
-                                                .color(theme::MUTED),
-                                        );
-                                    },
-                                );
+                                                .color(addr_color),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if addr_resp.clicked() {
+                                        nav = Some(line.address);
+                                    }
+                                    addr_resp.context_menu(|ui| {
+                                        if let Some(action) =
+                                            disasm_row_context_menu(ui, line, &line.text)
+                                        {
+                                            row_action = Some(action);
+                                        }
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                                if let Some(user_label) = labels.get(&line.address) {
+                                    ui.label(
+                                        egui::RichText::new(format!("{user_label}:"))
+                                            .monospace()
+                                            .strong()
+                                            .color(theme::green()),
+                                    );
+                                }
+                                if show_bytes {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(hex_w, 18.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            let hex: String = line.hex.chars().take(30).collect();
+                                            ui.label(
+                                                egui::RichText::new(format!("{hex:<30}"))
+                                                    .monospace()
+                                                    .color(theme::muted()),
+                                            );
+                                        },
+                                    );
+                                }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(asm_w, 18.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -640,7 +665,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     ui.label(
                                         egui::RichText::new(format!("; {user_comment}"))
                                             .monospace()
-                                            .color(theme::YELLOW),
+                                            .color(theme::yellow()),
                                     );
                                 }
                             });
@@ -651,7 +676,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             let branches = collect_visible_branches(lines, first, last);
             let lanes = assign_branch_lanes(&branches);
             let painter = ui.painter_at(clip);
-            for (src, dst, lane, flow) in lanes {
+            if show_arrows { for (src, dst, lane, flow) in lanes {
                 let y_src = rows_origin.y + (src - first) as f32 * row_h + row_h * 0.5;
                 let y_dst = rows_origin.y + (dst - first) as f32 * row_h + row_h * 0.5;
                 let x = rows_origin.x + 12.0 + lane as f32 * 5.0;
@@ -666,7 +691,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     dashed,
                     disasm_flow_color(flow),
                 );
-            }
+            } }
             if last < total {
                 ui.add_space((total - last) as f32 * row_h);
             }

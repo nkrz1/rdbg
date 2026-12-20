@@ -242,6 +242,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut nav: Option<Address> = None;
     let mut row_action: Option<RowMenuAction> = None;
     let comments = state.asm_comments.clone();
+    let labels = state.asm_labels.clone();
     let bp_addrs = breakpoint_addresses(state);
     egui::ScrollArea::both()
         .id_salt("disasm_main")
@@ -294,7 +295,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     egui::Sense::hover(),
                                 );
                                 if is_cursor {
-                                    ui.painter().rect_filled(sel_rect, 0.0, theme::BLUE);
+                                    ui.painter().rect_filled(sel_rect, 0.0, theme::blue());
                                 }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(62.0, 18.0),
@@ -304,7 +305,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             ui.label(
                                                 egui::RichText::new("●")
                                                     .monospace()
-                                                    .color(theme::RED),
+                                                    .color(theme::red()),
                                             );
                                         }
                                         if is_rip {
@@ -320,32 +321,44 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 let addr_color = if is_rip {
                                     egui::Color32::from_rgb(130, 225, 150)
                                 } else {
-                                    theme::ORANGE
+                                    theme::orange()
                                 };
                                 let text = settings::format_disasm_text(&line.text, settings_ref);
-                                let addr_resp = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("0x{:016x}", line.address))
-                                            .monospace()
-                                            .color(addr_color),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                if addr_resp.clicked() {
-                                    nav = Some(line.address);
-                                }
-                                addr_resp.context_menu(|ui| {
-                                    if let Some(action) =
-                                        disasm_row_context_menu(ui, line, &text)
-                                    {
-                                        row_action = Some(action);
+                                if settings_ref.disassembler.show_address {
+                                    let addr_resp = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("0x{:016x}", line.address))
+                                                .monospace()
+                                                .color(addr_color),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if addr_resp.clicked() {
+                                        nav = Some(line.address);
                                     }
-                                });
-                                ui.label(
-                                    egui::RichText::new(format!("{:<24}", line.hex))
-                                        .monospace()
-                                        .color(theme::MUTED),
-                                );
+                                    addr_resp.context_menu(|ui| {
+                                        if let Some(action) =
+                                            disasm_row_context_menu(ui, line, &text)
+                                        {
+                                            row_action = Some(action);
+                                        }
+                                    });
+                                }
+                                if let Some(user_label) = labels.get(&line.address) {
+                                    ui.label(
+                                        egui::RichText::new(format!("{user_label}:"))
+                                            .monospace()
+                                            .strong()
+                                            .color(theme::green()),
+                                    );
+                                }
+                                if settings_ref.disassembler.show_bytes {
+                                    ui.label(
+                                        egui::RichText::new(format!("{:<24}", line.hex))
+                                            .monospace()
+                                            .color(theme::muted()),
+                                    );
+                                }
                                 let asm_resp = ui.add(
                                     egui::Label::new(highlight_asm(&text, line.flow, 12.0))
                                         .sense(egui::Sense::click()),
@@ -364,14 +377,14 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     ui.label(
                                         egui::RichText::new(format!("; {user_comment}"))
                                             .monospace()
-                                            .color(theme::YELLOW),
+                                            .color(theme::yellow()),
                                     );
                                 }
                                 if let Some(dst) = line.target {
                                     let (label, btn_color) = if line.is_call {
-                                        (format!("call 0x{dst:x}"), theme::BLUE)
+                                        (format!("call 0x{dst:x}"), theme::blue())
                                     } else {
-                                        (format!("-> 0x{dst:x}"), theme::GREEN)
+                                        (format!("-> 0x{dst:x}"), theme::green())
                                     };
                                     if ui
                                         .small_button(
@@ -402,10 +415,10 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
 pub(crate) fn disasm_flow_color(flow: InsnFlow) -> egui::Color32 {
     match flow {
         InsnFlow::Call | InsnFlow::IndirectCall => egui::Color32::from_rgb(140, 190, 255),
-        InsnFlow::ConditionalBranch | InsnFlow::UnconditionalBranch => theme::CYAN,
-        InsnFlow::Return => theme::RED,
-        InsnFlow::Syscall | InsnFlow::Interrupt => theme::PURPLE,
-        _ => theme::TEXT,
+        InsnFlow::ConditionalBranch | InsnFlow::UnconditionalBranch => theme::cyan(),
+        InsnFlow::Return => theme::red(),
+        InsnFlow::Syscall | InsnFlow::Interrupt => theme::purple(),
+        _ => theme::text(),
     }
 }
 

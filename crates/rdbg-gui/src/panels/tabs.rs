@@ -152,7 +152,7 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         egui::Label::new(
                                             egui::RichText::new(format!("0x{row_addr:016x}"))
                                                 .monospace()
-                                                .color(theme::ORANGE),
+                                                .color(theme::orange()),
                                         )
                                         .sense(egui::Sense::click()),
                                     );
@@ -181,12 +181,12 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     ui.label(
                                         egui::RichText::new(format!("{hex:<48}"))
                                             .monospace()
-                                            .color(theme::TEXT),
+                                            .color(theme::text()),
                                     );
                                     ui.label(
                                         egui::RichText::new(format!("|{ascii:<16}|"))
                                             .monospace()
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                 });
                             });

@@ -188,18 +188,18 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 for (idx, tab) in state.decompiler_tabs.iter().enumerate() {
                     let active = state.active_decompiler_tab == Some(idx);
                     let fill = if active {
-                        theme::SELECTION_BG
+                        theme::selection_bg()
                     } else {
-                        theme::HEADER
+                        theme::header()
                     };
                     ui.push_id(("decomp_tab", tab.addr, idx), |ui| {
                         egui::Frame::none()
                             .fill(fill)
-                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                            .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                             .inner_margin(egui::Margin::symmetric(4.0, 2.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let title_color = if active { theme::ORANGE } else { theme::TEXT };
+                                    let title_color = if active { theme::orange() } else { theme::text() };
                                     let title = ui
                                         .add(
                                             egui::Label::new(
@@ -218,7 +218,7 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             egui::Label::new(
                                                 egui::RichText::new("✖")
                                                     .small()
-                                                    .color(theme::MUTED),
+                                                    .color(theme::muted()),
                                             )
                                             .sense(egui::Sense::click()),
                                         )
@@ -337,6 +337,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         };
         let show_rva = state.settings.interface.show_rva_in_graph;
         let settings = state.settings.clone();
+        let labels = state.asm_labels.clone();
         let before = state.cursor_addr;
         draw_cfg_canvas(
             ui,
@@ -348,6 +349,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             image_base,
             show_rva,
             &settings,
+            &labels,
         );
         state.cfg_cache = Some(cfg);
         sync_cursor_after_graph(state, before);
@@ -410,6 +412,7 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         };
         let show_rva = state.settings.interface.show_rva_in_graph;
         let before = state.cursor_addr;
+        let labels = state.asm_labels.clone();
         draw_callgraph_canvas(
             ui,
             &cg,
@@ -420,6 +423,7 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             &mut state.callgraph_node_pos,
             image_base,
             show_rva,
+            &labels,
         );
         state.callgraph_cache = Some((entry, cg));
         sync_cursor_after_graph(state, before);
@@ -613,7 +617,7 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         );
     }
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("SEH Chain").strong().color(theme::ORANGE));
+        ui.label(egui::RichText::new("SEH Chain").strong().color(theme::orange()));
         ui.label(
             egui::RichText::new(format!(
                 "{} handler candidates on stack",
@@ -651,18 +655,18 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             egui::RichText::new("SEH")
                                 .monospace()
                                 .strong()
-                                .color(theme::ORANGE),
+                                .color(theme::orange()),
                         );
                         ui.label(
                             egui::RichText::new(format!("0x{slot:016x}"))
                                 .monospace()
-                                .color(theme::MUTED),
+                                .color(theme::muted()),
                         );
                         if ui
                             .link(
                                 egui::RichText::new(format!("0x{handler:016x}"))
                                     .monospace()
-                                    .color(theme::CYAN),
+                                    .color(theme::cyan()),
                             )
                             .clicked()
                         {

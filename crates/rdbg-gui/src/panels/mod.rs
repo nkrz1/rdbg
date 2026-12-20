@@ -27,6 +27,7 @@ use rdbg_win32::{
     scan_live_iocs, scan_memory_threats, PatchAction,
 };
 
+use crate::annotations;
 use crate::favorites::{self, Favorite, FavoriteAction};
 use crate::graph::{draw_callgraph_canvas, draw_cfg_canvas};
 use crate::mode::GuiMode;
@@ -44,6 +45,7 @@ mod cpu;
 mod disasm;
 mod functions;
 mod graphs;
+mod palette;
 mod pdb;
 mod plugins_ui;
 mod runtime;
@@ -64,6 +66,7 @@ pub(crate) use cpu::*;
 pub(crate) use disasm::*;
 pub(crate) use functions::*;
 pub(crate) use graphs::*;
+pub(crate) use palette::*;
 pub(crate) use pdb::*;
 pub(crate) use plugins_ui::*;
 pub(crate) use runtime::*;

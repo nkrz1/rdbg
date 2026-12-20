@@ -30,6 +30,96 @@ pub(crate) fn open_comment_editor_at_cursor(state: &mut GuiState) {
     state.comment_edit = Some((addr, current));
 }
 
+pub(crate) fn load_annotations(state: &mut GuiState) {
+    let loaded = annotations::load(&state.target_path);
+    state.asm_comments = annotations::to_address_map(&loaded.comments);
+    state.asm_labels = annotations::to_address_map(&loaded.labels);
+}
+
+pub(crate) fn persist_annotations(state: &mut GuiState) {
+    let saved = annotations::TargetAnnotations {
+        comments: annotations::from_address_map(&state.asm_comments),
+        labels: annotations::from_address_map(&state.asm_labels),
+    };
+    if let Err(e) = annotations::save(&state.target_path, &saved) {
+        push_log(state, format!("[annotations] save error: {e}"));
+    }
+}
+
+pub(crate) fn open_label_editor_at_cursor(state: &mut GuiState) {
+    let addr = state.cursor_addr;
+    if addr == 0 {
+        return;
+    }
+    let current = state
+        .asm_labels
+        .get(&addr)
+        .cloned()
+        .unwrap_or_default();
+    state.label_edit = Some((addr, current));
+}
+
+pub(crate) fn render_label_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    let Some((addr, mut text)) = state.label_edit.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut save = false;
+    let mut cancel = false;
+    let mut remove = false;
+    egui::Window::new(format!("Label at 0x{addr:x}"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Label:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(380.0)
+                        .hint_text("name for this address..."),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+                if ui.button("Remove").clicked() {
+                    remove = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new("Shortcut: : on the selected instruction")
+                    .weak()
+                    .small(),
+            );
+        });
+    if save {
+        if text.trim().is_empty() {
+            state.asm_labels.remove(&addr);
+        } else {
+            state.asm_labels.insert(addr, text.trim().to_string());
+        }
+        state.label_edit = None;
+        persist_annotations(state);
+    } else if remove {
+        state.asm_labels.remove(&addr);
+        state.label_edit = None;
+        persist_annotations(state);
+    } else if cancel || !open {
+        state.label_edit = None;
+    } else {
+        state.label_edit = Some((addr, text));
+    }
+}
+
 pub(crate) fn open_goto_dialog(state: &mut GuiState) {
     state.goto_open = true;
     state.goto_focus = true;
@@ -164,9 +254,11 @@ pub(crate) fn render_comment_dialog(ctx: &egui::Context, state: &mut GuiState) {
                 .insert(addr, text.trim().to_string());
         }
         state.comment_edit = None;
+        persist_annotations(state);
     } else if remove {
         state.asm_comments.remove(&addr);
         state.comment_edit = None;
+        persist_annotations(state);
     } else if cancel || !open {
         state.comment_edit = None;
     } else {

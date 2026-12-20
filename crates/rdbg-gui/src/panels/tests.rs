@@ -297,7 +297,7 @@
         assert_eq!(disasm_flow_color(asm_text_flow("jne 0x140001000")), disasm_flow_color(InsnFlow::ConditionalBranch));
         assert_eq!(disasm_flow_color(asm_text_flow("ret")), disasm_flow_color(InsnFlow::Return));
         assert_eq!(disasm_flow_color(asm_text_flow("syscall")), disasm_flow_color(InsnFlow::Syscall));
-        assert_eq!(disasm_flow_color(asm_text_flow("mov eax, 1")), theme::TEXT);
+        assert_eq!(disasm_flow_color(asm_text_flow("mov eax, 1")), theme::text());
     }
 
     #[test]

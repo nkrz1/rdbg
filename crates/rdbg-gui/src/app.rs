@@ -14,7 +14,7 @@ use crate::overlay::{self, AiOverlay};
 use crate::panels;
 use crate::panels::{
     render_bottom_panel, render_center_panel, render_favorites_button, render_registers_panel,
-    CenterTab, GuiState,
+    CenterTab, GuiState, StopEntry,
 };
 use crate::settings;
 use crate::theme;
@@ -41,6 +41,7 @@ impl RdbgApp {
         state.activity = activity;
         state.favorites = favorites::load_favorites();
         state.settings = settings::load_settings();
+        theme::set_active(state.settings.theme);
         panels::reload_plugins(&mut state);
         panels::reload_scripts(&mut state);
 
@@ -87,6 +88,7 @@ impl RdbgApp {
                         "exceptions" => settings::SettingsTab::Exceptions,
                         "disassembler" => settings::SettingsTab::Disassembler,
                         "interface" => settings::SettingsTab::Interface,
+                        "theme" => settings::SettingsTab::Theme,
                         _ => settings::SettingsTab::Events,
                     };
                     i += 2;
@@ -153,7 +155,17 @@ impl eframe::App for RdbgApp {
         let modal_open = state.goto_open
             || state.assemble_dialog.is_some()
             || state.comment_edit.is_some()
+            || state.label_edit.is_some()
+            || state.palette_open
             || state.pdb_prompt.is_some();
+        let open_palette = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::P)
+        }) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P));
+        if open_palette && !locked {
+            state.palette_open = true;
+            state.palette_query.clear();
+            state.palette_focus = true;
+        }
         if !locked && !modal_open && !ctx.wants_keyboard_input() {
             let f2 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
             let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
@@ -163,6 +175,7 @@ impl eframe::App for RdbgApp {
             let ctrl_g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G));
             let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
             let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
+            let colon = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Colon));
             if f2 && state.cursor_addr != 0 {
                 panels::toggle_breakpoint_at(state, state.cursor_addr);
             }
@@ -193,6 +206,9 @@ impl eframe::App for RdbgApp {
             }
             if semi && asm_view {
                 panels::open_comment_editor_at_cursor(state);
+            }
+            if colon && asm_view {
+                panels::open_label_editor_at_cursor(state);
             }
         }
         state.action_targets.clear();
@@ -253,8 +269,10 @@ impl eframe::App for RdbgApp {
         panels::render_pdb_dialog(ctx, state);
         if !locked {
             panels::render_comment_dialog(ctx, state);
+            panels::render_label_dialog(ctx, state);
             panels::render_goto_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
+            panels::render_palette(ctx, state);
         }
 
         let clicked = overlay.render(
@@ -320,14 +338,14 @@ fn render_drop_overlay(ctx: &egui::Context, mode: GuiMode) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())
                 .fill(egui::Color32::from_rgba_unmultiplied(30, 30, 30, 230))
-                .stroke(egui::Stroke::new(2.0_f32, theme::ORANGE))
+                .stroke(egui::Stroke::new(2.0_f32, theme::orange()))
                 .inner_margin(egui::Margin::same(18.0))
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(text)
                             .size(18.0)
                             .strong()
-                            .color(theme::ORANGE),
+                            .color(theme::orange()),
                     );
                 });
         });
@@ -345,7 +363,7 @@ fn render_toolbar_common(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Opti
         "⚙ Settings"
     };
     if ui
-        .button(egui::RichText::new(settings_label).color(theme::TEXT))
+        .button(egui::RichText::new(settings_label).color(theme::text()))
         .clicked()
     {
         settings::open_settings(state);
@@ -369,7 +387,7 @@ fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>
         ui.label(
             egui::RichText::new(state.mode.label())
                 .strong()
-                .color(theme::ORANGE),
+                .color(theme::orange()),
         );
         ui.separator();
         let name = Path::new(&state.target_path)
@@ -381,7 +399,7 @@ fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>
         ui.label(
             egui::RichText::new(format!("cursor 0x{:x}", state.cursor_addr))
                 .monospace()
-                .color(theme::CYAN),
+                .color(theme::cyan()),
         );
         ui.separator();
         ui.label(format!("BP {bp_count}"));
@@ -614,6 +632,26 @@ fn timed_session_action<R>(
         .push(format!("{label}: {outcome} in {elapsed:.3} ms"));
 }
 
+fn record_stop(state: &mut GuiState, reason: &str) {
+    let info = {
+        let guard = mcp_lock(state);
+        guard.session.as_ref().map(|sess| {
+            let addr = sess.registers().map(|r| r.rip).unwrap_or(state.cursor_addr);
+            (addr, sess.active_tid)
+        })
+    };
+    if let Some((address, tid)) = info {
+        state.stop_history.push(StopEntry {
+            address,
+            tid,
+            reason: reason.to_string(),
+        });
+        if state.stop_history.len() > 200 {
+            state.stop_history.remove(0);
+        }
+    }
+}
+
 fn finish_control_result(
     state: &mut GuiState,
     label: &str,
@@ -625,6 +663,8 @@ fn finish_control_result(
             if matches!(reason, StopReason::ProcessExit(_)) {
                 let _ = take_session(state);
                 panels::reset_view_after_live_session(state);
+            } else {
+                record_stop(state, &format!("{reason:?}"));
             }
             state
                 .console_log
@@ -681,6 +721,8 @@ fn poll_continue(state: &mut GuiState) {
             if matches!(reason, StopReason::ProcessExit(_)) {
                 let _ = take_session(state);
                 panels::reset_view_after_live_session(state);
+            } else {
+                record_stop(state, &format!("{reason:?}"));
             }
             state.console_log.push(format!("Continue: {reason:?}"));
         }
@@ -714,6 +756,7 @@ pub(crate) fn launch_debug(state: &mut GuiState) {
     match outcome {
         Ok(rip) => {
             state.cursor_addr = rip;
+            record_stop(state, "start");
             settings::apply_to_session(state);
             state
                 .console_log
@@ -769,6 +812,7 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
                 state.callgraph_node_pos.clear();
                 state.nav_back.clear();
                 state.nav_forward.clear();
+                panels::load_annotations(state);
                 state.disasm_lines.clear();
                 state.disasm_key.clear();
                 state.last_live_rip = 0;

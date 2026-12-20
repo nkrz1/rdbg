@@ -5,6 +5,7 @@ pub(crate) enum RowMenuAction {
     Navigate(Address),
     Assemble(Address),
     Comment(Address),
+    Label(Address),
     Xrefs(Address),
     Hex(Address),
     Decompile(Address),
@@ -98,6 +99,14 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
                 .unwrap_or_default();
             state.comment_edit = Some((addr, current));
         }
+        RowMenuAction::Label(addr) => {
+            let current = state
+                .asm_labels
+                .get(&addr)
+                .cloned()
+                .unwrap_or_default();
+            state.label_edit = Some((addr, current));
+        }
         RowMenuAction::Xrefs(addr) => {
             navigate_to(state, addr);
             open_xrefs_at_cursor(state);
@@ -147,6 +156,10 @@ pub(crate) fn disasm_row_context_menu(
     }
     if ui.button("Add / edit comment (;)").clicked() {
         action = Some(RowMenuAction::Comment(line.address));
+        ui.close_menu();
+    }
+    if ui.button("Set / edit label (:)").clicked() {
+        action = Some(RowMenuAction::Label(line.address));
         ui.close_menu();
     }
     if ui.button("Toggle breakpoint (F2)").clicked() {

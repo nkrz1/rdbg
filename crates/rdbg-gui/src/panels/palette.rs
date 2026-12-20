@@ -1,0 +1,200 @@
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteAction {
+    Center(CenterTab),
+    Bottom(BottomTab),
+    OpenSettings,
+    Goto,
+    Assemble,
+    Comment,
+    Label,
+}
+
+const ALL_CENTER_TABS: [CenterTab; 19] = [
+    CenterTab::Disassembly,
+    CenterTab::Cpu,
+    CenterTab::Functions,
+    CenterTab::Decompiler,
+    CenterTab::Cfg,
+    CenterTab::CallGraph,
+    CenterTab::References,
+    CenterTab::Seh,
+    CenterTab::Symbols,
+    CenterTab::Script,
+    CenterTab::Plugins,
+    CenterTab::Searchers,
+    CenterTab::Hex,
+    CenterTab::Imports,
+    CenterTab::Exports,
+    CenterTab::Sections,
+    CenterTab::FileInfo,
+    CenterTab::Iocs,
+    CenterTab::Security,
+];
+
+const ALL_BOTTOM_TABS: [BottomTab; 12] = [
+    BottomTab::Breakpoints,
+    BottomTab::Patches,
+    BottomTab::Watch,
+    BottomTab::Coverage,
+    BottomTab::Trace,
+    BottomTab::Maps,
+    BottomTab::Modules,
+    BottomTab::Symbols,
+    BottomTab::Threads,
+    BottomTab::History,
+    BottomTab::Mcp,
+    BottomTab::Console,
+];
+
+fn palette_items(state: &GuiState) -> Vec<(String, PaletteAction)> {
+    let mut items = Vec::new();
+    for tab in ALL_CENTER_TABS {
+        if tab.visible_in(state.mode) {
+            items.push((
+                format!("Open tab: {}", favorites::center_tab_label(tab)),
+                PaletteAction::Center(tab),
+            ));
+        }
+    }
+    for tab in ALL_BOTTOM_TABS {
+        if tab.visible_in(state.mode) {
+            items.push((
+                format!("Open panel: {}", favorites::bottom_tab_label(tab)),
+                PaletteAction::Bottom(tab),
+            ));
+        }
+    }
+    items.push((String::from("Go to address..."), PaletteAction::Goto));
+    items.push((
+        String::from("Assemble instruction at cursor..."),
+        PaletteAction::Assemble,
+    ));
+    items.push((
+        String::from("Add / edit comment at cursor..."),
+        PaletteAction::Comment,
+    ));
+    items.push((
+        String::from("Set / edit label at cursor..."),
+        PaletteAction::Label,
+    ));
+    items.push((String::from("Open Preferences"), PaletteAction::OpenSettings));
+    items
+}
+
+fn filter_items(items: &[(String, PaletteAction)], query: &str) -> Vec<(String, PaletteAction)> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return items.to_vec();
+    }
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    items
+        .iter()
+        .filter(|(label, _)| {
+            let lower = label.to_lowercase();
+            tokens.iter().all(|token| lower.contains(token))
+        })
+        .cloned()
+        .collect()
+}
+
+fn apply_palette_action(state: &mut GuiState, action: PaletteAction) {
+    match action {
+        PaletteAction::Center(tab) => {
+            state.center_tab = tab;
+            state.main_open = true;
+        }
+        PaletteAction::Bottom(tab) => state.bottom_tab = tab,
+        PaletteAction::OpenSettings => settings::open_settings(state),
+        PaletteAction::Goto => open_goto_dialog(state),
+        PaletteAction::Assemble => open_assemble_dialog(state),
+        PaletteAction::Comment => open_comment_editor_at_cursor(state),
+        PaletteAction::Label => open_label_editor_at_cursor(state),
+    }
+}
+
+pub(crate) fn render_palette(ctx: &egui::Context, state: &mut GuiState) {
+    if !state.palette_open {
+        return;
+    }
+    let items = palette_items(state);
+    let mut query = state.palette_query.clone();
+    let mut execute: Option<PaletteAction> = None;
+    let mut close = false;
+    egui::Window::new("Command Palette")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(egui::vec2(520.0, 0.0))
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 90.0])
+        .show(ctx, |ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .desired_width(500.0)
+                    .hint_text("Type a command (Ctrl+Shift+P)..."),
+            );
+            if state.palette_focus {
+                resp.request_focus();
+                state.palette_focus = false;
+            }
+            let filtered = filter_items(&items, &query);
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Some((_, action)) = filtered.first() {
+                    execute = Some(*action);
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("palette_list")
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(egui::RichText::new("No matching command").weak());
+                    }
+                    for (index, (label, action)) in filtered.iter().enumerate() {
+                        let text = if index == 0 {
+                            format!("▶ {label}")
+                        } else {
+                            label.clone()
+                        };
+                        if ui
+                            .selectable_label(index == 0, egui::RichText::new(text).monospace())
+                            .clicked()
+                        {
+                            execute = Some(*action);
+                        }
+                    }
+                });
+        });
+    state.palette_query = query;
+    if let Some(action) = execute {
+        apply_palette_action(state, action);
+        state.palette_open = false;
+        state.palette_query.clear();
+    } else if close {
+        state.palette_open = false;
+        state.palette_query.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_matches_all_tokens_case_insensitively() {
+        let items = vec![
+            (String::from("Open tab: Disassembly"), PaletteAction::Center(CenterTab::Disassembly)),
+            (String::from("Open panel: Console"), PaletteAction::Bottom(BottomTab::Console)),
+        ];
+        let found = filter_items(&items, "TAB dis");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, PaletteAction::Center(CenterTab::Disassembly));
+        assert_eq!(filter_items(&items, "").len(), 2);
+        assert!(filter_items(&items, "zzz").is_empty());
+    }
+}
