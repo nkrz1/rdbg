@@ -30,6 +30,27 @@
     }
 
     #[test]
+    fn goto_dialog_prefills_cursor_and_requests_focus() {
+        let mut state = GuiState::default();
+        state.cursor_addr = 0x140001000;
+        open_goto_dialog(&mut state);
+        assert!(state.goto_open);
+        assert!(state.goto_focus);
+        assert_eq!(state.goto_input, "0x140001000");
+    }
+
+    #[test]
+    fn toggle_breakpoint_without_session_logs_error() {
+        let mut state = GuiState::default();
+        toggle_breakpoint_at(&mut state, 0x140001000);
+        assert!(state
+            .console_log
+            .last()
+            .map(|line| line.contains("no active debug session"))
+            .unwrap_or(false));
+    }
+
+    #[test]
     fn console_static_commands_work() {
         let mut state = loaded_state("notepad.exe");
         let entry = state.cursor_addr;

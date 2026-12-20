@@ -492,8 +492,8 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let comments = state.asm_comments.clone();
     let lines = &state.disasm_lines;
     let mut nav: Option<Address> = None;
-    let mut comment_req: Option<Address> = None;
-    let mut assemble_req: Option<Address> = None;
+    let mut row_action: Option<RowMenuAction> = None;
+    let bp_addrs = breakpoint_addresses(state);
     egui::ScrollArea::both()
         .id_salt("cpu_main")
         .auto_shrink([false, false])
@@ -560,7 +560,19 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 if is_cursor {
                                     ui.painter().rect_filled(sel_rect, 0.0, theme::BLUE);
                                 }
-                                ui.add_space(gutter_w);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(gutter_w, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if bp_addrs.contains(&line.address) {
+                                            ui.label(
+                                                egui::RichText::new("●")
+                                                    .monospace()
+                                                    .color(theme::RED),
+                                            );
+                                        }
+                                    },
+                                );
                                 let addr_resp = ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("0x{:016x}", line.address))
@@ -573,13 +585,10 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     nav = Some(line.address);
                                 }
                                 addr_resp.context_menu(|ui| {
-                                    if ui.button("Assemble (Space)").clicked() {
-                                        assemble_req = Some(line.address);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Add / edit comment (;)").clicked() {
-                                        comment_req = Some(line.address);
-                                        ui.close_menu();
+                                    if let Some(action) =
+                                        disasm_row_context_menu(ui, line, &line.text)
+                                    {
+                                        row_action = Some(action);
                                     }
                                 });
                                 ui.add_space(8.0);
@@ -611,13 +620,10 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             nav = Some(line.address);
                                         }
                                         asm_resp.context_menu(|ui| {
-                                            if ui.button("Assemble (Space)").clicked() {
-                                                assemble_req = Some(line.address);
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Add / edit comment (;)").clicked() {
-                                                comment_req = Some(line.address);
-                                                ui.close_menu();
+                                            if let Some(action) =
+                                                disasm_row_context_menu(ui, line, &formatted)
+                                            {
+                                                row_action = Some(action);
                                             }
                                         });
                                     },
@@ -668,17 +674,8 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     if let Some(dst) = nav {
         navigate_to(state, dst);
     }
-    if let Some(addr) = assemble_req {
-        navigate_to(state, addr);
-        open_assemble_dialog(state);
-    }
-    if let Some(addr) = comment_req {
-        let current = state
-            .asm_comments
-            .get(&addr)
-            .cloned()
-            .unwrap_or_default();
-        state.comment_edit = Some((addr, current));
+    if let Some(action) = row_action {
+        apply_row_action(state, action);
     }
 }
 

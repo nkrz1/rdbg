@@ -43,6 +43,7 @@ pub struct TabDrag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     Breakpoints,
+    Patches,
     Watch,
     Coverage,
     Trace,
@@ -136,6 +137,9 @@ pub struct GuiState {
     pub asm_comments: std::collections::HashMap<Address, String>,
     pub comment_edit: Option<(Address, String)>,
     pub assemble_dialog: Option<AssembleDialog>,
+    pub goto_open: bool,
+    pub goto_focus: bool,
+    pub goto_input: String,
     pub refs_cache_key: String,
     pub refs_cache: Vec<Xref>,
     pub hex_addr_input: String,
@@ -228,6 +232,9 @@ impl Default for GuiState {
             asm_comments: std::collections::HashMap::new(),
             comment_edit: None,
             assemble_dialog: None,
+            goto_open: false,
+            goto_focus: false,
+            goto_input: String::new(),
             refs_cache_key: String::new(),
             refs_cache: Vec::new(),
             hex_addr_input: String::from("rip"),

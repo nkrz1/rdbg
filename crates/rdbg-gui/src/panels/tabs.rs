@@ -89,6 +89,7 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             state.scroll_to_cursor = false;
         }
         let mut nav: Option<Address> = None;
+        let mut goto_disasm: Option<Address> = None;
         egui::ScrollArea::both()
             .id_salt("hex_main")
             .auto_shrink([false, false])
@@ -115,6 +116,10 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     let row_addr = region_base.saturating_add((row as u64).saturating_mul(16));
                     let mut bytes = [0u8; 16];
                     let n = src.read_bytes(row_addr, &mut bytes).unwrap_or(0);
+                    let hex_compact: String = bytes[..n]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>();
                     let hex: String = bytes[..n]
                         .iter()
                         .map(|b| format!("{b:02x} "))
@@ -154,6 +159,25 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     if addr_resp.clicked() {
                                         nav = Some(row_addr);
                                     }
+                                    addr_resp.context_menu(|ui| {
+                                        if ui.button("Copy address").clicked() {
+                                            ui.ctx().copy_text(format!("0x{row_addr:x}"));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Copy hex bytes").clicked() {
+                                            ui.ctx().copy_text(format_copy_bytes(&hex_compact));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Copy ASCII").clicked() {
+                                            ui.ctx().copy_text(ascii.clone());
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui.button("Go to Disassembly").clicked() {
+                                            goto_disasm = Some(row_addr);
+                                            ui.close_menu();
+                                        }
+                                    });
                                     ui.label(
                                         egui::RichText::new(format!("{hex:<48}"))
                                             .monospace()
@@ -176,6 +200,11 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         if let Some(dst) = nav {
             state.cursor_addr = dst;
             state.hex_addr_input = format!("0x{dst:x}");
+        }
+        if let Some(dst) = goto_disasm {
+            navigate_to(state, dst);
+            state.center_tab = CenterTab::Disassembly;
+            state.main_open = true;
         }
     }
     ui.horizontal(|ui| {

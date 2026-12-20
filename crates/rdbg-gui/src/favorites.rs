@@ -103,6 +103,7 @@ pub fn center_tab_label(tab: CenterTab) -> &'static str {
 pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
     match tab {
         BottomTab::Breakpoints => "breakpoints",
+        BottomTab::Patches => "patches",
         BottomTab::Watch => "watch",
         BottomTab::Coverage => "coverage",
         BottomTab::Trace => "trace",
@@ -116,6 +117,7 @@ pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
 pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
     let tab = match key.trim().to_ascii_lowercase().as_str() {
         "breakpoints" | "bp" => BottomTab::Breakpoints,
+        "patches" | "patch" => BottomTab::Patches,
         "watch" => BottomTab::Watch,
         "coverage" => BottomTab::Coverage,
         "trace" => BottomTab::Trace,
@@ -131,6 +133,7 @@ pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
 pub fn bottom_tab_label(tab: BottomTab) -> &'static str {
     match tab {
         BottomTab::Breakpoints => "Breakpoints",
+        BottomTab::Patches => "Patches",
         BottomTab::Watch => "Watch",
         BottomTab::Coverage => "Coverage",
         BottomTab::Trace => "Trace",
@@ -234,8 +237,9 @@ mod tests {
         CenterTab::Security,
     ];
 
-    const BOTTOM_TABS: [BottomTab; 8] = [
+    const BOTTOM_TABS: [BottomTab; 9] = [
         BottomTab::Breakpoints,
+        BottomTab::Patches,
         BottomTab::Watch,
         BottomTab::Coverage,
         BottomTab::Trace,

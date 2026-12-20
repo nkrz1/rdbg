@@ -150,16 +150,41 @@ impl eframe::App for RdbgApp {
         }
         let entries = state.activity.entries();
         let locked = overlay::lock_remaining(&state.activity, now).is_some();
-        if !locked && !ctx.wants_keyboard_input() {
+        let modal_open = state.goto_open
+            || state.assemble_dialog.is_some()
+            || state.comment_edit.is_some()
+            || state.pdb_prompt.is_some();
+        if !locked && !modal_open && !ctx.wants_keyboard_input() {
+            let f2 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
             let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
             let x = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::X));
+            let g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::G));
+            let h = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::H));
+            let ctrl_g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G));
             let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
             let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
+            if f2 && state.cursor_addr != 0 {
+                panels::toggle_breakpoint_at(state, state.cursor_addr);
+            }
             if f5 {
                 panels::decompile_shortcut(state);
             }
             if x {
                 panels::open_xrefs_at_cursor(state);
+            }
+            if g {
+                state.center_tab = CenterTab::Cfg;
+                state.main_open = true;
+            }
+            if h {
+                if state.cursor_addr != 0 {
+                    state.hex_addr_input = format!("0x{:x}", state.cursor_addr);
+                }
+                state.center_tab = CenterTab::Hex;
+                state.main_open = true;
+            }
+            if ctrl_g {
+                panels::open_goto_dialog(state);
             }
             let asm_view = state.main_open
                 && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
@@ -183,6 +208,23 @@ impl eframe::App for RdbgApp {
                 });
             });
 
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(24.0)
+            .show(ctx, |ui| {
+                render_status_bar(ui, state, mcp_addr.as_deref());
+            });
+
+        egui::TopBottomPanel::bottom("bottom_panel")
+            .resizable(true)
+            .default_height(210.0)
+            .min_height(120.0)
+            .max_height(420.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    render_bottom_panel(ui, state);
+                });
+            });
+
         if state.mode == GuiMode::Runtime {
             egui::SidePanel::right("registers_panel")
                 .resizable(true)
@@ -195,17 +237,6 @@ impl eframe::App for RdbgApp {
                     });
                 });
         }
-
-        egui::TopBottomPanel::bottom("bottom_panel")
-            .resizable(true)
-            .default_height(210.0)
-            .min_height(120.0)
-            .max_height(420.0)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!locked, |ui| {
-                    render_bottom_panel(ui, state);
-                });
-            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
@@ -222,6 +253,7 @@ impl eframe::App for RdbgApp {
         panels::render_pdb_dialog(ctx, state);
         if !locked {
             panels::render_comment_dialog(ctx, state);
+            panels::render_goto_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
         }
 
@@ -311,6 +343,61 @@ fn render_toolbar_common(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Opti
     {
         settings::open_settings(state);
     }
+}
+
+fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>) {
+    let (has_session, running, bp_count, patch_count) = {
+        let guard = mcp_lock(state);
+        match guard.session.as_ref() {
+            Some(sess) => (
+                true,
+                sess.is_polling(),
+                sess.breakpoints.list().len(),
+                sess.live_patches.len(),
+            ),
+            None => (false, false, 0, 0),
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(state.mode.label())
+                .strong()
+                .color(theme::ORANGE),
+        );
+        ui.separator();
+        let name = Path::new(&state.target_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&state.target_path);
+        ui.label(egui::RichText::new(name).monospace());
+        ui.separator();
+        ui.label(
+            egui::RichText::new(format!("cursor 0x{:x}", state.cursor_addr))
+                .monospace()
+                .color(theme::CYAN),
+        );
+        ui.separator();
+        ui.label(format!("BP {bp_count}"));
+        ui.separator();
+        ui.label(format!("Patches {patch_count}"));
+        if state.mode == GuiMode::Runtime {
+            ui.separator();
+            ui.label(if !has_session {
+                "no session"
+            } else if running {
+                "running"
+            } else {
+                "stopped"
+            });
+        }
+        if let Some(addr) = mcp_addr {
+            ui.separator();
+            ui.colored_label(
+                egui::Color32::from_rgb(110, 210, 140),
+                format!("MCP {addr}"),
+            );
+        }
+    });
 }
 
 fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {

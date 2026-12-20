@@ -35,6 +35,7 @@ use crate::settings;
 use crate::theme;
 
 mod ai;
+mod asm_menu;
 mod asm_ui;
 mod console;
 mod console_runtime;
@@ -54,6 +55,7 @@ mod tabs;
 mod types;
 
 pub(crate) use ai::*;
+pub(crate) use asm_menu::*;
 pub(crate) use asm_ui::*;
 pub(crate) use console::*;
 pub(crate) use console_runtime::*;

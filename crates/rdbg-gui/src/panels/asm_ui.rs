@@ -30,6 +30,89 @@ pub(crate) fn open_comment_editor_at_cursor(state: &mut GuiState) {
     state.comment_edit = Some((addr, current));
 }
 
+pub(crate) fn open_goto_dialog(state: &mut GuiState) {
+    state.goto_open = true;
+    state.goto_focus = true;
+    state.goto_input = if state.cursor_addr != 0 {
+        format!("0x{:x}", state.cursor_addr)
+    } else {
+        String::new()
+    };
+}
+
+pub(crate) fn render_goto_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    if !state.goto_open {
+        return;
+    }
+    let mut open = true;
+    let mut go = false;
+    let mut cancel = false;
+    let mut text = state.goto_input.clone();
+    egui::Window::new("Go to address")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .desired_width(360.0)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("0x140001000 or expression (rip, [rsp+8])"),
+            );
+            if state.goto_focus {
+                resp.request_focus();
+                state.goto_focus = false;
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Go").clicked() {
+                    go = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new("Shortcut: Ctrl+G")
+                    .weak()
+                    .small(),
+            );
+        });
+    state.goto_input = text;
+    if go {
+        let expr = state.goto_input.trim().to_string();
+        let evaluated = {
+            let mcp = mcp_arc(state);
+            let guard = lock_mcp(&mcp);
+            match &guard.session {
+                Some(sess) => sess.eval(&expr).ok(),
+                None => parse_hex(&expr),
+            }
+        };
+        match evaluated {
+            Some(value) => {
+                let addr = translate_address(state, value);
+                navigate_to(state, addr);
+                state.center_tab = CenterTab::Disassembly;
+                state.main_open = true;
+                state.goto_open = false;
+                state.goto_focus = false;
+                push_log(state, format!("goto 0x{addr:x}"));
+            }
+            None => push_log(state, format!("goto failed: invalid address '{expr}'")),
+        }
+    } else if cancel || !open {
+        state.goto_open = false;
+        state.goto_focus = false;
+    }
+}
+
 pub(crate) fn render_comment_dialog(ctx: &egui::Context, state: &mut GuiState) {
     let Some((addr, mut text)) = state.comment_edit.clone() else {
         return;

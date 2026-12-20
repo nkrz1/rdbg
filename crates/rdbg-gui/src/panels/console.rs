@@ -327,6 +327,7 @@ pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {
 pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
     match tab {
         BottomTab::Breakpoints => "btab.breakpoints",
+        BottomTab::Patches => "btab.patches",
         BottomTab::Watch => "btab.watch",
         BottomTab::Coverage => "btab.coverage",
         BottomTab::Trace => "btab.trace",

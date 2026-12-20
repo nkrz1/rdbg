@@ -772,6 +772,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal_wrapped(|ui| {
         let tabs = [
             (BottomTab::Breakpoints, "Breakpoints"),
+            (BottomTab::Patches, "Patches"),
             (BottomTab::Watch, "Watch"),
             (BottomTab::Coverage, "Coverage"),
             (BottomTab::Trace, "Trace"),
@@ -883,6 +884,89 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         );
                     }
                 });
+        }
+        BottomTab::Patches => {
+            let started = std::time::Instant::now();
+            let patches = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|sess| sess.live_patches.clone())
+                    .unwrap_or_default()
+            };
+            let source = source_key(state);
+            log_once(
+                state,
+                "patches",
+                format!("{source}|{}", patches.len()),
+                format!(
+                    "got {} live patches in {:.3} ms",
+                    patches.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            let mut revert: Option<Option<usize>> = None;
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} live patches", patches.len()))
+                        .strong()
+                        .monospace(),
+                );
+                if ui
+                    .add_enabled(!patches.is_empty(), egui::Button::new("Revert all"))
+                    .clicked()
+                {
+                    revert = Some(None);
+                }
+            });
+            egui::ScrollArea::both()
+                .id_salt("patches_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if patches.is_empty() {
+                        ui.label(egui::RichText::new("(no live patches)").weak());
+                    }
+                    for (index, (addr, original, patched, module, rva)) in
+                        patches.iter().enumerate()
+                    {
+                        let old_hex = format_byte_slice(original);
+                        let new_hex = format_byte_slice(patched);
+                        ui.horizontal(|ui| {
+                            if ui.link(format!("0x{addr:x}")).clicked() {
+                                navigate_to(state, *addr);
+                                state.center_tab = CenterTab::Disassembly;
+                                state.main_open = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "#{index} {module}+0x{rva:x} len={} {old_hex} -> {new_hex}",
+                                    patched.len()
+                                ))
+                                .monospace(),
+                            );
+                            if ui.small_button("Revert").clicked() {
+                                revert = Some(Some(index));
+                            }
+                        });
+                    }
+                });
+            if let Some(index) = revert {
+                let message = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    match guard.session.as_mut() {
+                        Some(sess) => match revert_live_patches(sess, index) {
+                            Ok(line) => line,
+                            Err(e) => format!("patch revert failed: {e}"),
+                        },
+                        None => String::from("(no active debug session)"),
+                    }
+                };
+                push_log(state, message);
+                invalidate_disasm_cache(state);
+            }
         }
         BottomTab::Watch => {
             let started = std::time::Instant::now();
