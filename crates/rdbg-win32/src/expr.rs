@@ -1,38 +1,147 @@
 use rdbg_core::{Address, MemorySource, RdbgError, RegisterState, Result};
 
+fn parse_sized_deref(expr: &str) -> Option<(usize, &str)> {
+    let lower = expr.to_ascii_lowercase();
+    for (prefix, width) in [
+        ("byte", 1usize),
+        ("word", 2),
+        ("dword", 4),
+        ("qword", 8),
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest = rest.trim_start();
+            if rest.starts_with('[') {
+                let start = expr.len() - rest.len();
+                return Some((width, &expr[start..]));
+            }
+        }
+    }
+    None
+}
+
+fn eval_deref(inner: &str, width: usize, regs: &RegisterState, mem: Option<&dyn MemorySource>) -> Result<u64> {
+    let addr = eval_sum(inner, regs)?;
+    let source = mem.ok_or_else(|| RdbgError::Unsupported("no memory source for deref".into()))?;
+    let mut bytes = [0u8; 8];
+    let n = source.read_bytes(addr, &mut bytes[..width])?;
+    if n < width {
+        return Err(RdbgError::InvalidAddress(addr));
+    }
+    Ok(u64::from_le_bytes(bytes) & (if width == 8 { u64::MAX } else { (1u64 << (width * 8)) - 1 }))
+}
+
 pub fn eval_expression(
     expr: &str,
     regs: &RegisterState,
     mem: Option<&dyn MemorySource>,
 ) -> Result<u64> {
     let trimmed = expr.trim();
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let addr = eval_sum(inner, regs)?;
-        let source = mem.ok_or_else(|| RdbgError::Unsupported("no memory source for deref".into()))?;
-        let bytes = source.read_exact(addr, 8)?;
-        if bytes.len() < 8 {
-            return Err(RdbgError::InvalidAddress(addr));
+    if let Some((width, rest)) = parse_sized_deref(trimmed) {
+        if let Some(inner) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return eval_deref(inner, width, regs, mem);
         }
-        return Ok(u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return eval_deref(inner, 8, regs, mem);
     }
     eval_sum(trimmed, regs)
 }
 
-pub fn eval_condition(
-    cond: &str,
+fn split_top_level<'a>(expr: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let bytes = expr.as_bytes();
+    let needle = needle.as_bytes();
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut i = 0usize;
+    while i + needle.len() <= bytes.len() {
+        match bytes[i] {
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            _ => {}
+        }
+        if paren == 0 && bracket == 0 && &bytes[i..i + needle.len()] == needle {
+            return Some((&expr[..i], &expr[i + needle.len()..]));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn strip_outer_parens(mut expr: &str) -> &str {
+    loop {
+        let trimmed = expr.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return trimmed;
+        }
+        let mut depth = 0i32;
+        let mut closes_at_end = false;
+        for (i, ch) in trimmed.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closes_at_end = i + ch.len_utf8() == trimmed.len();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closes_at_end {
+            return trimmed;
+        }
+        expr = &trimmed[1..trimmed.len() - 1];
+    }
+}
+
+fn eval_condition_or(
+    expr: &str,
     regs: &RegisterState,
     mem: Option<&dyn MemorySource>,
     hit_count: u64,
 ) -> Result<bool> {
-    let trimmed = cond.trim();
-    if trimmed.is_empty() {
-        return Ok(true);
+    if let Some((lhs, rhs)) = split_top_level(expr, "||") {
+        return Ok(
+            eval_condition_or(lhs, regs, mem, hit_count)?
+                || eval_condition_or(rhs, regs, mem, hit_count)?,
+        );
+    }
+    eval_condition_and(expr, regs, mem, hit_count)
+}
+
+fn eval_condition_and(
+    expr: &str,
+    regs: &RegisterState,
+    mem: Option<&dyn MemorySource>,
+    hit_count: u64,
+) -> Result<bool> {
+    if let Some((lhs, rhs)) = split_top_level(expr, "&&") {
+        return Ok(
+            eval_condition_or(lhs, regs, mem, hit_count)?
+                && eval_condition_or(rhs, regs, mem, hit_count)?,
+        );
+    }
+    eval_condition_atom(expr, regs, mem, hit_count)
+}
+
+fn eval_condition_atom(
+    expr: &str,
+    regs: &RegisterState,
+    mem: Option<&dyn MemorySource>,
+    hit_count: u64,
+) -> Result<bool> {
+    let trimmed = strip_outer_parens(expr);
+    if let Some(rest) = trimmed.strip_prefix('!') {
+        if !rest.starts_with('=') {
+            return Ok(!eval_condition_atom(rest, regs, mem, hit_count)?);
+        }
     }
     const OPS: &[&str] = &["==", "!=", "<=", ">=", "<", ">"];
     for &op in OPS {
-        if let Some((lhs, rhs)) = trimmed.split_once(op) {
+        if let Some((lhs, rhs)) = split_top_level(trimmed, op) {
             let lval = eval_cond_side(lhs, regs, mem, hit_count)?;
             let rval = eval_cond_side(rhs, regs, mem, hit_count)?;
             return Ok(match op {
@@ -47,6 +156,19 @@ pub fn eval_condition(
         }
     }
     Ok(eval_cond_side(trimmed, regs, mem, hit_count)? != 0)
+}
+
+pub fn eval_condition(
+    cond: &str,
+    regs: &RegisterState,
+    mem: Option<&dyn MemorySource>,
+    hit_count: u64,
+) -> Result<bool> {
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return Ok(true);
+    }
+    eval_condition_or(trimmed, regs, mem, hit_count)
 }
 
 fn eval_cond_side(
@@ -127,6 +249,40 @@ mod tests {
         assert!(!eval_condition("hit == 2", &regs, None, 1).unwrap());
         assert!(!eval_condition("rdx", &regs, None, 1).unwrap());
         assert!(eval_condition("rcx", &regs, None, 1).unwrap());
+        assert!(eval_condition("rcx == 5 && hits >= 2", &regs, None, 2).unwrap());
+        assert!(!eval_condition("rcx == 4 && hits >= 2", &regs, None, 2).unwrap());
+        assert!(eval_condition("rcx == 4 || rcx == 5", &regs, None, 1).unwrap());
+        assert!(eval_condition("!(rcx == 4)", &regs, None, 1).unwrap());
+        assert!(!eval_condition("!(rcx == 5)", &regs, None, 1).unwrap());
+    }
+
+    #[test]
+    fn evaluates_sized_memory_deref_in_conditions() {
+        let regs = RegisterState {
+            rsp: 0x1000,
+            ..Default::default()
+        };
+        let bytes = vec![0xEE, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00];
+        let mem = MemStub(bytes);
+        assert_eq!(
+            eval_expression("byte [rsp]", &regs, Some(&mem)).unwrap(),
+            0xEE
+        );
+        assert_eq!(
+            eval_expression("word [rsp]", &regs, Some(&mem)).unwrap(),
+            0x00EE
+        );
+        assert_eq!(
+            eval_expression("dword [rsp+4]", &regs, Some(&mem)).unwrap(),
+            0x1234
+        );
+        assert!(eval_condition(
+            "byte [rsp] == 0xee && dword [rsp+4] == 0x1234",
+            &regs,
+            Some(&mem),
+            1
+        )
+        .unwrap());
     }
 }
 

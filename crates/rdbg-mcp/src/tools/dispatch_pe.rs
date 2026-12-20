@@ -80,6 +80,17 @@ pub(crate) fn dispatch_pe(
                 .collect();
             Ok(out.join("\n"))
         }
+        "pe_bindiff" => {
+            let old_path = req_str(args, "path_a")?;
+            let new_path = req_str(args, "path_b")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200)
+                .min(2000) as usize;
+            let diff = diff_pe_files(old_path, new_path)?;
+            Ok(format_bin_diff(&diff, limit).join("\n"))
+        }
         _ => Err(format!("unknown tool: {name}")),
     }
 }

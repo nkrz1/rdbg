@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use rdbg_core::{
-    Address, Arch, BreakpointKind, MemoryRegion, MemorySource, ModuleInfo, PatchRecord, RdbgError,
-    RegisterState, Result, StopReason, ThreadInfo,
+    Address, Arch, BreakpointKind, MemoryByteDiff, MemoryRegion, MemorySnapshot, MemorySource,
+    ModuleInfo, PatchRecord, RdbgError, RegisterState, Result, StopReason, ThreadInfo,
 };
 use rdbg_disasm::{disassemble_from, InsnFlow};
 use windows_sys::Win32::Foundation::{
@@ -34,6 +34,13 @@ pub struct CallstackFrame {
 pub struct WatchEntry {
     pub expression: String,
     pub value: std::result::Result<u64, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiCall {
+    pub tid: u32,
+    pub name: String,
+    pub args: [u64; 4],
 }
 
 fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
@@ -72,6 +79,11 @@ pub struct DebugSession {
     pub trace: TraceRecorder,
     pub coverage: CoverageTracker,
     pub watches: Vec<String>,
+    pub snapshots: Vec<MemorySnapshot>,
+    pub api_calls: Vec<ApiCall>,
+    pub api_trace_enabled: bool,
+    api_bp_ids: Vec<u32>,
+    api_watch: Vec<(Address, String)>,
     pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub redo_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub debug_strings: Vec<String>,
@@ -139,6 +151,11 @@ impl DebugSession {
             trace: TraceRecorder::default(),
             coverage: CoverageTracker::default(),
             watches: Vec::new(),
+            snapshots: Vec::new(),
+            api_calls: Vec::new(),
+            api_trace_enabled: false,
+            api_bp_ids: Vec::new(),
+            api_watch: Vec::new(),
             live_patches: Vec::new(),
             redo_patches: Vec::new(),
             debug_strings: Vec::new(),
@@ -425,6 +442,94 @@ impl DebugSession {
         let regs = self.registers()?;
         let mem = self.memory();
         eval_expression(expr, &regs, Some(&mem))
+    }
+
+    pub fn save_memory_snapshot(
+        &mut self,
+        name: &str,
+        base: Address,
+        size: usize,
+    ) -> Result<()> {
+        let snapshot = MemorySnapshot::capture(&self.memory(), name, base, size)?;
+        if let Some(existing) = self.snapshots.iter_mut().find(|s| s.name == name) {
+            *existing = snapshot;
+        } else {
+            self.snapshots.push(snapshot);
+        }
+        Ok(())
+    }
+
+    pub fn diff_memory_snapshot(&self, name: &str) -> Result<Vec<MemoryByteDiff>> {
+        let snapshot = self
+            .snapshots
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| RdbgError::Unsupported(format!("unknown snapshot '{name}'")))?;
+        snapshot.diff(&self.memory())
+    }
+
+    pub fn start_api_trace(&mut self) -> Result<usize> {
+        if self.api_trace_enabled {
+            return Ok(self.api_watch.len());
+        }
+        let exe_path = self
+            .exe_path
+            .clone()
+            .ok_or_else(|| RdbgError::Unsupported("no executable path for API trace".into()))?;
+        let bytes = std::fs::read(&exe_path).map_err(|e| RdbgError::Unsupported(e.to_string()))?;
+        let pe = rdbg_pe::PeImage::parse(bytes).map_err(|e| RdbgError::Unsupported(e.to_string()))?;
+        let base = self
+            .main_module()
+            .map(|m| m.base)
+            .ok_or_else(|| RdbgError::Unsupported("main module is not loaded".into()))?;
+        let mut added = 0usize;
+        for module in &pe.imports {
+            for function in &module.functions {
+                let iat = base.saturating_add(function.iat_rva as u64);
+                let mut raw = [0u8; 8];
+                if ffi::read_memory(self.process, iat, &mut raw).is_err() {
+                    continue;
+                }
+                let target = u64::from_le_bytes(raw);
+                if target == 0 || self.api_watch.iter().any(|(a, _)| *a == target) {
+                    continue;
+                }
+                if self
+                    .breakpoints
+                    .list()
+                    .iter()
+                    .any(|bp| bp.address == target)
+                {
+                    continue;
+                }
+                let name = function
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("{}!ordinal_{}", module.dll_name, function.ordinal.unwrap_or(0)));
+                if let Ok(id) = self.breakpoints.add_software(self.process, target) {
+                    self.api_bp_ids.push(id);
+                    self.api_watch.push((target, name));
+                    added += 1;
+                }
+            }
+        }
+        self.api_trace_enabled = true;
+        Ok(added)
+    }
+
+    pub fn stop_api_trace(&mut self) -> usize {
+        let removed = self.api_bp_ids.len();
+        let ids: Vec<u32> = self.api_bp_ids.drain(..).collect();
+        self.api_watch.clear();
+        self.api_trace_enabled = false;
+        for id in ids {
+            let _ = self.remove_breakpoint(id);
+        }
+        removed
+    }
+
+    pub fn clear_api_calls(&mut self) {
+        self.api_calls.clear();
     }
 
     pub fn evaluate_watches(&self) -> Vec<WatchEntry> {
@@ -1231,7 +1336,24 @@ impl DebugSession {
                         let hit_count = bp.hit_count;
                         let condition = bp.condition.clone();
                         let original_byte = bp.original_byte;
-                        let mut cond_met = hit_count > skip_count as u64;
+                        let api_name = self
+                            .api_watch
+                            .iter()
+                            .find(|(a, _)| *a == addr)
+                            .map(|(_, name)| name.clone());
+                        if let Some(name) = &api_name {
+                            if let Ok(regs) = ffi::get_thread_registers(tid) {
+                                self.api_calls.push(ApiCall {
+                                    tid,
+                                    name: name.clone(),
+                                    args: [regs.rcx, regs.rdx, regs.r8, regs.r9],
+                                });
+                                if self.api_calls.len() > 500 {
+                                    self.api_calls.drain(0..self.api_calls.len() - 500);
+                                }
+                            }
+                        }
+                        let mut cond_met = hit_count > skip_count as u64 && api_name.is_none();
                         if let Some(orig) = original_byte {
                             ffi::write_memory_forced(self.process, addr, &[orig])?;
                             let mut regs = ffi::get_thread_registers(tid)?;

@@ -46,6 +46,7 @@ pub fn center_tab_key(tab: CenterTab) -> &'static str {
         CenterTab::Sections => "sections",
         CenterTab::FileInfo => "fileinfo",
         CenterTab::Iocs => "iocs",
+        CenterTab::BinDiff => "bindiff",
         CenterTab::Security => "security",
     }
 }
@@ -70,6 +71,7 @@ pub fn center_tab_from_key(key: &str) -> Option<CenterTab> {
         "sections" => CenterTab::Sections,
         "fileinfo" | "info" => CenterTab::FileInfo,
         "iocs" => CenterTab::Iocs,
+        "bindiff" | "diff" => CenterTab::BinDiff,
         "security" => CenterTab::Security,
         _ => return None,
     };
@@ -96,6 +98,7 @@ pub fn center_tab_label(tab: CenterTab) -> &'static str {
         CenterTab::Sections => "Sections",
         CenterTab::FileInfo => "File Info & Flags",
         CenterTab::Iocs => "IOCs",
+        CenterTab::BinDiff => "Binary Diff",
         CenterTab::Security => "Security & Monitors",
     }
 }
@@ -105,6 +108,7 @@ pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "breakpoints",
         BottomTab::Patches => "patches",
         BottomTab::Watch => "watch",
+        BottomTab::ApiCalls => "apicalls",
         BottomTab::Coverage => "coverage",
         BottomTab::Trace => "trace",
         BottomTab::Maps => "maps",
@@ -123,6 +127,7 @@ pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
         "breakpoints" | "bp" => BottomTab::Breakpoints,
         "patches" | "patch" => BottomTab::Patches,
         "watch" => BottomTab::Watch,
+        "apicalls" | "api" | "apitrace" => BottomTab::ApiCalls,
         "coverage" => BottomTab::Coverage,
         "trace" => BottomTab::Trace,
         "maps" => BottomTab::Maps,
@@ -143,6 +148,7 @@ pub fn bottom_tab_label(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "Breakpoints",
         BottomTab::Patches => "Patches",
         BottomTab::Watch => "Watch",
+        BottomTab::ApiCalls => "API Calls",
         BottomTab::Coverage => "Coverage",
         BottomTab::Trace => "Trace",
         BottomTab::Maps => "Maps",
@@ -227,7 +233,7 @@ pub fn save_favorites(favorites: &[Favorite]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const CENTER_TABS: [CenterTab; 19] = [
+    const CENTER_TABS: [CenterTab; 20] = [
         CenterTab::Disassembly,
         CenterTab::Cpu,
         CenterTab::Functions,
@@ -246,13 +252,15 @@ mod tests {
         CenterTab::Sections,
         CenterTab::FileInfo,
         CenterTab::Iocs,
+        CenterTab::BinDiff,
         CenterTab::Security,
     ];
 
-    const BOTTOM_TABS: [BottomTab; 13] = [
+    const BOTTOM_TABS: [BottomTab; 14] = [
         BottomTab::Breakpoints,
         BottomTab::Patches,
         BottomTab::Watch,
+        BottomTab::ApiCalls,
         BottomTab::Coverage,
         BottomTab::Trace,
         BottomTab::Maps,

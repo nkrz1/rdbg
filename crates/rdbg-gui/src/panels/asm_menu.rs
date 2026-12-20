@@ -17,6 +17,7 @@ pub(crate) enum RowMenuAction {
     RemoveBreakpointsAt(Address),
     SetRip(Address),
     RunToCursor(Address),
+    AddWatch(Address),
 }
 
 pub(crate) fn format_copy_bytes(hex: &str) -> String {
@@ -258,6 +259,21 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
             crate::app::run_control_action(state, "run to cursor", move |sess| {
                 sess.run_to_cursor(addr)
             });
+        }
+        RowMenuAction::AddWatch(addr) => {
+            let expression = format!("[0x{addr:x}]");
+            let message = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => {
+                        sess.watches.push(expression.clone());
+                        format!("watch added: {expression}")
+                    }
+                    None => String::from("watch: no active debug session"),
+                }
+            };
+            push_log(state, message);
         }
     }
 }

@@ -14,7 +14,8 @@ use rdbg_disasm::{
 };
 use rdbg_pe::{extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer};
 use rdbg_win32::console::{
-    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, apply_guards,
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
+    apply_guards, snapshot_action,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
     import_live_patch_file, redo_live_patches, revert_guards, revert_live_patches,
@@ -29,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::activity::{summarize_text, ActivityFeed};
 use crate::protocol::{mcp_tool_result, McpToolDef};
+mod bindiff;
 mod dispatch;
 mod dispatch_analysis;
 mod dispatch_debug;
@@ -38,6 +40,9 @@ mod dispatch_runtime;
 mod schema;
 mod state;
 
+pub use bindiff::{
+    diff_pe_files, diff_pe_images, format_bin_diff, BinDiff, FunctionDiff, FunctionDiffKind,
+};
 pub use dispatch::call_tool;
 pub use schema::list_tools;
 pub use state::{

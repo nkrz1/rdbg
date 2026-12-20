@@ -73,6 +73,7 @@ impl RdbgApp {
                         "decompiler" => CenterTab::Decompiler,
                         "references" => CenterTab::References,
                         "sections" => CenterTab::Sections,
+                        "bindiff" | "diff" => CenterTab::BinDiff,
                         "hex" => CenterTab::Hex,
                         _ => CenterTab::Disassembly,
                     };

@@ -414,6 +414,7 @@ pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {
         CenterTab::Sections => "tab.sections",
         CenterTab::FileInfo => "tab.fileinfo",
         CenterTab::Iocs => "tab.iocs",
+        CenterTab::BinDiff => "tab.bindiff",
         CenterTab::Security => "tab.security",
     }
 }
@@ -423,6 +424,7 @@ pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "btab.breakpoints",
         BottomTab::Patches => "btab.patches",
         BottomTab::Watch => "btab.watch",
+        BottomTab::ApiCalls => "btab.apicalls",
         BottomTab::Coverage => "btab.coverage",
         BottomTab::Trace => "btab.trace",
         BottomTab::Maps => "btab.maps",

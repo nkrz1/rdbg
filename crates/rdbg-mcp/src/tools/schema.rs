@@ -27,6 +27,15 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "type": "object",
             "properties": { "path": { "type": "string" } }
         })),
+        tool("pe_bindiff", "Compare two PE files and list added, removed and modified functions", json!({
+            "type": "object",
+            "properties": {
+                "path_a": { "type": "string" },
+                "path_b": { "type": "string" },
+                "limit": { "type": "integer" }
+            },
+            "required": ["path_a", "path_b"]
+        })),
         tool("disassemble", "Disassemble x86/x64 instructions (static PE or live process)", json!({
             "type": "object",
             "properties": { "address": { "type": "string" }, "count": { "type": "integer" } }
@@ -189,6 +198,19 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "level": { "type": "string" }
             }
         })),
+        tool("debug_snapshot", "Save, list, diff or remove memory snapshots: save, list, diff, remove, clear", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "name": { "type": "string" },
+                "address": { "type": "string" },
+                "size": { "type": "integer" }
+            }
+        })),
+        tool("debug_api", "Trace imported Win32 API calls with register arguments: on, off, list, clear", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" } }
+        })),
         tool("debug_fonts", "Get or set GUI font settings (ui_family, mono_family, ui_size 8-32, mono_size 8-32): get, set", json!({
             "type": "object",
             "properties": {
@@ -267,6 +289,7 @@ mod tests {
         "pe_exports",
         "pe_strings",
         "pe_iocs",
+        "pe_bindiff",
         "disassemble",
         "decompile",
         "cfg",
@@ -295,6 +318,8 @@ mod tests {
         "debug_trace",
         "debug_events",
         "debug_notify",
+        "debug_snapshot",
+        "debug_api",
         "debug_fonts",
         "debug_patch",
         "debug_annotation",

@@ -854,6 +854,87 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 format!("SEH scan completed in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0),
             );
         }
+        "snapshot" | "snap" => {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            let Some(sess) = guard.session.as_mut() else {
+                push_log(state, "(no active debug session)".into());
+                return true;
+            };
+            let action = parts.get(1).copied().unwrap_or("list");
+            let result = match action {
+                "save" => {
+                    let name = parts.get(2).copied().unwrap_or("");
+                    let addr = parts
+                        .get(3)
+                        .and_then(|s| parse_hex(s).or_else(|| sess.eval(s).ok()))
+                        .or_else(|| {
+                            if state.cursor_addr != 0 {
+                                Some(state.cursor_addr)
+                            } else {
+                                sess.registers().ok().map(|r| r.rip)
+                            }
+                        });
+                    let size = parts
+                        .get(4)
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(256);
+                    snapshot_action(sess, Some("save"), name, addr, size)
+                }
+                "diff" | "remove" => snapshot_action(
+                    sess,
+                    Some(action),
+                    parts.get(2).copied().unwrap_or(""),
+                    None,
+                    0,
+                ),
+                "list" | "clear" => snapshot_action(sess, Some(action), "", None, 0),
+                other => Err(format!("unknown snapshot action: {other}")),
+            };
+            match result {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
+            }
+        }
+        "apitrace" | "api" => {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            let Some(sess) = guard.session.as_mut() else {
+                push_log(state, "(no active debug session)".into());
+                return true;
+            };
+            let action = parts.get(1).copied();
+            match api_trace_action(sess, action) {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
+            }
+        }
+        "bindiff" => {
+            let (path_a, path_b) = if parts.len() >= 3 {
+                (parts[1].to_string(), parts[2].to_string())
+            } else if let Some(other) = parts.get(1) {
+                let current = {
+                    let mcp = mcp_arc(state);
+                    let guard = lock_mcp(&mcp);
+                    guard
+                        .pe_path
+                        .clone()
+                        .unwrap_or_else(|| state.target_path.clone())
+                };
+                (current, other.to_string())
+            } else {
+                push_log(state, "usage: bindiff <other_pe> | bindiff <old_pe> <new_pe>".into());
+                return true;
+            };
+            match rdbg_mcp::diff_pe_files(&path_a, &path_b) {
+                Ok(diff) => {
+                    for line in rdbg_mcp::format_bin_diff(&diff, 200) {
+                        push_log(state, line);
+                    }
+                }
+                Err(e) => push_log(state, format!("bindiff: {e}")),
+            }
+        }
         "watch" => {
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
@@ -1030,6 +1111,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "open <path> | launch <exe> | attach <pid> | mcp <tool> [json args]",
                     "callgraph [addr] | iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input",
                     "label [addr [text]] | comment [addr [text]]",
+                    "bindiff <other_pe> | bindiff <old_pe> <new_pe>",
                     "patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             } else {
@@ -1044,6 +1126,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "events [list|clear|<kind>] [text] | diagnostics [same]",
                     "notify <text> | notify push <level> <text> | notify list | notify clear",
+                    "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | bindiff <other_pe>",
                     "font [ui_size mono_size [ui_family mono_family]] | settings [fonts|theme| ...]",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",

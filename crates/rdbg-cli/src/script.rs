@@ -441,6 +441,12 @@ impl<'a> HeadlessRunner<'a> {
             }
             "e" | "eval" => self.eval_command(rest),
             "watch" => self.watch_command(&parts),
+            "snapshot" | "snap" => self.snapshot_command(&parts),
+            "apitrace" | "api" => {
+                let action = parts.first().copied().unwrap_or("list");
+                self.call_and_push("debug_api", json!({ "action": action }));
+            }
+            "bindiff" => self.bindiff_command(&parts),
             "coverage" | "cov" => self.session_action_command("debug_coverage", &parts),
             "trace" => self.session_action_command("debug_trace", &parts),
             "events" | "diagnostics" => self.events_command(&parts),
@@ -777,6 +783,42 @@ impl<'a> HeadlessRunner<'a> {
             "clear" => self.call_and_push("debug_watch", json!({ "action": "clear" })),
             _ => self.call_and_push("debug_watch", json!({ "action": "list" })),
         }
+    }
+
+    fn snapshot_command(&mut self, parts: &[&str]) {
+        let action = parts.first().copied().unwrap_or("list");
+        let mut args = json!({ "action": action });
+        match action {
+            "save" => {
+                if let Some(name) = parts.get(1) {
+                    args["name"] = json!(name);
+                }
+                if let Some(addr) = parts.get(2) {
+                    args["address"] = json!(addr);
+                }
+                if let Some(size) = parts.get(3).and_then(|s| s.parse::<u64>().ok()) {
+                    args["size"] = json!(size);
+                }
+            }
+            "diff" | "remove" => {
+                if let Some(name) = parts.get(1) {
+                    args["name"] = json!(name);
+                }
+            }
+            _ => {}
+        }
+        self.call_and_push("debug_snapshot", args);
+    }
+
+    fn bindiff_command(&mut self, parts: &[&str]) {
+        let (Some(path_a), Some(path_b)) = (parts.first(), parts.get(1)) else {
+            self.push("error: usage: bindiff <old_pe> <new_pe>");
+            return;
+        };
+        self.call_and_push(
+            "pe_bindiff",
+            json!({ "path_a": path_a, "path_b": path_b }),
+        );
     }
 
     fn notify_command(&mut self, parts: &[&str]) {

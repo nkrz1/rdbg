@@ -20,7 +20,8 @@ use rdbg_pe::{
     extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer, StringEncoding,
 };
 use rdbg_win32::console::{
-    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, coverage_action,
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
+    coverage_action, snapshot_action,
     export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
     format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
@@ -80,6 +81,24 @@ fn main() {
     }
     if cmd == "debug-tls" {
         run_live_console(&args[2], true);
+        return;
+    }
+    if cmd == "bindiff" {
+        let (Some(path_a), Some(path_b)) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: rdbg bindiff <old_pe> <new_pe>");
+            process::exit(1);
+        };
+        match rdbg_mcp::diff_pe_files(path_a, path_b) {
+            Ok(diff) => {
+                for line in rdbg_mcp::format_bin_diff(&diff, 500) {
+                    println!("{line}");
+                }
+            }
+            Err(e) => {
+                eprintln!("bindiff error: {e}");
+                process::exit(1);
+            }
+        }
         return;
     }
 
@@ -152,6 +171,7 @@ fn print_usage() {
     eprintln!("rdbg v{} - Static & Live Windows Debugger", env!("CARGO_PKG_VERSION"));
     eprintln!("Static:");
     eprintln!("  rdbg info|flags|sections|imports|exports|strings|iocs|hex|disasm|decompile|rop|magic <file>");
+    eprintln!("  rdbg bindiff <old_pe> <new_pe>");
     eprintln!("  rdbg patch-apply <file> <patch.1337> <out_file>");
     eprintln!("Live & MCP:");
     eprintln!("  rdbg debug <exe_file>         (auto-starts MCP TCP server)");
@@ -572,6 +592,53 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             "cov" | "coverage" => match coverage_action(&mut session, parts.get(1).copied()) {
                 Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                 Err(e) => println!("{e}"),
+            },
+            "snapshot" | "snap" => {
+                let action = parts.get(1).copied().unwrap_or("list");
+                let result = match action {
+                    "save" => {
+                        let name = parts.get(2).copied().unwrap_or("");
+                        let addr = parts
+                            .get(3)
+                            .and_then(|s| parse_hex_u64(s).or_else(|| session.eval(s).ok()))
+                            .or_else(|| session.registers().ok().map(|r| r.rip));
+                        let size = parts
+                            .get(4)
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(256);
+                        snapshot_action(&mut session, Some("save"), name, addr, size)
+                    }
+                    "diff" | "remove" => snapshot_action(
+                        &mut session,
+                        Some(action),
+                        parts.get(2).copied().unwrap_or(""),
+                        None,
+                        0,
+                    ),
+                    "list" | "clear" => snapshot_action(&mut session, Some(action), "", None, 0),
+                    other => Err(format!("unknown snapshot action: {other}")),
+                };
+                match result {
+                    Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                    Err(e) => println!("{e}"),
+                }
+            }
+            "apitrace" | "api" => {
+                match api_trace_action(&mut session, parts.get(1).copied()) {
+                    Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                    Err(e) => println!("{e}"),
+                }
+            }
+            "bindiff" => match (parts.get(1), parts.get(2)) {
+                (Some(path_a), Some(path_b)) => match rdbg_mcp::diff_pe_files(path_a, path_b) {
+                    Ok(diff) => {
+                        for line in rdbg_mcp::format_bin_diff(&diff, 500) {
+                            println!("{line}");
+                        }
+                    }
+                    Err(e) => println!("bindiff error: {e}"),
+                },
+                _ => println!("usage: bindiff <old_pe> <new_pe>"),
             },
             "notify" => match parts.get(1).copied() {
                 Some("list") => println!("(no persistent notifications in CLI)"),

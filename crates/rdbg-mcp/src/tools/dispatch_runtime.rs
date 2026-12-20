@@ -97,6 +97,40 @@ pub(crate) fn dispatch_runtime(
                 _ => Err(format!("unknown debug_fonts action: {action}")),
             }
         }
+        "debug_snapshot" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let size = args
+                .get("size")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(256)
+                .min(0x10_0000) as usize;
+            let addr = match args.get("address").and_then(|v| v.as_str()) {
+                Some(text) if action == "save" => {
+                    let parsed = parse_hex(text).or_else(|| {
+                        state
+                            .session
+                            .as_ref()
+                            .and_then(|sess| sess.eval(text).ok())
+                    });
+                    Some(parsed.ok_or_else(|| format!("invalid address: {text}"))?)
+                }
+                _ => None,
+            };
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            snapshot_action(sess, Some(action), name, addr, size).map(|lines| lines.join("\n"))
+        }
+        "debug_api" => {
+            let action = args.get("action").and_then(|v| v.as_str());
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            api_trace_action(sess, action).map(|lines| lines.join("\n"))
+        }
         "debug_notify" => {
             let action = args
                 .get("action")

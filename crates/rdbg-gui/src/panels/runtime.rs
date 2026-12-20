@@ -276,6 +276,7 @@ fn render_center_tab_body(ui: &mut egui::Ui, state: &mut GuiState, tab: CenterTa
         CenterTab::Sections => render_sections_tab(ui, state),
         CenterTab::FileInfo => render_file_info_tab(ui, state),
         CenterTab::Iocs => render_iocs_tab(ui, state),
+        CenterTab::BinDiff => render_bindiff_tab(ui, state),
         CenterTab::Security => render_security_tab(ui, state),
     }
 }
@@ -301,6 +302,7 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         (CenterTab::Sections, "Sections"),
         (CenterTab::FileInfo, "File Info & Flags"),
         (CenterTab::Iocs, "IOCs"),
+        (CenterTab::BinDiff, "Binary Diff"),
         (CenterTab::Security, "Security & Monitors"),
     ]
     .into_iter()
@@ -1073,6 +1075,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Breakpoints, "Breakpoints"),
             (BottomTab::Patches, "Patches"),
             (BottomTab::Watch, "Watch"),
+            (BottomTab::ApiCalls, "API Calls"),
             (BottomTab::Coverage, "Coverage"),
             (BottomTab::Trace, "Trace"),
             (BottomTab::Maps, "Maps"),
@@ -1409,10 +1412,12 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     started.elapsed().as_secs_f64() * 1000.0
                 ),
             );
+            let mut remove_watch: Option<usize> = None;
+            let mut clear_watches = false;
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.watch_input)
-                        .hint_text("expression (rax, [rsp+8], 0x401000)"),
+                        .hint_text("expression (rax, [rsp+8], dword [0x401000])"),
                 );
                 if ui.button("Add").clicked() && !state.watch_input.trim().is_empty() {
                     let text = state.watch_input.trim().to_string();
@@ -1425,18 +1430,94 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     state.watch_input.clear();
                     push_log(state, format!("watch added: {text}"));
                 }
+                if ui.button("Clear").clicked() {
+                    clear_watches = true;
+                }
             });
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (expression, value) in watches {
+                    for (index, (expression, value)) in watches.into_iter().enumerate() {
                         let val = match value {
                             Ok(v) => format!("0x{v:x}"),
                             Err(e) => e,
                         };
-                        ui.label(
-                            egui::RichText::new(format!("{expression} = {val}")).monospace(),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{expression} = {val}")).monospace(),
+                            );
+                            if ui.small_button("Remove").clicked() {
+                                remove_watch = Some(index);
+                            }
+                        });
+                    }
+                });
+            if let Some(index) = remove_watch {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                if let Some(sess) = guard.session.as_mut() {
+                    if index < sess.watches.len() {
+                        let removed = sess.watches.remove(index);
+                        push_log(state, format!("watch removed: {removed}"));
+                    }
+                }
+            }
+            if clear_watches {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                if let Some(sess) = guard.session.as_mut() {
+                    sess.watches.clear();
+                }
+                push_log(state, "watches cleared".into());
+            }
+        }
+        BottomTab::ApiCalls => {
+            let (enabled, calls) = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|sess| (sess.api_trace_enabled, sess.api_calls.clone()))
+                    .unwrap_or_default()
+            };
+            let mut api_action: Option<&str> = None;
+            let mut messages: Vec<String> = Vec::new();
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if enabled {
+                        "Stop API trace"
+                    } else {
+                        "Start API trace"
+                    })
+                    .clicked()
+                {
+                    api_action = Some(if enabled { "off" } else { "on" });
+                }
+                if ui.button("Clear").clicked() {
+                    api_action = Some("clear");
+                }
+                ui.label(format!("{} call(s)", calls.len()));
+            });
+            if let Some(action) = api_action {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match api_trace_action(sess, Some(action)) {
+                        Ok(lines) => messages.extend(lines),
+                        Err(e) => messages.push(e),
+                    },
+                    None => messages.push(String::from("api trace: no active debug session")),
+                }
+            }
+            for line in messages {
+                push_log(state, line);
+            }
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for line in format_api_calls(&calls) {
+                        ui.label(egui::RichText::new(line).monospace());
                     }
                 });
         }

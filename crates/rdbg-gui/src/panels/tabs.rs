@@ -12,6 +12,89 @@ pub(crate) fn hex_view_region(source: &dyn MemorySource, addr: Address) -> (Addr
     (addr & !0xF, 0x1000)
 }
 
+pub(crate) fn render_bindiff_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    ui.horizontal(|ui| {
+        ui.label("Other PE:");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.bindiff_path)
+                .hint_text("path of the PE to compare with the current target"),
+        );
+        if ui.button("Compare").clicked() {
+            let other = state.bindiff_path.trim().to_string();
+            let current = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .pe_path
+                    .clone()
+                    .unwrap_or_else(|| state.target_path.clone())
+            };
+            state.bindiff_lines = if other.is_empty() {
+                vec![String::from("enter the path of the PE to compare")]
+            } else if current.is_empty() {
+                vec![String::from("open a PE first")]
+            } else {
+                match rdbg_mcp::diff_pe_files(&current, &other) {
+                    Ok(diff) => rdbg_mcp::format_bin_diff(&diff, 500),
+                    Err(e) => vec![format!("binary diff failed: {e}")],
+                }
+            };
+            for line in state.bindiff_lines.clone() {
+                push_log(state, line);
+            }
+        }
+    });
+    ui.separator();
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if state.bindiff_lines.is_empty() {
+                ui.label(
+                    egui::RichText::new("Choose another PE file and click Compare.").weak(),
+                );
+            }
+            for line in &state.bindiff_lines {
+                ui.label(egui::RichText::new(line).monospace());
+            }
+        });
+}
+
+fn hex_layout_job(
+    bytes: &[u8],
+    count: usize,
+    row_addr: Address,
+    diffs: &[MemoryByteDiff],
+    font_id: egui::FontId,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for index in 0..16 {
+        let text = if index < count {
+            format!("{:02x} ", bytes[index])
+        } else {
+            String::from("   ")
+        };
+        let changed = index < count
+            && diffs
+                .iter()
+                .any(|diff| diff.address == row_addr.saturating_add(index as u64));
+        let color = if changed {
+            theme::red()
+        } else {
+            theme::text()
+        };
+        job.append(
+            &text,
+            0.0,
+            egui::TextFormat {
+                font_id: font_id.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
 pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal(|ui| {
         let input = ui.add(
@@ -76,6 +159,70 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 started.elapsed().as_secs_f64() * 1000.0
             ),
         );
+    }
+    if let Some((_, _, region_base, region_size)) = &source_info {
+        let region_base = *region_base;
+        let region_size = (*region_size).min(0x10000);
+        let mut messages: Vec<String> = Vec::new();
+        let mut new_diff: Option<Vec<MemoryByteDiff>> = None;
+        let mut clear_diff = false;
+        ui.horizontal(|ui| {
+            ui.label("Snapshot:");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.hex_snapshot_name)
+                    .hint_text("snapshot name"),
+            );
+            if ui.button("Save region").clicked() {
+                let name = if state.hex_snapshot_name.trim().is_empty() {
+                    format!("snap_{region_base:x}")
+                } else {
+                    state.hex_snapshot_name.trim().to_string()
+                };
+                state.hex_snapshot_name = name.clone();
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                let line = match guard.session.as_mut() {
+                    Some(sess) => match sess.save_memory_snapshot(&name, region_base, region_size as usize) {
+                        Ok(()) => format!("snapshot saved: {name} ({region_size} bytes at 0x{region_base:x})"),
+                        Err(e) => format!("snapshot failed: {e}"),
+                    },
+                    None => String::from("snapshot: no active debug session"),
+                };
+                messages.push(line);
+            }
+            if ui.button("Diff last").clicked() {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match sess.snapshots.last().cloned() {
+                        Some(snapshot) => match sess.diff_memory_snapshot(&snapshot.name) {
+                            Ok(diffs) => {
+                                messages.extend(rdbg_core::format_snapshot_diff(&snapshot, &diffs));
+                                new_diff = Some(diffs);
+                            }
+                            Err(e) => messages.push(format!("snapshot diff failed: {e}")),
+                        },
+                        None => messages.push(String::from("no snapshot saved")),
+                    },
+                    None => messages.push(String::from("snapshot: no active debug session")),
+                }
+            }
+            if !state.hex_diff.is_empty() && ui.button("Clear diff").clicked() {
+                clear_diff = true;
+            }
+            if !state.hex_diff.is_empty() {
+                ui.label(format!("{} changed byte(s)", state.hex_diff.len()));
+            }
+        });
+        for line in messages {
+            push_log(state, line);
+        }
+        if let Some(diffs) = new_diff {
+            state.hex_diff = diffs;
+        }
+        if clear_diff {
+            state.hex_diff.clear();
+        }
     }
     let row_h = 20.0;
     if let Some((src, cursor_addr, region_base, region_size)) = source_info {
@@ -183,6 +330,10 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             bp_action = Some(RowMenuAction::RunToCursor(row_addr));
                                             ui.close_menu();
                                         }
+                                        if ui.button("Add to Watch").clicked() {
+                                            bp_action = Some(RowMenuAction::AddWatch(row_addr));
+                                            ui.close_menu();
+                                        }
                                         if ui.button("Edit bytes...").clicked() {
                                             hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
                                             ui.close_menu();
@@ -198,14 +349,24 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             ui.close_menu();
                                         }
                                     });
-                                    let hex_resp = ui.add(
+                                    let hex_widget = if state.hex_diff.is_empty() {
                                         egui::Label::new(
                                             egui::RichText::new(format!("{hex:<48}"))
                                                 .monospace()
                                                 .color(theme::text()),
                                         )
-                                        .sense(egui::Sense::click()),
-                                    );
+                                    } else {
+                                        let font_id = egui::TextStyle::Monospace
+                                            .resolve(ui.style());
+                                        egui::Label::new(hex_layout_job(
+                                            &bytes,
+                                            n,
+                                            row_addr,
+                                            &state.hex_diff,
+                                            font_id,
+                                        ))
+                                    };
+                                    let hex_resp = ui.add(hex_widget.sense(egui::Sense::click()));
                                     if hex_resp.double_clicked() {
                                         hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
                                     } else if hex_resp.clicked() {

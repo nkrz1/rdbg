@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use rdbg_core::{Address, Breakpoint, MemoryRegion, MemorySource, ModuleInfo, ThreadInfo};
+use rdbg_core::{
+    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemoryRegion, MemorySource,
+    ModuleInfo, ThreadInfo,
+};
 use rdbg_pe::{export_1337, parse_1337};
 
 use crate::commands::{parse_coverage_action, parse_trace_action};
 use crate::guards::{
     apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
 };
-use crate::session::{CallstackFrame, DebugSession, WatchEntry};
+use crate::session::{ApiCall, CallstackFrame, DebugSession, WatchEntry};
 
 pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
     frames
@@ -262,6 +265,113 @@ pub fn watch_action(
             }
         }
         other => Err(format!("unknown watch action: {other}")),
+    }
+}
+
+pub fn format_api_calls(calls: &[ApiCall]) -> Vec<String> {
+    if calls.is_empty() {
+        return vec![String::from("(no api calls)")];
+    }
+    calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| {
+            format!(
+                "#{} tid={} {}(rcx=0x{:x}, rdx=0x{:x}, r8=0x{:x}, r9=0x{:x})",
+                index + 1,
+                call.tid,
+                call.name,
+                call.args[0],
+                call.args[1],
+                call.args[2],
+                call.args[3]
+            )
+        })
+        .collect()
+}
+
+pub fn api_trace_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    match action.unwrap_or("list") {
+        "on" | "start" => {
+            let hooked = sess.start_api_trace().map_err(|e| e.to_string())?;
+            Ok(vec![format!("api trace on ({hooked} imports hooked)")])
+        }
+        "off" | "stop" => {
+            let removed = sess.stop_api_trace();
+            Ok(vec![format!("api trace off ({removed} hooks removed)")])
+        }
+        "clear" => {
+            sess.clear_api_calls();
+            Ok(vec![String::from("api calls cleared")])
+        }
+        "list" => Ok(format_api_calls(&sess.api_calls)),
+        other => Err(format!("unknown api trace action: {other}")),
+    }
+}
+
+pub fn snapshot_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+    name: &str,
+    addr: Option<Address>,
+    size: usize,
+) -> std::result::Result<Vec<String>, String> {
+    match action.unwrap_or("list") {
+        "save" => {
+            if name.trim().is_empty() {
+                return Err(String::from("usage: snap save <name> [address] [size]"));
+            }
+            let base = addr.ok_or_else(|| String::from("snapshot address is required"))?;
+            if size == 0 || size > 0x10_0000 {
+                return Err(String::from("snapshot size must be 1..=1048576 bytes"));
+            }
+            sess.save_memory_snapshot(name, base, size)
+                .map_err(|e| e.to_string())?;
+            let snapshot = sess
+                .snapshots
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| String::from("snapshot was not stored"))?;
+            Ok(vec![format!("saved {}", format_snapshot_summary(snapshot))])
+        }
+        "list" => {
+            if sess.snapshots.is_empty() {
+                return Ok(vec![String::from("(no snapshots)")]);
+            }
+            Ok(sess
+                .snapshots
+                .iter()
+                .map(format_snapshot_summary)
+                .collect())
+        }
+        "diff" => {
+            let snapshot = sess
+                .snapshots
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .ok_or_else(|| format!("unknown snapshot '{name}'"))?;
+            let diffs = sess
+                .diff_memory_snapshot(name)
+                .map_err(|e| e.to_string())?;
+            Ok(format_snapshot_diff(&snapshot, &diffs))
+        }
+        "remove" => {
+            let before = sess.snapshots.len();
+            sess.snapshots.retain(|s| s.name != name);
+            if sess.snapshots.len() == before {
+                return Err(format!("unknown snapshot '{name}'"));
+            }
+            Ok(vec![format!("snapshot removed: {name}")])
+        }
+        "clear" => {
+            sess.snapshots.clear();
+            Ok(vec![String::from("snapshots cleared")])
+        }
+        other => Err(format!("unknown snapshot action: {other}")),
     }
 }
 

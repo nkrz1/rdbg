@@ -83,7 +83,7 @@ pub(crate) fn render_shortcuts_dialog(ctx: &egui::Context, state: &mut GuiState)
     }
 }
 
-const ALL_CENTER_TABS: [CenterTab; 19] = [
+const ALL_CENTER_TABS: [CenterTab; 20] = [
     CenterTab::Disassembly,
     CenterTab::Cpu,
     CenterTab::Functions,
@@ -102,13 +102,15 @@ const ALL_CENTER_TABS: [CenterTab; 19] = [
     CenterTab::Sections,
     CenterTab::FileInfo,
     CenterTab::Iocs,
+    CenterTab::BinDiff,
     CenterTab::Security,
 ];
 
-const ALL_BOTTOM_TABS: [BottomTab; 12] = [
+const ALL_BOTTOM_TABS: [BottomTab; 13] = [
     BottomTab::Breakpoints,
     BottomTab::Patches,
     BottomTab::Watch,
+    BottomTab::ApiCalls,
     BottomTab::Coverage,
     BottomTab::Trace,
     BottomTab::Maps,

@@ -21,7 +21,8 @@ pub(crate) fn dispatch_tool(
     args: &Value,
 ) -> std::result::Result<String, String> {
     match name {
-        "pe_open" | "pe_info" | "pe_imports" | "pe_exports" | "pe_strings" | "pe_iocs" => {
+        "pe_open" | "pe_info" | "pe_imports" | "pe_exports" | "pe_strings" | "pe_iocs"
+        | "pe_bindiff" => {
             dispatch_pe(state, name, args)
         }
         "disassemble" | "decompile" | "cfg" | "search" | "functions" | "callgraph"
@@ -33,7 +34,7 @@ pub(crate) fn dispatch_tool(
             dispatch_debug(state, name, args)
         }
         "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
-        | "debug_events" | "debug_notify" | "debug_fonts" => {
+        | "debug_events" | "debug_notify" | "debug_fonts" | "debug_snapshot" | "debug_api" => {
             dispatch_runtime(state, name, args)
         }
         _ => Err(format!("unknown tool: {name}")),
