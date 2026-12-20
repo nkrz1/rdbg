@@ -19,6 +19,7 @@ pub struct AiActivity {
     pub args_text: String,
     pub status: ActivityStatus,
     pub summary: String,
+    pub started_ms: u64,
     pub started_at: Instant,
     pub finished_at: Option<Instant>,
 }
@@ -45,6 +46,7 @@ impl ActivityFeed {
             args_text: format_args(args),
             status: ActivityStatus::Running,
             summary: String::new(),
+            started_ms: now_epoch_ms(),
             started_at: Instant::now(),
             finished_at: None,
         });
@@ -96,6 +98,13 @@ impl ActivityFeed {
             .iter()
             .any(|e| e.status == ActivityStatus::Running)
     }
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub fn summarize_text(text: &str, max_chars: usize) -> String {

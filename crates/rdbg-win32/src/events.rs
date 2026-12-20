@@ -18,6 +18,11 @@ pub enum DiagnosticKind {
     DebugString,
     Step,
     Patch,
+    BreakpointAdded,
+    BreakpointRemoved,
+    BreakpointChanged,
+    ThreadSelected,
+    UserAction,
 }
 
 impl DiagnosticKind {
@@ -37,6 +42,11 @@ impl DiagnosticKind {
             Self::DebugString => "debug-string",
             Self::Step => "step",
             Self::Patch => "patch",
+            Self::BreakpointAdded => "breakpoint-added",
+            Self::BreakpointRemoved => "breakpoint-removed",
+            Self::BreakpointChanged => "breakpoint-changed",
+            Self::ThreadSelected => "thread-selected",
+            Self::UserAction => "user-action",
         }
     }
 
@@ -56,6 +66,11 @@ impl DiagnosticKind {
             Self::DebugString => "debug string",
             Self::Step => "step",
             Self::Patch => "patch",
+            Self::BreakpointAdded => "breakpoint added",
+            Self::BreakpointRemoved => "breakpoint removed",
+            Self::BreakpointChanged => "breakpoint changed",
+            Self::ThreadSelected => "thread selected",
+            Self::UserAction => "user action",
         }
     }
 
@@ -76,34 +91,50 @@ impl DiagnosticKind {
             "debug-string" | "string" => Self::DebugString,
             "step" | "single-step" => Self::Step,
             "patch" => Self::Patch,
+            "breakpoint-added" | "bp-added" => Self::BreakpointAdded,
+            "breakpoint-removed" | "bp-removed" => Self::BreakpointRemoved,
+            "breakpoint-changed" | "bp-changed" => Self::BreakpointChanged,
+            "thread-selected" | "select-thread" => Self::ThreadSelected,
+            "user-action" | "action" | "user" => Self::UserAction,
             _ => return None,
         };
         Some(kind)
     }
 
     fn matches_query(self, query: &str) -> bool {
-        self.key().contains(query)
-            || self.label().contains(query)
-            || self.id_prefix().contains(query)
+        self.key().contains(query) || self.label().contains(query)
     }
+}
 
-    fn id_prefix(self) -> &'static str {
-        match self {
-            Self::ProcessCreated => "process-created",
-            Self::ProcessExited => "process-exited",
-            Self::ModuleLoaded => "module-loaded",
-            Self::ModuleUnloaded => "module-unloaded",
-            Self::ThreadCreated => "thread-created",
-            Self::ThreadExited => "thread-exited",
-            Self::SystemBreakpoint => "system-breakpoint",
-            Self::Breakpoint => "breakpoint",
-            Self::Paused => "paused",
-            Self::Resumed => "resumed",
-            Self::Exception => "exception",
-            Self::DebugString => "debug-string",
-            Self::Step => "step",
-            Self::Patch => "patch",
-        }
+pub fn exception_name(code: u32) -> &'static str {
+    match code {
+        0x8000_0003 => "Breakpoint",
+        0x8000_0004 => "Single step",
+        0xC000_0005 => "Access violation",
+        0xC000_0006 => "In-page I/O error",
+        0xC000_0008 => "Invalid handle",
+        0xC000_000D => "Invalid pointer read",
+        0xC000_000E => "Invalid pointer write",
+        0xC000_0017 => "No memory",
+        0xC000_001D => "Illegal instruction",
+        0xC000_0025 => "Noncontinuable exception",
+        0xC000_008C => "Array bounds exceeded",
+        0xC000_008D => "Float denormal operand",
+        0xC000_008E => "Float divide by zero",
+        0xC000_008F => "Float inexact result",
+        0xC000_0090 => "Float invalid operation",
+        0xC000_0091 => "Float overflow",
+        0xC000_0092 => "Float stack check",
+        0xC000_0093 => "Float underflow",
+        0xC000_0094 => "Integer divide by zero",
+        0xC000_0095 => "Integer overflow",
+        0xC000_0096 => "Privileged instruction",
+        0xC000_00FD => "Stack overflow",
+        0xC000_0409 => "Activation context not found",
+        0x4000_001F => "Guard page violation",
+        0xE06D_7363 => "C++ exception",
+        0xE043_4352 => "C++ exception (CLR)",
+        _ => "Unknown exception",
     }
 }
 
@@ -301,6 +332,21 @@ mod tests {
         assert_eq!(DiagnosticKind::parse("Module Loaded"), Some(DiagnosticKind::ModuleLoaded));
         assert_eq!(DiagnosticKind::parse("bp"), Some(DiagnosticKind::Breakpoint));
         assert_eq!(DiagnosticKind::parse("nope"), None);
+    }
+
+    #[test]
+    fn exception_names_cover_common_codes_and_fallback() {
+        assert_eq!(exception_name(0xC000_0005), "Access violation");
+        assert_eq!(exception_name(0xE06D_7363), "C++ exception");
+        assert_eq!(exception_name(0xC000_008C), "Array bounds exceeded");
+        assert_eq!(exception_name(0x1234_5678), "Unknown exception");
+    }
+
+    #[test]
+    fn parse_new_interaction_kinds() {
+        assert_eq!(DiagnosticKind::parse("breakpoint-added"), Some(DiagnosticKind::BreakpointAdded));
+        assert_eq!(DiagnosticKind::parse("thread-selected"), Some(DiagnosticKind::ThreadSelected));
+        assert_eq!(DiagnosticKind::parse("user-action"), Some(DiagnosticKind::UserAction));
     }
 
     #[test]

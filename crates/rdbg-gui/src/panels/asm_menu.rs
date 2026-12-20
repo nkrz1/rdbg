@@ -72,8 +72,7 @@ pub(crate) fn toggle_breakpoint_at(state: &mut GuiState, addr: Address) {
         };
         let ids = sess.breakpoints.ids_for_address(addr);
         if ids.is_empty() {
-            let process = sess.process_handle();
-            match sess.breakpoints.add_software(process, addr) {
+            match add_software_breakpoint(sess, addr) {
                 Ok(id) => format!("Breakpoint #{id} set at 0x{addr:x}"),
                 Err(e) => format!("breakpoint at 0x{addr:x} failed: {e}"),
             }

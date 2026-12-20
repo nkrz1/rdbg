@@ -783,11 +783,211 @@ fn diagnostic_event_color(kind: rdbg_win32::events::DiagnosticKind) -> egui::Col
         DiagnosticKind::DebugString => theme::purple(),
         DiagnosticKind::Step => theme::muted(),
         DiagnosticKind::Patch => theme::cyan(),
+        DiagnosticKind::BreakpointAdded | DiagnosticKind::BreakpointChanged => theme::orange(),
+        DiagnosticKind::BreakpointRemoved => theme::yellow(),
+        DiagnosticKind::ThreadSelected => theme::green(),
+        DiagnosticKind::UserAction => theme::blue(),
     }
 }
 
+struct DiagnosticStats {
+    modules: usize,
+    threads: usize,
+    breakpoint_hits: usize,
+    exceptions: usize,
+    patches: usize,
+    span_seconds: f64,
+}
+
+fn collect_diagnostic_stats(events: &[rdbg_win32::events::DiagnosticEvent]) -> DiagnosticStats {
+    use rdbg_win32::events::DiagnosticKind;
+    let mut stats = DiagnosticStats {
+        modules: 0,
+        threads: 0,
+        breakpoint_hits: 0,
+        exceptions: 0,
+        patches: 0,
+        span_seconds: 0.0,
+    };
+    for ev in events {
+        match ev.kind {
+            DiagnosticKind::ModuleLoaded => stats.modules += 1,
+            DiagnosticKind::ModuleUnloaded => stats.modules = stats.modules.saturating_sub(1),
+            DiagnosticKind::ThreadCreated => stats.threads += 1,
+            DiagnosticKind::ThreadExited => stats.threads = stats.threads.saturating_sub(1),
+            DiagnosticKind::Breakpoint => stats.breakpoint_hits += 1,
+            DiagnosticKind::Exception => stats.exceptions += 1,
+            DiagnosticKind::Patch => stats.patches += 1,
+            _ => {}
+        }
+    }
+    if let (Some(first), Some(last)) = (events.first(), events.last()) {
+        stats.span_seconds = last.timestamp_ms.saturating_sub(first.timestamp_ms) as f64 / 1000.0;
+    }
+    stats
+}
+
+fn format_diagnostic_stats(stats: &DiagnosticStats) -> String {
+    format!(
+        "modules: {}  threads: {}  breakpoint hits: {}  exceptions: {}  patches: {}  span: {:.2}s",
+        stats.modules,
+        stats.threads,
+        stats.breakpoint_hits,
+        stats.exceptions,
+        stats.patches,
+        stats.span_seconds
+    )
+}
+
+enum TimelineRow<'a> {
+    Event(&'a rdbg_win32::events::DiagnosticEvent),
+    Activity(&'a AiActivity),
+}
+
+impl TimelineRow<'_> {
+    fn timestamp_ms(&self) -> u64 {
+        match self {
+            Self::Event(ev) => ev.timestamp_ms,
+            Self::Activity(act) => act.started_ms,
+        }
+    }
+}
+
+fn activity_matches_filter(entry: &AiActivity, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    entry.tool.to_ascii_lowercase().contains(query)
+        || entry.args_text.to_ascii_lowercase().contains(query)
+        || entry.summary.to_ascii_lowercase().contains(query)
+}
+
+fn render_diagnostics_toolbar(ui: &mut egui::Ui, state: &mut GuiState, event_count: usize) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Filter:").small());
+        ui.add(
+            egui::TextEdit::singleline(&mut state.diag_filter)
+                .desired_width(240.0)
+                .hint_text("kind, module, address, detail, tool..."),
+        );
+        ui.checkbox(&mut state.diag_show_mcp, "MCP calls");
+        if ui.button("Clear events").clicked() {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            if let Some(sess) = guard.session.as_mut() {
+                sess.events.clear();
+            }
+        }
+        ui.label(
+            egui::RichText::new(format!("{event_count} events"))
+                .weak()
+                .small(),
+        );
+    });
+}
+
+fn render_diagnostics_event_row(
+    ui: &mut egui::Ui,
+    ev: &rdbg_win32::events::DiagnosticEvent,
+    nav_addr: &mut Option<Address>,
+    goto_hex: &mut Option<Address>,
+    goto_modules: &mut bool,
+) {
+    use rdbg_win32::events::format_event_time;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!("#{:<5}", ev.sequence))
+                .monospace()
+                .color(theme::muted()),
+        );
+        ui.label(
+            egui::RichText::new(format_event_time(ev.timestamp_ms))
+                .monospace()
+                .color(theme::muted()),
+        );
+        ui.label(
+            egui::RichText::new(format!("{:<18}", ev.kind.key()))
+                .monospace()
+                .color(diagnostic_event_color(ev.kind)),
+        );
+        ui.label(
+            egui::RichText::new(format!("pid={} tid={}", ev.pid, ev.tid))
+                .monospace()
+                .color(theme::muted()),
+        );
+        if let Some(addr) = ev.address {
+            if ui
+                .link(egui::RichText::new(format!("0x{addr:016x}")).monospace())
+                .clicked()
+            {
+                *nav_addr = Some(addr);
+            }
+            if ui.small_button("Hex").clicked() {
+                *goto_hex = Some(addr);
+            }
+        }
+        if let Some(module) = &ev.module {
+            if ui
+                .link(egui::RichText::new(module).monospace().color(theme::orange()))
+                .on_hover_text("Open Modules tab")
+                .clicked()
+            {
+                *goto_modules = true;
+            }
+        }
+        if !ev.detail.is_empty() {
+            ui.label(
+                egui::RichText::new(&ev.detail)
+                    .monospace()
+                    .color(theme::text()),
+            );
+        }
+    });
+}
+
+fn render_diagnostics_activity_row(ui: &mut egui::Ui, entry: &AiActivity) {
+    use rdbg_win32::events::format_event_time;
+    let (status_text, status_color) = match entry.status {
+        rdbg_mcp::ActivityStatus::Running => ("RUNNING", theme::yellow()),
+        rdbg_mcp::ActivityStatus::Done => ("DONE", theme::green()),
+        rdbg_mcp::ActivityStatus::Error => ("ERROR", theme::red()),
+    };
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!("MCP#{:<4}", entry.sequence))
+                .monospace()
+                .color(theme::muted()),
+        );
+        ui.label(
+            egui::RichText::new(format_event_time(entry.started_ms))
+                .monospace()
+                .color(theme::muted()),
+        );
+        ui.label(
+            egui::RichText::new(format!("{:<18}", "mcp-call"))
+                .monospace()
+                .color(theme::orange()),
+        );
+        ui.label(
+            egui::RichText::new(format!("{status_text:<7}"))
+                .monospace()
+                .color(status_color),
+        );
+        let summary = if entry.summary.is_empty() {
+            entry.args_text.as_str()
+        } else {
+            entry.summary.as_str()
+        };
+        ui.label(
+            egui::RichText::new(format!("{} ({}) -> {}", entry.tool, entry.args_text, summary))
+                .monospace()
+                .color(theme::text()),
+        );
+    });
+}
+
 fn render_diagnostics_tab(ui: &mut egui::Ui, state: &mut GuiState) {
-    use rdbg_win32::events::{filter_events, format_event_time, DiagnosticEvent};
+    use rdbg_win32::events::{filter_events, DiagnosticEvent};
     let events: Vec<DiagnosticEvent> = {
         let mcp = mcp_arc(state);
         let guard = lock_mcp(&mcp);
@@ -797,94 +997,71 @@ fn render_diagnostics_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             .map(|sess| sess.events.events().to_vec())
             .unwrap_or_default()
     };
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Filter:").small());
-        ui.add(
-            egui::TextEdit::singleline(&mut state.diag_filter)
-                .desired_width(240.0)
-                .hint_text("kind, module, address, detail..."),
-        );
-        if ui.button("Clear events").clicked() {
-            let mcp = mcp_arc(state);
-            let mut guard = lock_mcp(&mcp);
-            if let Some(sess) = guard.session.as_mut() {
-                sess.events.clear();
-            }
-        }
-        ui.label(
-            egui::RichText::new(format!("{} events", events.len()))
-                .weak()
-                .small(),
-        );
-    });
+    let stats = format_diagnostic_stats(&collect_diagnostic_stats(&events));
+    render_diagnostics_toolbar(ui, state, events.len());
+    ui.label(egui::RichText::new(stats).monospace().weak().small());
+    let filter = state.diag_filter.trim().to_ascii_lowercase();
+    let show_mcp = state.diag_show_mcp;
     let filtered = filter_events(&events, None, &state.diag_filter);
+    let activities = if show_mcp {
+        state.activity.entries()
+    } else {
+        Vec::new()
+    };
     egui::ScrollArea::both()
         .id_salt("diagnostics_scroll")
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
-            if filtered.is_empty() {
-                let empty = if events.is_empty() {
+            let mut timeline: Vec<TimelineRow> = filtered
+                .iter()
+                .map(|ev| TimelineRow::Event(ev))
+                .collect();
+            timeline.extend(
+                activities
+                    .iter()
+                    .filter(|entry| activity_matches_filter(entry, &filter))
+                    .map(TimelineRow::Activity),
+            );
+            timeline.sort_by_key(|row| row.timestamp_ms());
+            if timeline.is_empty() {
+                let empty = if events.is_empty() && activities.is_empty() {
                     "(no diagnostic events yet)"
                 } else {
                     "(no event matches the filter)"
                 };
                 ui.label(egui::RichText::new(empty).weak());
             }
-            let mut nav: Option<Address> = None;
-            let start = filtered.len().saturating_sub(2000);
-            for ev in &filtered[start..] {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("#{:<5}", ev.sequence))
-                            .monospace()
-                            .color(theme::muted()),
-                    );
-                    ui.label(
-                        egui::RichText::new(format_event_time(ev.timestamp_ms))
-                            .monospace()
-                            .color(theme::muted()),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("{:<17}", ev.kind.key()))
-                            .monospace()
-                            .color(diagnostic_event_color(ev.kind)),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("pid={} tid={}", ev.pid, ev.tid))
-                            .monospace()
-                            .color(theme::muted()),
-                    );
-                    if let Some(addr) = ev.address {
-                        if ui
-                            .link(
-                                egui::RichText::new(format!("0x{addr:016x}")).monospace(),
-                            )
-                            .clicked()
-                        {
-                            nav = Some(addr);
-                        }
-                    }
-                    if let Some(module) = &ev.module {
-                        ui.label(
-                            egui::RichText::new(module)
-                                .monospace()
-                                .color(theme::orange()),
-                        );
-                    }
-                    if !ev.detail.is_empty() {
-                        ui.label(
-                            egui::RichText::new(&ev.detail)
-                                .monospace()
-                                .color(theme::text()),
-                        );
-                    }
-                });
+            let mut nav_addr: Option<Address> = None;
+            let mut goto_hex: Option<Address> = None;
+            let mut goto_modules = false;
+            let start = timeline.len().saturating_sub(2000);
+            for row in &timeline[start..] {
+                match row {
+                    TimelineRow::Event(ev) => render_diagnostics_event_row(
+                        ui,
+                        ev,
+                        &mut nav_addr,
+                        &mut goto_hex,
+                        &mut goto_modules,
+                    ),
+                    TimelineRow::Activity(entry) => render_diagnostics_activity_row(ui, entry),
+                }
             }
-            if let Some(addr) = nav {
+            if let Some(addr) = nav_addr {
                 navigate_to(state, addr);
                 state.center_tab = CenterTab::Disassembly;
                 state.main_open = true;
+            }
+            if let Some(addr) = goto_hex {
+                state.cursor_addr = addr;
+                state.hex_addr_input = format!("0x{addr:x}");
+                state.scroll_to_cursor = true;
+                state.center_tab = CenterTab::Hex;
+                state.main_open = true;
+            }
+            if goto_modules {
+                state.bottom_tab = BottomTab::Modules;
             }
         });
 }
@@ -947,10 +1124,10 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         let result = {
                             let mcp = mcp_arc(state);
                             let mut guard = lock_mcp(&mcp);
-                            guard.session.as_mut().map(|sess| {
-                                sess.breakpoints
-                                    .add_software(sess.process_handle(), addr)
-                            })
+                            guard
+                                .session
+                                .as_mut()
+                                .map(|sess| add_software_breakpoint(sess, addr))
                         };
                         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                         let outcome = match result {

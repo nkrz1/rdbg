@@ -132,9 +132,19 @@ pub fn resolve_breakpoint_ids(
 
 pub fn add_software_breakpoint(sess: &mut DebugSession, addr: Address) -> std::result::Result<u32, String> {
     let process = sess.process_handle();
-    sess.breakpoints
+    let id = sess
+        .breakpoints
         .add_software(process, addr)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    sess.events.record(
+        sess.pid,
+        sess.active_tid,
+        crate::events::DiagnosticKind::BreakpointAdded,
+        Some(addr),
+        None,
+        format!("breakpoint #{id} (software) added"),
+    );
+    Ok(id)
 }
 
 pub fn add_hardware_breakpoint(
@@ -143,9 +153,19 @@ pub fn add_hardware_breakpoint(
     slot: u8,
     size: u8,
 ) -> std::result::Result<u32, String> {
-    sess.breakpoints
+    let id = sess
+        .breakpoints
         .add_hardware(sess.active_tid, addr, slot, size)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    sess.events.record(
+        sess.pid,
+        sess.active_tid,
+        crate::events::DiagnosticKind::BreakpointAdded,
+        Some(addr),
+        None,
+        format!("breakpoint #{id} (hardware slot {slot} size {size}) added"),
+    );
+    Ok(id)
 }
 
 pub fn add_memory_breakpoint(
@@ -154,9 +174,19 @@ pub fn add_memory_breakpoint(
     size: u64,
 ) -> std::result::Result<u32, String> {
     let process = sess.process_handle();
-    sess.breakpoints
+    let id = sess
+        .breakpoints
         .add_memory(process, addr, size)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    sess.events.record(
+        sess.pid,
+        sess.active_tid,
+        crate::events::DiagnosticKind::BreakpointAdded,
+        Some(addr),
+        None,
+        format!("breakpoint #{id} (memory size 0x{size:x}) added"),
+    );
+    Ok(id)
 }
 
 pub fn set_breakpoints_condition(

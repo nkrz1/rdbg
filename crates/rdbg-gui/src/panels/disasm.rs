@@ -198,9 +198,7 @@ pub(crate) fn render_disasm_toolbar(ui: &mut egui::Ui, state: &mut GuiState, liv
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
             if let Some(sess) = guard.session.as_mut() {
-                let _ = sess
-                    .breakpoints
-                    .add_software(sess.process_handle(), state.cursor_addr);
+                let _ = add_software_breakpoint(sess, state.cursor_addr);
             }
         }
         if let Some(rip) = live_rip {

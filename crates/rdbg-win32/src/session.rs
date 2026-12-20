@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 
 use crate::breakpoints::BreakpointManager;
-use crate::events::{DiagnosticKind, DiagnosticLog};
+use crate::events::{exception_name, DiagnosticKind, DiagnosticLog};
 use crate::expr::{eval_condition, eval_expression};
 use crate::ffi;
 use crate::memory::ProcessMemory;
@@ -208,6 +208,14 @@ impl DebugSession {
         let mut regs = ffi::get_thread_registers(self.active_tid)?;
         regs.rip = address;
         ffi::set_thread_registers(self.active_tid, &regs)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(address),
+            None,
+            format!("RIP set to 0x{address:x}"),
+        );
         self.refresh_state()
     }
 
@@ -216,6 +224,14 @@ impl DebugSession {
             return Err(RdbgError::InvalidAddress(tid as u64));
         }
         self.active_tid = tid;
+        self.events.record(
+            self.pid,
+            tid,
+            DiagnosticKind::ThreadSelected,
+            None,
+            None,
+            format!("thread {tid} selected"),
+        );
         Ok(())
     }
 
@@ -242,6 +258,14 @@ impl DebugSession {
     pub fn load_memory_module(&mut self, path: &str) -> Result<ModuleInfo> {
         self.inject_export_call("LoadLibraryW", Some(path), 0, 8000)?;
         self.refresh_state()?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            None,
+            None,
+            format!("loaded module {path}"),
+        );
         let name = Path::new(path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -257,6 +281,14 @@ impl DebugSession {
         let target = self.resolve_module(query)?;
         let code = self.inject_export_call("FreeLibrary", None, target.base, 8000)?;
         self.refresh_state()?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(target.base),
+            Some(target.name.clone()),
+            format!("unloaded module {}", target.name),
+        );
         if code == 0 {
             return Err(RdbgError::Unsupported(format!(
                 "FreeLibrary failed for {}",
@@ -592,6 +624,14 @@ impl DebugSession {
             .pop_last()
             .ok_or_else(|| RdbgError::Unsupported("trace history is empty".into()))?;
         self.set_registers(&entry.registers)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(entry.address),
+            None,
+            format!("step back to 0x{:x}", entry.address),
+        );
         self.refresh_state()?;
         Ok(entry.registers)
     }
@@ -716,6 +756,14 @@ impl DebugSession {
             self.rearm_sw_bp = None;
             self.stop_on_rearm = false;
         }
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::BreakpointRemoved,
+            Some(address),
+            None,
+            format!("breakpoint #{id} removed"),
+        );
         Ok(())
     }
 
@@ -733,11 +781,35 @@ impl DebugSession {
             self.rearm_sw_bp = None;
             self.stop_on_rearm = false;
         }
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::BreakpointChanged,
+            Some(address),
+            None,
+            format!(
+                "breakpoint #{id} {}",
+                if enabled { "enabled" } else { "disabled" }
+            ),
+        );
         Ok(())
     }
 
     pub fn set_breakpoint_condition(&mut self, id: u32, condition: Option<String>) -> Result<()> {
-        self.breakpoints.set_condition(id, condition)
+        let address = self.breakpoints.find_by_id(id).map(|bp| bp.address);
+        self.breakpoints.set_condition(id, condition.clone())?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::BreakpointChanged,
+            address,
+            None,
+            match condition {
+                Some(cond) => format!("breakpoint #{id} condition: {cond}"),
+                None => format!("breakpoint #{id} condition cleared"),
+            },
+        );
+        Ok(())
     }
 
     pub fn write_memory_patch(&mut self, address: Address, data: &[u8]) -> Result<usize> {
@@ -962,7 +1034,9 @@ impl DebugSession {
         let detail = match reason {
             StopReason::InitialBreak => String::from("system breakpoint"),
             StopReason::Breakpoint(id) => format!("breakpoint #{id}"),
-            StopReason::Exception { code, .. } => format!("exception 0x{code:08x}"),
+            StopReason::Exception { code, .. } => {
+                format!("{} (0x{code:08x})", exception_name(*code))
+            }
             StopReason::DllLoad(path) => format!("loaded {path}"),
             StopReason::DllUnload(name) => format!("unloaded {name}"),
             StopReason::ThreadCreate(tid) => format!("thread {tid} created"),
@@ -1257,7 +1331,10 @@ impl DebugSession {
                     DiagnosticKind::Exception,
                     Some(addr),
                     None,
-                    format!("code 0x{code:08x} ({chance} chance)"),
+                    format!(
+                        "{} (0x{code:08x}, {chance} chance)",
+                        exception_name(code)
+                    ),
                 );
                 let ignored = self
                     .exception_ignore_ranges
