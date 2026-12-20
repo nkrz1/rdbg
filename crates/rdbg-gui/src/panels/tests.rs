@@ -195,11 +195,7 @@
     }
 
     #[test]
-    fn dock_side_labels_and_defaults() {
-        assert_eq!(dock_side_label(DockSide::Bottom), "Bottom");
-        assert_eq!(dock_side_label(DockSide::Top), "Top");
-        assert_eq!(dock_side_label(DockSide::Left), "Left");
-        assert_eq!(dock_side_label(DockSide::Right), "Right");
+    fn dock_defaults() {
         let state = GuiState::default();
         assert_eq!(state.dock_side, DockSide::Bottom);
         assert_eq!(state.dock_tab, Some(CenterTab::Cfg));

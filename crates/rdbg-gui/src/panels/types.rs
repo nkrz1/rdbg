@@ -40,15 +40,6 @@ pub struct TabDrag {
     pub active: bool,
 }
 
-pub fn dock_side_label(side: DockSide) -> &'static str {
-    match side {
-        DockSide::Bottom => "Bottom",
-        DockSide::Top => "Top",
-        DockSide::Left => "Left",
-        DockSide::Right => "Right",
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     Breakpoints,

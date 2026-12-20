@@ -337,35 +337,6 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             });
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Dock:").weak().small());
-        let dock_label = state
-            .dock_tab
-            .map(favorites::center_tab_label)
-            .unwrap_or("Off");
-        egui::ComboBox::from_id_salt("dock_picker")
-            .selected_text(dock_label)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.dock_tab, None, "Off");
-                for &(tab, label) in &tabs {
-                    ui.selectable_value(&mut state.dock_tab, Some(tab), label);
-                }
-            });
-        ui.separator();
-        ui.label(egui::RichText::new("Side:").weak().small());
-        egui::ComboBox::from_id_salt("dock_side_picker")
-            .selected_text(dock_side_label(state.dock_side))
-            .show_ui(ui, |ui| {
-                for side in [DockSide::Bottom, DockSide::Top, DockSide::Left, DockSide::Right] {
-                    ui.selectable_value(&mut state.dock_side, side, dock_side_label(side));
-                }
-            });
-        ui.label(
-            egui::RichText::new("hold a tab and drag it to a center edge to dock it")
-                .weak()
-                .small(),
-        );
-    });
     if !state.center_tab.visible_in(state.mode) {
         state.center_tab = CenterTab::Disassembly;
     }
@@ -651,22 +622,46 @@ fn render_docked_center(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     dock_ui.set_clip_rect(dock_rect);
-    dock_ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(format!(
-                "Dock ({}): {}",
-                dock_side_label(side),
-                favorites::center_tab_label(dock_tab)
-            ))
-            .strong()
-            .color(theme::ORANGE),
-        );
-        if ui.small_button("Close").clicked() {
-            state.dock_tab = None;
-        }
-    });
-    dock_ui.separator();
+    render_dock_title_bar(&mut dock_ui, state, dock_tab);
     render_center_tab_body(&mut dock_ui, state, dock_tab);
+}
+
+fn render_dock_title_bar(dock_ui: &mut egui::Ui, state: &mut GuiState, dock_tab: CenterTab) {
+    let bar = egui::Frame::none()
+        .fill(theme::HEADER)
+        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .show(dock_ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(favorites::center_tab_label(dock_tab))
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ui.add(
+                        egui::Button::new(egui::RichText::new("✖").color(theme::MUTED))
+                            .frame(false),
+                    );
+                    if close.on_hover_text("Close").clicked() {
+                        state.dock_tab = None;
+                    }
+                });
+            });
+        });
+    if state.tab_drag.is_none() && bar.response.is_pointer_button_down_on() {
+        let pointer_pos = dock_ui
+            .input(|i| i.pointer.interact_pos())
+            .unwrap_or(bar.response.rect.center());
+        let time = dock_ui.input(|i| i.time);
+        state.tab_drag = Some(TabDrag {
+            tab: dock_tab,
+            original_main: state.center_tab,
+            start_pos: pointer_pos,
+            start_time: time,
+            active: false,
+        });
+    }
+    dock_ui.separator();
 }
 
 pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
