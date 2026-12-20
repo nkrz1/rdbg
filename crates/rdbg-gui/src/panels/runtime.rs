@@ -336,23 +336,35 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 }
             });
         }
-        ui.separator();
-        let dock_label = state.dock_tab.map(favorites::center_tab_label).unwrap_or("Off");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Dock:").weak().small());
+        let dock_label = state
+            .dock_tab
+            .map(favorites::center_tab_label)
+            .unwrap_or("Off");
         egui::ComboBox::from_id_salt("dock_picker")
-            .selected_text(format!("Dock: {dock_label}"))
+            .selected_text(dock_label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut state.dock_tab, None, "Off");
                 for &(tab, label) in &tabs {
                     ui.selectable_value(&mut state.dock_tab, Some(tab), label);
                 }
             });
+        ui.separator();
+        ui.label(egui::RichText::new("Side:").weak().small());
         egui::ComboBox::from_id_salt("dock_side_picker")
-            .selected_text(format!("Side: {}", dock_side_label(state.dock_side)))
+            .selected_text(dock_side_label(state.dock_side))
             .show_ui(ui, |ui| {
                 for side in [DockSide::Bottom, DockSide::Top, DockSide::Left, DockSide::Right] {
                     ui.selectable_value(&mut state.dock_side, side, dock_side_label(side));
                 }
             });
+        ui.label(
+            egui::RichText::new("hold a tab and drag it to a center edge to dock it")
+                .weak()
+                .small(),
+        );
     });
     if !state.center_tab.visible_in(state.mode) {
         state.center_tab = CenterTab::Disassembly;

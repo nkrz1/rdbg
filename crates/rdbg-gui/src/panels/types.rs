@@ -202,7 +202,7 @@ impl Default for GuiState {
             tab_drag: None,
             dock_side: DockSide::Bottom,
             dock_height: 170.0,
-            dock_width: 360.0,
+            dock_width: 520.0,
             bottom_tab: BottomTab::Console,
             cursor_addr: 0,
             cursor_input: String::new(),
