@@ -243,6 +243,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut row_action: Option<RowMenuAction> = None;
     let comments = state.asm_comments.clone();
     let labels = state.asm_labels.clone();
+    let copy_ctx = RowCopyContext::from_state(state);
     let bp_addrs = breakpoint_addresses(state);
     egui::ScrollArea::both()
         .id_salt("disasm_main")
@@ -338,7 +339,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     }
                                     addr_resp.context_menu(|ui| {
                                         if let Some(action) =
-                                            disasm_row_context_menu(ui, line, &text)
+                                            disasm_row_context_menu(ui, line, &text, &copy_ctx)
                                         {
                                             row_action = Some(action);
                                         }
@@ -368,7 +369,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 }
                                 asm_resp.context_menu(|ui| {
                                     if let Some(action) =
-                                        disasm_row_context_menu(ui, line, &text)
+                                        disasm_row_context_menu(ui, line, &text, &copy_ctx)
                                     {
                                         row_action = Some(action);
                                     }

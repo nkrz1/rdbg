@@ -491,6 +491,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let info = CpuInfo::build(state);
     let comments = state.asm_comments.clone();
     let labels = state.asm_labels.clone();
+    let copy_ctx = RowCopyContext::from_state(state);
     let lines = &state.disasm_lines;
     let mut nav: Option<Address> = None;
     let mut row_action: Option<RowMenuAction> = None;
@@ -600,7 +601,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     }
                                     addr_resp.context_menu(|ui| {
                                         if let Some(action) =
-                                            disasm_row_context_menu(ui, line, &line.text)
+                                            disasm_row_context_menu(ui, line, &line.text, &copy_ctx)
                                         {
                                             row_action = Some(action);
                                         }
@@ -646,7 +647,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         }
                                         asm_resp.context_menu(|ui| {
                                             if let Some(action) =
-                                                disasm_row_context_menu(ui, line, &formatted)
+                                                disasm_row_context_menu(ui, line, &formatted, &copy_ctx)
                                             {
                                                 row_action = Some(action);
                                             }

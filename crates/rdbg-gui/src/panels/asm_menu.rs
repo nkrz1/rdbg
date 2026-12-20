@@ -125,13 +125,83 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowCopyContext {
+    pub image_base: Option<u64>,
+    pub sections: Vec<(u32, u32, u32, u32)>,
+}
+
+impl RowCopyContext {
+    pub(crate) fn from_state(state: &GuiState) -> Self {
+        let mcp = mcp_arc(state);
+        let guard = lock_mcp(&mcp);
+        match guard.pe.as_ref() {
+            Some(pe) => Self {
+                image_base: Some(pe.info.image_base),
+                sections: pe
+                    .sections
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.virtual_address,
+                            s.virtual_size.max(s.raw_size),
+                            s.raw_address,
+                            s.raw_size,
+                        )
+                    })
+                    .collect(),
+            },
+            None => Self::default(),
+        }
+    }
+
+    pub(crate) fn rva(&self, addr: Address) -> Option<u64> {
+        let base = self.image_base?;
+        addr.checked_sub(base)
+    }
+
+    pub(crate) fn file_offset(&self, addr: Address) -> Option<u64> {
+        let rva = self.rva(addr)?;
+        if rva > u32::MAX as u64 {
+            return None;
+        }
+        let rva32 = rva as u32;
+        for &(va, vsize, raw, raw_size) in &self.sections {
+            if rva32 >= va && rva32 < va.saturating_add(vsize) {
+                let delta = rva32 - va;
+                if delta < raw_size {
+                    return Some(raw as u64 + delta as u64);
+                }
+            }
+        }
+        None
+    }
+}
+
 pub(crate) fn disasm_row_context_menu(
     ui: &mut egui::Ui,
     line: &DisasmLine,
     shown_text: &str,
+    copy: &RowCopyContext,
 ) -> Option<RowMenuAction> {
     let mut action = None;
     ui.menu_button("Copy", |ui| {
+        if let Some(rva) = copy.rva(line.address) {
+            if ui.button(format!("RVA (0x{rva:x})")).clicked() {
+                ui.ctx().copy_text(format!("0x{rva:x}"));
+                ui.close_menu();
+            }
+        }
+        if let Some(offset) = copy.file_offset(line.address) {
+            if ui.button(format!("File offset (0x{offset:x})")).clicked() {
+                ui.ctx().copy_text(format!("0x{offset:x}"));
+                ui.close_menu();
+            }
+        }
+        if ui.button("VA").clicked() {
+            ui.ctx().copy_text(format!("0x{:x}", line.address));
+            ui.close_menu();
+        }
         if ui.button("Address").clicked() {
             ui.ctx().copy_text(format!("0x{:x}", line.address));
             ui.close_menu();
@@ -225,5 +295,17 @@ mod tests {
             format_copy_line(&line),
             "0x0000000140001000  48 89 E5  mov rbp, rsp"
         );
+    }
+
+    #[test]
+    fn row_copy_context_maps_rva_and_file_offset() {
+        let ctx = RowCopyContext {
+            image_base: Some(0x1_4000_0000),
+            sections: vec![(0x1000, 0x200, 0x400, 0x200)],
+        };
+        assert_eq!(ctx.rva(0x1_4000_1010), Some(0x1010));
+        assert_eq!(ctx.file_offset(0x1_4000_1010), Some(0x410));
+        assert_eq!(ctx.file_offset(0x1_4000_3000), None);
+        assert_eq!(RowCopyContext::default().rva(0x1000), None);
     }
 }

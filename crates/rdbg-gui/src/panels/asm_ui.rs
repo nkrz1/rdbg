@@ -187,6 +187,69 @@ pub(crate) fn open_goto_dialog(state: &mut GuiState) {
     };
 }
 
+pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    let Some((id, mut text)) = state.bp_condition_edit.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut save = false;
+    let mut cancel = false;
+    egui::Window::new(format!("Breakpoint #{id} condition"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Condition:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(360.0)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("rax == 1 && hit >= 2 (empty removes the condition)"),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if save {
+        let condition = if text.trim().is_empty() {
+            None
+        } else {
+            Some(text.trim().to_string())
+        };
+        let result = {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            match guard.session.as_mut() {
+                Some(sess) => sess.set_breakpoint_condition(id, condition.clone()),
+                None => Err(rdbg_core::RdbgError::InvalidAddress(id as u64)),
+            }
+        };
+        match result {
+            Ok(()) => match condition {
+                Some(cond) => push_log(state, format!("breakpoint #{id} condition: {cond}")),
+                None => push_log(state, format!("breakpoint #{id} condition cleared")),
+            },
+            Err(e) => push_log(state, format!("breakpoint #{id} condition failed: {e}")),
+        }
+        state.bp_condition_edit = None;
+    } else if cancel || !open {
+        state.bp_condition_edit = None;
+    } else {
+        state.bp_condition_edit = Some((id, text));
+    }
+}
+
 pub(crate) fn render_goto_dialog(ctx: &egui::Context, state: &mut GuiState) {
     if !state.goto_open {
         return;

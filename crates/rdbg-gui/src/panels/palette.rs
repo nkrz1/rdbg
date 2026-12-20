@@ -11,6 +11,75 @@ pub(crate) enum PaletteAction {
     Label,
 }
 
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("F1", "Shortcut help"),
+    ("F2", "Toggle software breakpoint at cursor"),
+    ("F3", "Go to next breakpoint"),
+    ("F4", "Run to cursor"),
+    ("F5", "Decompile at cursor"),
+    ("F7", "Step into"),
+    ("F8", "Step over"),
+    ("F9", "Continue"),
+    ("Ctrl+F9", "Until return"),
+    ("Space", "Assemble at cursor"),
+    (";", "Add / edit comment"),
+    (":", "Set / edit label"),
+    ("Ctrl+G", "Go to address / expression"),
+    ("Ctrl+P / Ctrl+K", "Command palette"),
+    ("Ctrl+Shift+P", "Command palette"),
+    ("X", "Xrefs to cursor"),
+    ("G", "Open Control Flow graph"),
+    ("H", "Follow in Hex"),
+    ("M", "Open Maps panel"),
+    ("B", "Open Breakpoints panel"),
+    ("C", "Open CPU view"),
+    ("D", "Open Disassembly view"),
+];
+
+pub(crate) fn render_shortcuts_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    if !state.shortcuts_open {
+        return;
+    }
+    let mut close = false;
+    egui::Window::new("Keyboard shortcuts (F1)")
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(egui::vec2(440.0, 0.0))
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("shortcuts_scroll")
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("shortcuts_grid")
+                        .num_columns(2)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            for (key, action) in SHORTCUTS {
+                                ui.label(
+                                    egui::RichText::new(*key)
+                                        .monospace()
+                                        .strong()
+                                        .color(theme::orange()),
+                                );
+                                ui.label(*action);
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::F1) || i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+        });
+    if close {
+        state.shortcuts_open = false;
+    }
+}
+
 const ALL_CENTER_TABS: [CenterTab; 19] = [
     CenterTab::Disassembly,
     CenterTab::Cpu,

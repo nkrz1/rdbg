@@ -869,6 +869,11 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     started.elapsed().as_secs_f64() * 1000.0
                 ),
             );
+            enum BpRowAction {
+                Toggle { id: u32, enabled: bool },
+                Remove { id: u32 },
+            }
+            let mut bp_action: Option<BpRowAction> = None;
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -878,15 +883,57 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                             .as_deref()
                             .map(|c| format!("  if {c}"))
                             .unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
-                                bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
-                            ))
-                            .monospace(),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
+                                    bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
+                                ))
+                                .monospace(),
+                            );
+                            if ui
+                                .small_button(if bp.enabled { "Disable" } else { "Enable" })
+                                .clicked()
+                            {
+                                bp_action = Some(BpRowAction::Toggle {
+                                    id: bp.id,
+                                    enabled: !bp.enabled,
+                                });
+                            }
+                            if ui.small_button("Condition").clicked() {
+                                state.bp_condition_edit =
+                                    Some((bp.id, bp.condition.clone().unwrap_or_default()));
+                            }
+                            if ui.small_button("Remove").clicked() {
+                                bp_action = Some(BpRowAction::Remove { id: bp.id });
+                            }
+                        });
                     }
                 });
+            if let Some(action) = bp_action {
+                let message = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    match guard.session.as_mut() {
+                        Some(sess) => match action {
+                            BpRowAction::Toggle { id, enabled } => {
+                                sess.set_breakpoint_enabled(id, enabled).map(|()| {
+                                    format!(
+                                        "breakpoint #{id} {}",
+                                        if enabled { "enabled" } else { "disabled" }
+                                    )
+                                })
+                            }
+                            BpRowAction::Remove { id } => sess
+                                .remove_breakpoint(id)
+                                .map(|()| format!("breakpoint #{id} removed")),
+                        }
+                        .unwrap_or_else(|e| format!("breakpoint action failed: {e}")),
+                        None => String::from("(no active debug session)"),
+                    }
+                };
+                push_log(state, message);
+            }
         }
         BottomTab::Patches => {
             let started = std::time::Instant::now();

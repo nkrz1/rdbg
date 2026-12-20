@@ -157,30 +157,76 @@ impl eframe::App for RdbgApp {
             || state.comment_edit.is_some()
             || state.label_edit.is_some()
             || state.palette_open
+            || state.shortcuts_open
+            || state.bp_condition_edit.is_some()
             || state.pdb_prompt.is_some();
         let open_palette = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::P)
-        }) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P));
+        }) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
+            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K));
         if open_palette && !locked {
             state.palette_open = true;
             state.palette_query.clear();
             state.palette_focus = true;
         }
         if !locked && !modal_open && !ctx.wants_keyboard_input() {
+            let f1 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1));
             let f2 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
+            let f3 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3));
+            let f4 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4));
             let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
+            let f7 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F7));
+            let f8 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8));
+            let f9 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9));
+            let ctrl_f9 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F9));
             let x = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::X));
             let g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::G));
             let h = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::H));
+            let m = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::M));
+            let b = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::B));
+            let c_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::C));
+            let d = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D));
             let ctrl_g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G));
             let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
             let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
             let colon = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Colon));
+            if f1 {
+                state.shortcuts_open = true;
+            }
             if f2 && state.cursor_addr != 0 {
                 panels::toggle_breakpoint_at(state, state.cursor_addr);
             }
+            if f3 {
+                goto_next_breakpoint(state);
+            }
+            let has_session = mcp_lock(state).session.is_some();
+            if f4 && has_session && state.cursor_addr != 0 {
+                let cursor = state.cursor_addr;
+                run_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+            }
             if f5 {
                 panels::decompile_shortcut(state);
+            }
+            if (f7 || f8 || f9 || ctrl_f9) && has_session {
+                let polling = mcp_lock(state)
+                    .session
+                    .as_ref()
+                    .map(|sess| sess.is_polling())
+                    .unwrap_or(false);
+                if !polling {
+                    if f7 {
+                        run_control_action(state, "Step Into", |sess| sess.step_into());
+                    }
+                    if f8 {
+                        run_control_action(state, "Step Over", |sess| sess.step_over());
+                    }
+                    if f9 {
+                        start_continue(state);
+                    }
+                    if ctrl_f9 {
+                        run_control_action(state, "Until Return", |sess| sess.until_return());
+                    }
+                }
             }
             if x {
                 panels::open_xrefs_at_cursor(state);
@@ -194,6 +240,20 @@ impl eframe::App for RdbgApp {
                     state.hex_addr_input = format!("0x{:x}", state.cursor_addr);
                 }
                 state.center_tab = CenterTab::Hex;
+                state.main_open = true;
+            }
+            if m {
+                state.bottom_tab = panels::BottomTab::Maps;
+            }
+            if b {
+                state.bottom_tab = panels::BottomTab::Breakpoints;
+            }
+            if c_key {
+                state.center_tab = CenterTab::Cpu;
+                state.main_open = true;
+            }
+            if d {
+                state.center_tab = CenterTab::Disassembly;
                 state.main_open = true;
             }
             if ctrl_g {
@@ -272,7 +332,9 @@ impl eframe::App for RdbgApp {
             panels::render_label_dialog(ctx, state);
             panels::render_goto_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
+            panels::render_bp_condition_dialog(ctx, state);
             panels::render_palette(ctx, state);
+            panels::render_shortcuts_dialog(ctx, state);
         }
 
         let clicked = overlay.render(
@@ -684,10 +746,41 @@ fn timed_control_action(
     label: &str,
     action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,
 ) {
+    run_control_action(state, label, action);
+}
+
+fn run_control_action(
+    state: &mut GuiState,
+    label: &str,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,
+) {
     let started = Instant::now();
     let result = with_session(state, action);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     finish_control_result(state, label, result, elapsed);
+}
+
+fn goto_next_breakpoint(state: &mut GuiState) {
+    let mut addrs: Vec<u64> = {
+        let guard = mcp_lock(state);
+        guard
+            .session
+            .as_ref()
+            .map(|sess| sess.breakpoints.list().into_iter().map(|bp| bp.address).collect())
+            .unwrap_or_default()
+    };
+    if addrs.is_empty() {
+        state.console_log.push(String::from("F3: no breakpoints"));
+        return;
+    }
+    addrs.sort_unstable();
+    let target = addrs
+        .iter()
+        .copied()
+        .find(|addr| *addr > state.cursor_addr)
+        .unwrap_or(addrs[0]);
+    panels::navigate_to(state, target);
+    state.console_log.push(format!("F3: breakpoint 0x{target:x}"));
 }
 
 fn start_continue(state: &mut GuiState) {
