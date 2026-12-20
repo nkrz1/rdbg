@@ -2472,6 +2472,7 @@ dependencies = [
  "rdbg-mcp",
  "rdbg-pe",
  "rdbg-win32",
+ "serde_json",
 ]
 
 [[package]]

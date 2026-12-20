@@ -387,11 +387,17 @@ fn render_rdbg_tab(ui: &mut egui::Ui, state: &mut GuiState, kind: RdbgFileKind) 
                             events.push(PluginUiEvent::CloseEditor(kind));
                         }
                     });
+                    let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                        let mut job = highlight_rdbg(text, 13.0);
+                        job.wrap.max_width = wrap_width;
+                        ui.fonts(|fonts| fonts.layout_job(job))
+                    };
                     ui.add(
                         egui::TextEdit::multiline(kind.editor_text_mut(state))
                             .code_editor()
                             .desired_width(f32::INFINITY)
-                            .desired_rows(14),
+                            .desired_rows(14)
+                            .layouter(&mut layouter),
                     );
                 }
             }

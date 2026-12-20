@@ -9,6 +9,8 @@ const COLOR_FUNCTION: egui::Color32 = egui::Color32::from_rgb(0xDC, 0xDC, 0xAA);
 const COLOR_NUMBER: egui::Color32 = egui::Color32::from_rgb(0xB5, 0xCE, 0xA8);
 const COLOR_STRING: egui::Color32 = egui::Color32::from_rgb(0xCE, 0x91, 0x78);
 const COLOR_COMMENT: egui::Color32 = egui::Color32::from_rgb(0x6A, 0x99, 0x55);
+const COLOR_DIRECTIVE: egui::Color32 = egui::Color32::from_rgb(0xC5, 0x86, 0xC0);
+const COLOR_COMMAND: egui::Color32 = egui::Color32::from_rgb(0x4E, 0xC9, 0xB0);
 
 fn classify_ident(ident: &str, next_is_call: bool) -> egui::Color32 {
     const CONTROL: &[&str] = &[
@@ -192,5 +194,159 @@ mod tests {
             .map(|s| &code[s.byte_range.clone()])
             .collect();
         assert_eq!(rebuilt, code);
+    }
+}
+
+pub(crate) fn highlight_rdbg(code: &str, font_size: f32) -> egui::text::LayoutJob {
+        let chars: Vec<(usize, char)> = code.char_indices().collect();
+        let mut runs: Vec<(String, egui::Color32)> = Vec::new();
+        let push_run = |runs: &mut Vec<(String, egui::Color32)>, text: &str, color: egui::Color32| {
+            if text.is_empty() {
+                return;
+            }
+            if let Some(last) = runs.last_mut() {
+                if last.1 == color {
+                    last.0.push_str(text);
+                    return;
+                }
+            }
+            runs.push((text.to_string(), color));
+        };
+        let mut line_start = true;
+        let mut command_seen = false;
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i].1;
+            if c == '\n' {
+                let start = chars[i].0;
+                let end = chars.get(i + 1).map(|(idx, _)| *idx).unwrap_or(code.len());
+                push_run(&mut runs, &code[start..end], COLOR_PLAIN);
+                line_start = true;
+                command_seen = false;
+                i += 1;
+                continue;
+            }
+            if line_start && c.is_whitespace() {
+                let start = chars[i].0;
+                let end = chars.get(i + 1).map(|(idx, _)| *idx).unwrap_or(code.len());
+                push_run(&mut runs, &code[start..end], COLOR_PLAIN);
+                i += 1;
+                continue;
+            }
+            if line_start && (c == '#' || (c == '/' && chars.get(i + 1).map(|(_, ch)| *ch) == Some('/'))) {
+                let start = chars[i].0;
+                let mut j = i;
+                while j < chars.len() && chars[j].1 != '\n' {
+                    j += 1;
+                }
+                let end = if j < chars.len() { chars[j].0 } else { code.len() };
+                push_run(&mut runs, &code[start..end], COLOR_COMMENT);
+                i = j;
+                continue;
+            }
+            if line_start {
+                line_start = false;
+                let start = chars[i].0;
+                let is_directive = c == '@';
+                let mut j = i + 1;
+                while j < chars.len() && !chars[j].1.is_whitespace() {
+                    j += 1;
+                }
+                let end = if j < chars.len() { chars[j].0 } else { code.len() };
+                let color = if is_directive { COLOR_DIRECTIVE } else { COLOR_COMMAND };
+                push_run(&mut runs, &code[start..end], color);
+                command_seen = !is_directive;
+                i = j;
+                continue;
+            }
+            if !command_seen && c.is_whitespace() {
+                let start = chars[i].0;
+                let end = chars.get(i + 1).map(|(idx, _)| *idx).unwrap_or(code.len());
+                push_run(&mut runs, &code[start..end], COLOR_PLAIN);
+                i += 1;
+                continue;
+            }
+            if c == '#' || (c == '/' && chars.get(i + 1).map(|(_, ch)| *ch) == Some('/')) {
+                let start = chars[i].0;
+                let mut j = i;
+                while j < chars.len() && chars[j].1 != '\n' {
+                    j += 1;
+                }
+                let end = if j < chars.len() { chars[j].0 } else { code.len() };
+                push_run(&mut runs, &code[start..end], COLOR_COMMENT);
+                i = j;
+                continue;
+            }
+            if c == '"' || c == '\'' {
+                let quote = c;
+                let start = chars[i].0;
+                let mut j = i + 1;
+                while j < chars.len() {
+                    if chars[j].1 == '\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if chars[j].1 == quote {
+                        j += 1;
+                        break;
+                    }
+                    if chars[j].1 == '\n' {
+                        break;
+                    }
+                    j += 1;
+                }
+                let j = j.min(chars.len());
+                let end = if j < chars.len() { chars[j].0 } else { code.len() };
+                push_run(&mut runs, &code[start..end], COLOR_STRING);
+                i = j;
+                continue;
+            }
+            if c.is_ascii_digit() {
+                let start = chars[i].0;
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == 'x' || chars[j].1 == 'X') {
+                    j += 1;
+                }
+                let end = if j < chars.len() { chars[j].0 } else { code.len() };
+                push_run(&mut runs, &code[start..end], COLOR_NUMBER);
+                i = j;
+                continue;
+            }
+            let start = chars[i].0;
+            let end = chars.get(i + 1).map(|(idx, _)| *idx).unwrap_or(code.len());
+            push_run(&mut runs, &code[start..end], COLOR_PLAIN);
+            i += 1;
+        }
+        let mut job = egui::text::LayoutJob::default();
+        for (text, color) in runs {
+            job.append(
+                &text,
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::monospace(font_size),
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+        job
+    }
+
+#[cfg(test)]
+mod rdbg_syntax_tests {
+    use super::*;
+
+    #[test]
+    fn highlight_rdbg_colors_directives_commands_strings_and_comments() {
+        let code = "@name Demo\n@action Open\nopen \"a.exe\" // load\nlog 0x10 # note\n";
+        let job = highlight_rdbg(code, 13.0);
+        let colors: Vec<egui::Color32> = job.sections.iter().map(|s| s.format.color).collect();
+        assert!(colors.contains(&COLOR_DIRECTIVE));
+        assert!(colors.contains(&COLOR_COMMAND));
+        assert!(colors.contains(&COLOR_STRING));
+        assert!(colors.contains(&COLOR_COMMENT));
+        assert!(colors.contains(&COLOR_NUMBER));
+        let _ = job.sections.len();
+        assert!(!job.sections.is_empty());
     }
 }

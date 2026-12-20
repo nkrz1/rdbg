@@ -14,6 +14,8 @@ use rdbg_mcp::{
     default_mcp_addr, resolve_function_name, run_stdio_server, spawn_auto_mcp, spawn_tcp_server,
     McpEngineState,
 };
+
+mod script;
 use rdbg_pe::{
     extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer, StringEncoding,
 };
@@ -62,6 +64,10 @@ fn main() {
                 process::exit(1);
             }
         }
+    }
+    if cmd == "script" {
+        script::run_script_cli(&args[2..]);
+        return;
     }
     if args.len() < 3 {
         print_usage();
@@ -151,6 +157,9 @@ fn print_usage() {
     eprintln!("  rdbg debug-tls <exe_file>     (auto-starts MCP TCP + SSLKEYLOGFILE)");
     eprintln!("  rdbg mcp | --headless         (headless MCP stdio JSON-RPC server)");
     eprintln!("  rdbg mcp-tcp [addr]           (headless MCP TCP server, default 127.0.0.1:7777)");
+    eprintln!("Scripts (headless, no GUI):");
+    eprintln!("  rdbg script <file.rdbg> [action]   (run default script or @action from scripts/*.rdbg)");
+    eprintln!("  rdbg script list <file.rdbg>       (list script metadata and actions)");
 }
 
 fn run_live_console(exe_path: &str, enable_tls: bool) {

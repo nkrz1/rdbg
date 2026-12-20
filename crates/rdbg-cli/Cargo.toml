@@ -16,3 +16,4 @@ rdbg-disasm = { path = "../rdbg-disasm" }
 rdbg-decompiler = { path = "../rdbg-decompiler" }
 rdbg-win32 = { path = "../rdbg-win32" }
 rdbg-mcp = { path = "../rdbg-mcp" }
+serde_json = "1.0"

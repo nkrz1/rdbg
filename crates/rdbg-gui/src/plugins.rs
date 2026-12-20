@@ -2,22 +2,10 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone)]
-pub struct PluginAction {
-    pub label: String,
-    pub script: String,
-}
+pub use rdbg_core::RdbgScript as Plugin;
 
-#[derive(Debug, Clone)]
-pub struct Plugin {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub disabled: bool,
-    pub path: PathBuf,
-    pub source: String,
-    pub default_script: String,
-    pub actions: Vec<PluginAction>,
+pub fn parse_plugin(path: PathBuf, source: String) -> Plugin {
+    rdbg_core::parse_rdbg(path, source)
 }
 
 const SAMPLE_PLUGIN: &str = "@name Example
@@ -125,64 +113,6 @@ pub fn load_scripts() -> Vec<Plugin> {
     load_from_dir(scripts_dir())
 }
 
-pub fn parse_plugin(path: PathBuf, source: String) -> Plugin {
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("plugin")
-        .to_string();
-    let mut plugin = Plugin {
-        name: stem,
-        version: String::from("1.0"),
-        description: String::new(),
-        disabled: false,
-        path,
-        source: source.clone(),
-        default_script: String::new(),
-        actions: Vec::new(),
-    };
-    let mut current_action: Option<usize> = None;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("@name ") {
-            plugin.name = rest.trim().to_string();
-        } else if let Some(rest) = trimmed.strip_prefix("@version ") {
-            plugin.version = rest.trim().to_string();
-        } else if let Some(rest) = trimmed.strip_prefix("@description ") {
-            plugin.description = rest.trim().to_string();
-        } else if let Some(rest) = trimmed.strip_prefix("@disabled ") {
-            plugin.disabled = rest.trim().eq_ignore_ascii_case("true");
-        } else if let Some(rest) = trimmed.strip_prefix("@action ") {
-            plugin.actions.push(PluginAction {
-                label: rest.trim().to_string(),
-                script: String::new(),
-            });
-            current_action = Some(plugin.actions.len() - 1);
-        } else if trimmed == "@script" {
-            current_action = None;
-        } else if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-            continue;
-        } else {
-            match current_action {
-                None => append_line(&mut plugin.default_script, trimmed),
-                Some(idx) => {
-                    if let Some(action) = plugin.actions.get_mut(idx) {
-                        append_line(&mut action.script, trimmed);
-                    }
-                }
-            }
-        }
-    }
-    plugin
-}
-
-fn append_line(target: &mut String, line: &str) {
-    if !target.is_empty() {
-        target.push('\n');
-    }
-    target.push_str(line);
-}
-
 pub fn save_plugin(plugin: &Plugin) -> io::Result<()> {
     if let Some(parent) = plugin.path.parent() {
         fs::create_dir_all(parent)?;
@@ -191,25 +121,7 @@ pub fn save_plugin(plugin: &Plugin) -> io::Result<()> {
 }
 
 pub fn source_with_disabled(source: &str, disabled: bool) -> String {
-    let value = if disabled { "true" } else { "false" };
-    let mut replaced = false;
-    let mut out: Vec<String> = source
-        .lines()
-        .map(|line| {
-            if line.trim_start().starts_with("@disabled ") {
-                replaced = true;
-                format!("@disabled {value}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if !replaced {
-        out.push(format!("@disabled {value}"));
-    }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
+    rdbg_core::rdbg_source_with_disabled(source, disabled)
 }
 
 fn create_file_in(dir: PathBuf, name: &str) -> io::Result<PathBuf> {
