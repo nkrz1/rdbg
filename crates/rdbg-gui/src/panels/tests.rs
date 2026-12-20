@@ -159,6 +159,15 @@
     }
 
     #[test]
+    fn asm_text_flow_matches_disassembly_colors() {
+        assert_eq!(disasm_flow_color(asm_text_flow("call 0x140001000")), disasm_flow_color(InsnFlow::Call));
+        assert_eq!(disasm_flow_color(asm_text_flow("jne 0x140001000")), disasm_flow_color(InsnFlow::ConditionalBranch));
+        assert_eq!(disasm_flow_color(asm_text_flow("ret")), disasm_flow_color(InsnFlow::Return));
+        assert_eq!(disasm_flow_color(asm_text_flow("syscall")), disasm_flow_color(InsnFlow::Syscall));
+        assert_eq!(disasm_flow_color(asm_text_flow("mov eax, 1")), theme::TEXT);
+    }
+
+    #[test]
     fn search_results_persist_per_mode() {
         let mut state = loaded_state("notepad.exe");
         state.search_mode = SearchMode::Assembly;

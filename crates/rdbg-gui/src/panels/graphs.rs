@@ -101,6 +101,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             guard.pe.as_ref().map(|pe| pe.info.image_base)
         };
         let show_rva = state.settings.interface.show_rva_in_graph;
+        let settings = state.settings.clone();
         draw_cfg_canvas(
             ui,
             &cfg,
@@ -110,6 +111,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             &mut state.cfg_node_pos,
             image_base,
             show_rva,
+            &settings,
         );
     }
 }
@@ -178,7 +180,7 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
 
 pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
-    let (xrefs, texts, ref_target): (Vec<Xref>, BTreeMap<Address, String>, Address) =
+    let (xrefs, lines, ref_target): (Vec<Xref>, BTreeMap<Address, DisasmLine>, Address) =
         active_source(state)
             .and_then(|(src, arch, default_addr)| {
                 let target = if state.cursor_addr != 0 {
@@ -189,11 +191,11 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 disassemble_from(src.as_ref(), arch, target, 4096, 400)
                     .ok()
                     .map(|insns| {
-                        let texts: BTreeMap<Address, String> = insns
-                            .iter()
-                            .map(|i| (i.address, i.text.clone()))
+                        let lines: BTreeMap<Address, DisasmLine> = map_disasm_lines(insns.clone())
+                            .into_iter()
+                            .map(|line| (line.address, line))
                             .collect();
-                        (collect_xrefs(&insns), texts, target)
+                        (collect_xrefs(&insns), lines, target)
                     })
             })
             .unwrap_or_default();
@@ -230,9 +232,9 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 return true;
             }
             let kind = format!("{:?}", x.kind).to_ascii_lowercase();
-            let text = texts
+            let text = lines
                 .get(&x.from)
-                .map(|t| t.to_ascii_lowercase())
+                .map(|line| line.text.to_ascii_lowercase())
                 .unwrap_or_default();
             kind.contains(&needle)
                 || format!("{:x}", x.from).contains(&needle)
@@ -241,6 +243,7 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         })
         .take(500)
         .collect();
+    let settings = state.settings.clone();
     egui::ScrollArea::both()
         .id_salt("refs_scroll")
         .auto_shrink([false, false])
@@ -281,8 +284,13 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             navigate_to(state, x.to);
                             state.center_tab = CenterTab::Disassembly;
                         }
-                        let text = texts.get(&x.from).cloned().unwrap_or_default();
-                        ui.label(egui::RichText::new(text).monospace());
+                        let line = lines.get(&x.from);
+                        let raw = line.map(|l| l.text.as_str()).unwrap_or("");
+                        let text = settings::format_disasm_text(raw, &settings);
+                        let color = line
+                            .map(|l| disasm_flow_color(l.flow))
+                            .unwrap_or(theme::TEXT);
+                        ui.label(egui::RichText::new(text).monospace().color(color));
                         ui.end_row();
                     }
                 });

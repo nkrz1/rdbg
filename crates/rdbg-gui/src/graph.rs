@@ -4,6 +4,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rdbg_core::Address;
 use rdbg_disasm::{CallGraph, CfgEdge, ControlFlowGraph};
 
+use crate::panels::disasm_flow_color;
+use crate::settings::{format_disasm_text, Settings};
 use crate::theme;
 
 pub fn draw_cfg_canvas(
@@ -15,6 +17,7 @@ pub fn draw_cfg_canvas(
     node_positions: &mut HashMap<Address, Pos2>,
     image_base: Option<u64>,
     show_rva: bool,
+    settings: &Settings,
 ) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, egui::Sense::drag());
@@ -161,12 +164,13 @@ pub fn draw_cfg_canvas(
                 box_rect.left() + 8.0 * z,
                 header_rect.bottom() + 4.0 * z + i as f32 * line_h,
             );
+            let formatted = format_disasm_text(&insn.text, settings);
             painter.text(
                 text_pos,
                 egui::Align2::LEFT_TOP,
-                &insn.text,
+                formatted,
                 egui::FontId::monospace(11.0 * z),
-                theme::TEXT,
+                disasm_flow_color(insn.flow),
             );
         }
     }

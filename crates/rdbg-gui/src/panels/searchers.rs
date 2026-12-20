@@ -276,6 +276,8 @@ pub(crate) fn render_searchers_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         .monospace(),
     );
     let row_h = 20.0;
+    let is_asm = state.search_mode == SearchMode::Assembly;
+    let settings = state.settings.clone();
     let mut clicked_addr: Option<Address> = None;
     egui::ScrollArea::both()
         .id_salt("search_results")
@@ -294,7 +296,13 @@ pub(crate) fn render_searchers_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                     {
                         clicked_addr = Some(*addr);
                     }
-                    ui.label(egui::RichText::new(text).monospace());
+                    if is_asm {
+                        let formatted = settings::format_disasm_text(text, &settings);
+                        let color = disasm_flow_color(asm_text_flow(text));
+                        ui.label(egui::RichText::new(formatted).monospace().color(color));
+                    } else {
+                        ui.label(egui::RichText::new(text).monospace());
+                    }
                 });
             }
         });

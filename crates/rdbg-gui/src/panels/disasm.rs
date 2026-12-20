@@ -357,6 +357,25 @@ pub(crate) fn disasm_flow_color(flow: InsnFlow) -> egui::Color32 {
     }
 }
 
+pub(crate) fn asm_text_flow(text: &str) -> InsnFlow {
+    let mnemonic = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if mnemonic == "call" || mnemonic.starts_with("call") {
+        InsnFlow::Call
+    } else if mnemonic.starts_with('j') || mnemonic == "loop" || mnemonic == "loope" || mnemonic == "loopne" {
+        InsnFlow::UnconditionalBranch
+    } else if mnemonic.starts_with("ret") {
+        InsnFlow::Return
+    } else if mnemonic.starts_with("sys") || mnemonic.starts_with("int") {
+        InsnFlow::Syscall
+    } else {
+        InsnFlow::Next
+    }
+}
+
 pub(crate) fn navigate_to(state: &mut GuiState, addr: Address) {
     let addr = translate_address(state, addr);
     if state.cursor_addr != 0 && state.cursor_addr != addr {
