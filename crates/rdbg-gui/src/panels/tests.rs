@@ -159,6 +159,18 @@
     }
 
     #[test]
+    fn sub_token_parsing_and_click_lookup() {
+        assert_eq!(parse_sub_token("sub_0x000140004a50"), Some(0x140004a50));
+        assert_eq!(parse_sub_token("sub_7ff78c4d1a10"), Some(0x7ff78c4d1a10));
+        assert_eq!(parse_sub_token("main"), None);
+        assert_eq!(parse_sub_token("sub_zz"), None);
+        let code = "void f() { sub_0x140004a50(&x); }";
+        let idx = code.find("sub_0x").unwrap_or(0) + 4;
+        assert_eq!(sub_token_at_char(code, idx), Some(0x140004a50));
+        assert_eq!(sub_token_at_char(code, 0), None);
+    }
+
+    #[test]
     fn asm_text_flow_matches_disassembly_colors() {
         assert_eq!(disasm_flow_color(asm_text_flow("call 0x140001000")), disasm_flow_color(InsnFlow::Call));
         assert_eq!(disasm_flow_color(asm_text_flow("jne 0x140001000")), disasm_flow_color(InsnFlow::ConditionalBranch));

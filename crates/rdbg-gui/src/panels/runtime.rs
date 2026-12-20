@@ -256,55 +256,8 @@ pub(crate) fn apply_reg_edit(regs: &mut rdbg_core::RegisterState, name: &str, va
     }
 }
 
-pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
-    let mode = state.mode;
-    ui.horizontal_wrapped(|ui| {
-        let tabs = [
-            (CenterTab::Disassembly, "Disassembly"),
-            (CenterTab::Cpu, "CPU"),
-            (CenterTab::Functions, "Functions"),
-            (CenterTab::Decompiler, "Decompiler"),
-            (CenterTab::Cfg, "Control Flow"),
-            (CenterTab::CallGraph, "Call Graph"),
-            (CenterTab::References, "References"),
-            (CenterTab::Seh, "SEH"),
-            (CenterTab::Symbols, "Symbols"),
-            (CenterTab::Script, "Script"),
-            (CenterTab::Plugins, "Plugins"),
-            (CenterTab::Searchers, "Searchers"),
-            (CenterTab::Hex, "Hex"),
-            (CenterTab::Imports, "Imports"),
-            (CenterTab::Exports, "Exports"),
-            (CenterTab::Sections, "Sections"),
-            (CenterTab::FileInfo, "File Info & Flags"),
-            (CenterTab::Iocs, "IOCs"),
-            (CenterTab::Security, "Security & Monitors"),
-        ]
-        .into_iter()
-        .filter(|(tab, _)| tab.visible_in(mode));
-        for (tab, label) in tabs {
-            let resp = ui.selectable_value(&mut state.center_tab, tab, label);
-            state.action_targets.insert(center_tab_key(tab), resp.rect);
-            resp.context_menu(|ui| {
-                if ui.button("☆ Add tab to Favorites").clicked() {
-                    add_favorite(
-                        state,
-                        Favorite {
-                            label: format!("Tab: {label}"),
-                            action: FavoriteAction::CenterTab(tab),
-                        },
-                    );
-                    ui.close_menu();
-                }
-            });
-        }
-    });
-    if !state.center_tab.visible_in(state.mode) {
-        state.center_tab = CenterTab::Disassembly;
-    }
-    ui.separator();
-
-    match state.center_tab {
+fn render_center_tab_body(ui: &mut egui::Ui, state: &mut GuiState, tab: CenterTab) {
+    match tab {
         CenterTab::Disassembly => render_disasm_tab(ui, state),
         CenterTab::Cpu => render_cpu_tab(ui, state),
         CenterTab::Functions => render_functions_tab(ui, state),
@@ -324,6 +277,129 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         CenterTab::FileInfo => render_file_info_tab(ui, state),
         CenterTab::Iocs => render_iocs_tab(ui, state),
         CenterTab::Security => render_security_tab(ui, state),
+    }
+}
+
+pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
+    let mode = state.mode;
+    let tabs: Vec<(CenterTab, &'static str)> = [
+        (CenterTab::Disassembly, "Disassembly"),
+        (CenterTab::Cpu, "CPU"),
+        (CenterTab::Functions, "Functions"),
+        (CenterTab::Decompiler, "Decompiler"),
+        (CenterTab::Cfg, "Control Flow"),
+        (CenterTab::CallGraph, "Call Graph"),
+        (CenterTab::References, "References"),
+        (CenterTab::Seh, "SEH"),
+        (CenterTab::Symbols, "Symbols"),
+        (CenterTab::Script, "Script"),
+        (CenterTab::Plugins, "Plugins"),
+        (CenterTab::Searchers, "Searchers"),
+        (CenterTab::Hex, "Hex"),
+        (CenterTab::Imports, "Imports"),
+        (CenterTab::Exports, "Exports"),
+        (CenterTab::Sections, "Sections"),
+        (CenterTab::FileInfo, "File Info & Flags"),
+        (CenterTab::Iocs, "IOCs"),
+        (CenterTab::Security, "Security & Monitors"),
+    ]
+    .into_iter()
+    .filter(|(tab, _)| tab.visible_in(mode))
+    .collect();
+    ui.horizontal_wrapped(|ui| {
+        for &(tab, label) in &tabs {
+            let resp = ui.selectable_value(&mut state.center_tab, tab, label);
+            state.action_targets.insert(center_tab_key(tab), resp.rect);
+            resp.context_menu(|ui| {
+                if ui.button("☆ Add tab to Favorites").clicked() {
+                    add_favorite(
+                        state,
+                        Favorite {
+                            label: format!("Tab: {label}"),
+                            action: FavoriteAction::CenterTab(tab),
+                        },
+                    );
+                    ui.close_menu();
+                }
+            });
+        }
+        ui.separator();
+        let dock_label = state.dock_tab.map(favorites::center_tab_label).unwrap_or("Off");
+        egui::ComboBox::from_id_salt("dock_picker")
+            .selected_text(format!("Dock: {dock_label}"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.dock_tab, None, "Off");
+                for &(tab, label) in &tabs {
+                    ui.selectable_value(&mut state.dock_tab, Some(tab), label);
+                }
+            });
+    });
+    if !state.center_tab.visible_in(state.mode) {
+        state.center_tab = CenterTab::Disassembly;
+    }
+    if let Some(dock) = state.dock_tab {
+        if !dock.visible_in(state.mode) {
+            state.dock_tab = None;
+        }
+    }
+    ui.separator();
+
+    let main_tab = state.center_tab;
+    let dock_tab = state.dock_tab;
+    if let Some(dock_tab) = dock_tab {
+        let full_rect = ui.available_rect_before_wrap();
+        let splitter_h = 6.0;
+        let max_dock = (full_rect.height() - 120.0 - splitter_h).max(80.0);
+        let dock_h = state.dock_height.clamp(80.0, max_dock);
+        let main_rect = egui::Rect::from_min_max(
+            full_rect.min,
+            egui::pos2(full_rect.max.x, full_rect.max.y - dock_h - splitter_h),
+        );
+        let splitter_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.min.x, main_rect.max.y),
+            egui::pos2(full_rect.max.x, main_rect.max.y + splitter_h),
+        );
+        let dock_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.min.x, splitter_rect.max.y),
+            full_rect.max,
+        );
+        let mut main_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(main_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        render_center_tab_body(&mut main_ui, state, main_tab);
+        let splitter = ui.interact(
+            splitter_rect,
+            egui::Id::new("center_dock_splitter"),
+            egui::Sense::drag(),
+        );
+        if splitter.dragged() {
+            state.dock_height = (state.dock_height - splitter.drag_delta().y).clamp(80.0, max_dock);
+        }
+        if splitter.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        ui.painter().rect_filled(splitter_rect, 0.0, theme::BORDER);
+        let mut dock_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(dock_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        dock_ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Dock: {}", favorites::center_tab_label(dock_tab)))
+                    .strong()
+                    .color(theme::ORANGE),
+            );
+            if ui.small_button("Close").clicked() {
+                state.dock_tab = None;
+            }
+        });
+        dock_ui.separator();
+        render_center_tab_body(&mut dock_ui, state, dock_tab);
+    } else {
+        render_center_tab_body(ui, state, main_tab);
     }
 }
 

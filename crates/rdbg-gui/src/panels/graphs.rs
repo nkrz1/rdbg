@@ -1,43 +1,90 @@
 use super::*;
 
+pub(crate) fn decompile_at_cursor(state: &mut GuiState) {
+    let started = std::time::Instant::now();
+    let out = active_source(state).map(|(src, arch, default_addr)| {
+        let target = if state.cursor_addr != 0 {
+            state.cursor_addr
+        } else {
+            default_addr
+        };
+        (
+            target,
+            decompile_to_text(state, src.as_ref(), arch, target),
+        )
+    });
+    if let Some((target, result)) = out {
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        match result {
+            Ok(code) => {
+                push_log(
+                    state,
+                    format!(
+                        "decompiled 0x{target:x} ({} chars) in {:.3} ms",
+                        code.len(),
+                        elapsed
+                    ),
+                );
+                state.decompiled_text = code;
+            }
+            Err(e) => {
+                push_log(
+                    state,
+                    format!("decompile 0x{target:x} failed in {:.3} ms: {e}", elapsed),
+                );
+                state.decompiled_text = format!("decompile error: {e}");
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_sub_token(token: &str) -> Option<Address> {
+    let rest = token.strip_prefix("sub_")?;
+    let hex = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))
+        .unwrap_or(rest);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
+pub(crate) fn sub_token_at_char(text: &str, char_idx: usize) -> Option<Address> {
+    let chars: Vec<char> = text.chars().collect();
+    let is_token_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut idx = char_idx.min(chars.len());
+    if idx == chars.len() || !is_token_char(chars[idx]) {
+        if idx > 0 && is_token_char(chars[idx - 1]) {
+            idx -= 1;
+        } else {
+            return None;
+        }
+    }
+    let mut start = idx;
+    while start > 0 && is_token_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx;
+    while end < chars.len() && is_token_char(chars[end]) {
+        end += 1;
+    }
+    let token: String = chars[start..end].iter().collect();
+    parse_sub_token(&token)
+}
+
 pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal(|ui| {
         let decompile_resp = ui.button("Decompile at cursor / RIP");
         state.action_targets.insert("btn.decompile", decompile_resp.rect);
         if decompile_resp.clicked() {
-            let started = std::time::Instant::now();
-            let out = active_source(state).map(|(src, arch, default_addr)| {
-                let target = if state.cursor_addr != 0 {
-                    state.cursor_addr
-                } else {
-                    default_addr
-                };
-                (
-                    target,
-                    decompile_to_text(state, src.as_ref(), arch, target),
-                )
-            });
-            if let Some((target, result)) = out {
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                match result {
-                    Ok(code) => {
-                        push_log(
-                            state,
-                            format!(
-                                "decompiled 0x{target:x} ({} chars) in {:.3} ms",
-                                code.len(),
-                                elapsed
-                            ),
-                        );
-                        state.decompiled_text = code;
-                    }
-                    Err(e) => {
-                        push_log(state, format!("decompile 0x{target:x} failed in {:.3} ms: {e}", elapsed));
-                        state.decompiled_text = format!("decompile error: {e}");
-                    }
-                }
-            }
+            decompile_at_cursor(state);
         }
+        ui.label(
+            egui::RichText::new("Ctrl+Click on sub_<addr> to decompile it")
+                .weak()
+                .small(),
+        );
     });
     egui::ScrollArea::both()
         .auto_shrink([false, false])
@@ -47,13 +94,23 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 job.wrap.max_width = wrap_width;
                 ui.fonts(|fonts| fonts.layout_job(job))
             };
-            ui.add(
-                egui::TextEdit::multiline(&mut state.decompiled_text)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(28)
-                    .layouter(&mut layouter),
-            );
+            let output = egui::TextEdit::multiline(&mut state.decompiled_text)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY)
+                .desired_rows(28)
+                .layouter(&mut layouter)
+                .show(ui);
+            let ctrl_click = output.response.clicked()
+                && ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            if ctrl_click {
+                if let Some(pointer) = output.response.interact_pointer_pos() {
+                    let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
+                    if let Some(addr) = sub_token_at_char(&state.decompiled_text, cursor.ccursor.index) {
+                        navigate_to(state, addr);
+                        decompile_at_cursor(state);
+                    }
+                }
+            }
         });
 }
 

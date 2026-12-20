@@ -354,6 +354,33 @@ pub(crate) fn is_asm_register(token: &str) -> bool {
     false
 }
 
+fn asm_mnemonic_color(mnemonic: &str, flow: InsnFlow) -> egui::Color32 {
+    if !matches!(flow, InsnFlow::Next) {
+        return disasm_flow_color(flow);
+    }
+    let m = mnemonic.to_ascii_lowercase();
+    if m.starts_with("mov") || m.starts_with("lea") || m.starts_with("xchg") || m.starts_with("cmov") || m.starts_with("set") || m.starts_with("lods") || m.starts_with("stos") {
+        egui::Color32::from_rgb(0x82, 0xD2, 0xCE)
+    } else if m.starts_with("push") || m.starts_with("pop") || matches!(m.as_str(), "leave" | "enter") {
+        egui::Color32::from_rgb(0x96, 0xD2, 0x96)
+    } else if matches!(
+        m.as_str(),
+        "add" | "sub" | "adc" | "sbb" | "inc" | "dec" | "neg" | "not" | "and" | "or"
+            | "xor" | "test" | "cmp" | "mul" | "imul" | "div" | "idiv" | "shl" | "shr"
+            | "sar" | "sal" | "rol" | "ror" | "rcl" | "rcr" | "bt" | "bts" | "btr"
+            | "btc" | "bsf" | "bsr" | "cdq" | "cqo" | "cbw" | "cwde" | "cdqe" | "xadd"
+            | "cmpxchg"
+    ) {
+        egui::Color32::from_rgb(0xF0, 0xBE, 0x6E)
+    } else if matches!(m.as_str(), "nop" | "ud2" | "hlt" | "pause" | "int3") {
+        egui::Color32::from_rgb(0x96, 0xA0, 0xB4)
+    } else if matches!(m.as_str(), "rep" | "repe" | "repne" | "lock") {
+        COLOR_KEYWORD
+    } else {
+        egui::Color32::from_rgb(0xDC, 0xDC, 0xAA)
+    }
+}
+
 fn is_asm_keyword(lower: &str) -> bool {
     matches!(
         lower,
@@ -453,7 +480,7 @@ pub(crate) fn highlight_asm(text: &str, flow: InsnFlow, font_size: f32) -> egui:
             let token = &text[start..end];
             let lower = token.to_ascii_lowercase();
             let color = if first_token {
-                disasm_flow_color(flow)
+                asm_mnemonic_color(&lower, flow)
             } else if is_asm_register(token) {
                 COLOR_ASM_REGISTER
             } else if is_asm_keyword(&lower) {
@@ -502,7 +529,10 @@ mod rdbg_syntax_tests {
         let text = "mov rax, qword ptr [rbp-20] ; note";
         let job = highlight_asm(text, InsnFlow::Next, 12.0);
         let colors: Vec<egui::Color32> = job.sections.iter().map(|s| s.format.color).collect();
-        assert_eq!(job.sections[0].format.color, disasm_flow_color(InsnFlow::Next));
+        assert_eq!(job.sections[0].format.color, asm_mnemonic_color("mov", InsnFlow::Next));
+        assert_ne!(asm_mnemonic_color("mov", InsnFlow::Next), COLOR_PLAIN);
+        assert_ne!(asm_mnemonic_color("sub", InsnFlow::Next), COLOR_PLAIN);
+        assert_ne!(asm_mnemonic_color("nop", InsnFlow::Next), COLOR_PLAIN);
         assert!(colors.contains(&COLOR_ASM_REGISTER));
         assert!(colors.contains(&COLOR_KEYWORD));
         assert!(colors.contains(&COLOR_NUMBER));
