@@ -6,7 +6,7 @@ use rdbg_core::{
     format_hex_dump, parse_hex_bytes as parse_core_hex_bytes, parse_hex_u64 as parse_hex, Address,
     Arch, HexByteError, MemorySource, ModuleInfo,
 };
-use rdbg_decompiler::decompile_pseudocode;
+use rdbg_decompiler::decompile_pseudocode_with_symbols;
 use rdbg_disasm::{
     build_call_graph, build_cfg, collect_xrefs, disassemble_from, search_ascii, search_assembly,
     search_code_refs_in_source, search_hex, search_magic, search_rop_gadgets, search_value,

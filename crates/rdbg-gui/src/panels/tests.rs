@@ -30,6 +30,39 @@
     }
 
     #[test]
+    fn known_function_symbols_skip_generated_names_and_include_pdb() {
+        let mut state = GuiState::default();
+        state.functions.push(FunctionEntry {
+            address: 0x140001000,
+            name: String::from("rdbg_add"),
+            size: 0,
+            kind: "export",
+        });
+        state.functions.push(FunctionEntry {
+            address: 0x140001020,
+            name: String::from("sub_140001020"),
+            size: 0,
+            kind: "call",
+        });
+        state.functions.push(FunctionEntry {
+            address: 0x140001030,
+            name: String::from("entry_0x140001030"),
+            size: 0,
+            kind: "entry",
+        });
+        state.pdb_symbols.push(rdbg_decompiler::pdb::PdbSymbol {
+            address: 0x140001040,
+            name: String::from("pdb_function"),
+            kind: String::from("Function"),
+        });
+        let symbols = known_function_symbols(&state);
+        assert!(symbols.iter().any(|(addr, name)| *addr == 0x140001000 && name == "rdbg_add"));
+        assert!(symbols.iter().any(|(addr, name)| *addr == 0x140001040 && name == "pdb_function"));
+        assert!(!symbols.iter().any(|(addr, _)| *addr == 0x140001020));
+        assert!(!symbols.iter().any(|(addr, _)| *addr == 0x140001030));
+    }
+
+    #[test]
     fn goto_dialog_prefills_cursor_and_requests_focus() {
         let mut state = GuiState::default();
         state.cursor_addr = 0x140001000;
@@ -247,8 +280,15 @@
         assert_eq!(parse_sub_token("sub_zz"), None);
         let code = "void f() { sub_0x140004a50(&x); }";
         let idx = code.find("sub_0x").unwrap_or(0) + 4;
-        assert_eq!(sub_token_at_char(code, idx), Some(0x140004a50));
-        assert_eq!(sub_token_at_char(code, 0), None);
+        assert_eq!(decompile_token_address(code, idx, &[]), Some(0x140004a50));
+        assert_eq!(decompile_token_address(code, 0, &[]), None);
+        let known = vec![(0x140002fb0, String::from("rdbg_add"))];
+        let named = "return rdbg_add(x);";
+        assert_eq!(
+            decompile_token_address(named, 10, &known),
+            Some(0x140002fb0)
+        );
+        assert_eq!(decompile_token_address(named, 0, &known), None);
     }
 
     #[test]

@@ -100,6 +100,67 @@ pub(crate) fn resolve_decompile_name(state: &GuiState, addr: Address) -> Option<
         .map(|s| s.name.clone())
 }
 
+pub(crate) fn known_function_symbols(state: &GuiState) -> Vec<(Address, String)> {
+    let (translation, exports) = {
+        let mcp = mcp_arc(state);
+        let guard = lock_mcp(&mcp);
+        let modules = guard
+            .session
+            .as_ref()
+            .map(|s| s.modules.as_slice())
+            .unwrap_or(&[]);
+        let pe = guard.pe.as_ref();
+        let translation = pe.and_then(|pe| {
+            rdbg_mcp::address_translation(pe, modules, guard.pe_path.as_deref())
+        });
+        let exports: Vec<(Address, String)> = pe
+            .map(|pe| {
+                pe.exports
+                    .iter()
+                    .filter_map(|e| {
+                        let name = e.name.as_ref()?;
+                        if name.is_empty() || name.starts_with("sub_") {
+                            return None;
+                        }
+                        Some((pe.info.image_base + e.rva as u64, name.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (translation, exports)
+    };
+    let mut known: BTreeMap<Address, String> = BTreeMap::new();
+    for (addr, name) in exports {
+        let addr = rdbg_mcp::apply_address_translation(translation, addr);
+        known.entry(addr).or_insert(name);
+    }
+    for entry in &state.functions {
+        if entry.name.is_empty()
+            || entry.name.starts_with("sub_")
+            || entry.kind == "entry"
+        {
+            continue;
+        }
+        let addr = rdbg_mcp::apply_address_translation(translation, entry.address);
+        known
+            .entry(addr)
+            .or_insert_with(|| entry.name.clone());
+    }
+    for symbol in &state.pdb_symbols {
+        if symbol.name.is_empty()
+            || symbol.name.starts_with("sub_")
+            || !matches!(symbol.kind.as_str(), "Function" | "Public")
+        {
+            continue;
+        }
+        let addr = rdbg_mcp::apply_address_translation(translation, symbol.address);
+        known
+            .entry(addr)
+            .or_insert_with(|| symbol.name.clone());
+    }
+    known.into_iter().collect()
+}
+
 pub(crate) fn decompile_to_text(
     state: &GuiState,
     src: &dyn rdbg_core::MemorySource,
@@ -107,7 +168,14 @@ pub(crate) fn decompile_to_text(
     addr: Address,
 ) -> rdbg_core::Result<String> {
     let fn_name = resolve_decompile_name(state, addr);
-    rdbg_decompiler::decompile_pseudocode(src, arch, addr, fn_name.as_deref())
+    let symbols = known_function_symbols(state);
+    rdbg_decompiler::decompile_pseudocode_with_symbols(
+        src,
+        arch,
+        addr,
+        fn_name.as_deref(),
+        &symbols,
+    )
 }
 
 pub(crate) fn current_address_translation(state: &GuiState) -> Option<(Address, Address, u64)> {

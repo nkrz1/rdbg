@@ -124,7 +124,7 @@ pub(crate) fn parse_sub_token(token: &str) -> Option<Address> {
     u64::from_str_radix(hex, 16).ok()
 }
 
-pub(crate) fn sub_token_at_char(text: &str, char_idx: usize) -> Option<Address> {
+fn token_at_char(text: &str, char_idx: usize) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let is_token_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut idx = char_idx.min(chars.len());
@@ -143,8 +143,22 @@ pub(crate) fn sub_token_at_char(text: &str, char_idx: usize) -> Option<Address> 
     while end < chars.len() && is_token_char(chars[end]) {
         end += 1;
     }
-    let token: String = chars[start..end].iter().collect();
-    parse_sub_token(&token)
+    Some(chars[start..end].iter().collect())
+}
+
+pub(crate) fn decompile_token_address(
+    text: &str,
+    char_idx: usize,
+    known: &[(Address, String)],
+) -> Option<Address> {
+    let token = token_at_char(text, char_idx)?;
+    if let Some(addr) = parse_sub_token(&token) {
+        return Some(addr);
+    }
+    known
+        .iter()
+        .find(|(_, name)| name == &token)
+        .map(|(addr, _)| *addr)
 }
 
 pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
@@ -160,7 +174,7 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             decompile_at_cursor(state);
         }
         ui.label(
-            egui::RichText::new("Ctrl+Click on sub_<addr> opens a new tab · X shows xrefs to cursor")
+            egui::RichText::new("Ctrl+Click on a known function name or sub_<addr> opens a new tab · X shows xrefs to cursor")
                 .weak()
                 .small(),
         );
@@ -231,6 +245,7 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 .weak(),
         );
     }
+    let known_symbols = known_function_symbols(state);
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -250,7 +265,11 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             if ctrl_click {
                 if let Some(pointer) = output.response.interact_pointer_pos() {
                     let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
-                    if let Some(addr) = sub_token_at_char(&state.decompiled_text, cursor.ccursor.index) {
+                    if let Some(addr) = decompile_token_address(
+                        &state.decompiled_text,
+                        cursor.ccursor.index,
+                        &known_symbols,
+                    ) {
                         navigate_to(state, addr);
                         decompile_at_cursor(state);
                     }

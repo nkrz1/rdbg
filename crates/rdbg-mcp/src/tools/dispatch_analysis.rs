@@ -42,8 +42,36 @@ pub(crate) fn dispatch_analysis(
                         .unwrap_or(&[]);
                     resolve_function_name(pe, modules, state.pe_path.as_deref(), addr)
                 });
-            decompile_pseudocode(src.as_ref(), arch, addr, fn_name.as_deref())
-                .map_err(|e| e.to_string())
+            let symbols: Vec<(Address, String)> = state
+                .pe
+                .as_ref()
+                .map(|pe| {
+                    let modules = state
+                        .session
+                        .as_ref()
+                        .map(|s| s.modules.as_slice())
+                        .unwrap_or(&[]);
+                    let translation = address_translation(pe, modules, state.pe_path.as_deref());
+                    discover_pe_functions(pe)
+                        .into_iter()
+                        .filter(|f| f.kind != "entry" && !f.name.starts_with("sub_"))
+                        .map(|f| {
+                            (
+                                apply_address_translation(translation, f.address),
+                                f.name,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            decompile_pseudocode_with_symbols(
+                src.as_ref(),
+                arch,
+                addr,
+                fn_name.as_deref(),
+                &symbols,
+            )
+            .map_err(|e| e.to_string())
         }
         "cfg" => {
             let (src, arch, default_addr) = active_source(state)?;

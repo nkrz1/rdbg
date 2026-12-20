@@ -5,14 +5,14 @@ use std::process;
 use std::sync::{Arc, Mutex};
 
 use rdbg_core::{format_hex_dump, parse_hex_u64, Arch, MemorySource};
-use rdbg_decompiler::decompile_pseudocode;
+use rdbg_decompiler::decompile_pseudocode_with_symbols;
 use rdbg_disasm::{
     disassemble_from, search_ascii, search_assembly, search_hex, search_magic,
     search_rop_gadgets, search_value, search_wide,
 };
 use rdbg_mcp::{
-    default_mcp_addr, resolve_function_name, run_stdio_server, spawn_auto_mcp, spawn_tcp_server,
-    McpEngineState,
+    address_translation, apply_address_translation, default_mcp_addr, discover_pe_functions,
+    resolve_function_name, run_stdio_server, spawn_auto_mcp, spawn_tcp_server, McpEngineState,
 };
 
 mod script;
@@ -401,7 +401,17 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     resolve_function_name(pe, &session.modules, Some(exe_path), addr)
                 });
                 let arch = pe_static.as_ref().map(|pe| pe.info.arch).unwrap_or(Arch::X64);
-                match decompile_pseudocode(&mem, arch, addr, name.as_deref()) {
+                let symbols = pe_static
+                    .as_ref()
+                    .map(|pe| known_pe_symbols(pe, &session.modules, Some(exe_path)))
+                    .unwrap_or_default();
+                match decompile_pseudocode_with_symbols(
+                    &mem,
+                    arch,
+                    addr,
+                    name.as_deref(),
+                    &symbols,
+                ) {
                     Ok(code) => println!("{code}"),
                     Err(e) => println!("decompile failed: {e}"),
                 }
@@ -713,9 +723,28 @@ fn cmd_disasm(pe: &PeImage, va: u64, count: usize) {
     }
 }
 
+fn known_pe_symbols(
+    pe: &PeImage,
+    modules: &[rdbg_core::ModuleInfo],
+    path: Option<&str>,
+) -> Vec<(u64, String)> {
+    let translation = address_translation(pe, modules, path);
+    discover_pe_functions(pe)
+        .into_iter()
+        .filter(|f| f.kind != "entry" && !f.name.starts_with("sub_"))
+        .map(|f| {
+            (
+                apply_address_translation(translation, f.address),
+                f.name,
+            )
+        })
+        .collect()
+}
+
 fn cmd_decompile(pe: &PeImage, va: u64) {
     let name = resolve_function_name(pe, &[], None, va);
-    match decompile_pseudocode(pe, pe.info.arch, va, name.as_deref()) {
+    let symbols = known_pe_symbols(pe, &[], None);
+    match decompile_pseudocode_with_symbols(pe, pe.info.arch, va, name.as_deref(), &symbols) {
         Ok(code) => println!("{code}"),
         Err(e) => eprintln!("decompile failed: {e}"),
     }
