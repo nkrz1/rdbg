@@ -179,6 +179,10 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             bp_action = Some(RowMenuAction::SetRip(row_addr));
                                             ui.close_menu();
                                         }
+                                        if ui.button("Run to here (F4)").clicked() {
+                                            bp_action = Some(RowMenuAction::RunToCursor(row_addr));
+                                            ui.close_menu();
+                                        }
                                         if ui.button("Edit bytes...").clicked() {
                                             hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
                                             ui.close_menu();

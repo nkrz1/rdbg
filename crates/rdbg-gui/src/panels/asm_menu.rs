@@ -16,6 +16,7 @@ pub(crate) enum RowMenuAction {
     MemoryBreakpoint(Address),
     RemoveBreakpointsAt(Address),
     SetRip(Address),
+    RunToCursor(Address),
 }
 
 pub(crate) fn format_copy_bytes(hex: &str) -> String {
@@ -252,6 +253,12 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
             };
             push_log(state, message);
         }
+        RowMenuAction::RunToCursor(addr) => {
+            navigate_to(state, addr);
+            crate::app::run_control_action(state, "run to cursor", move |sess| {
+                sess.run_to_cursor(addr)
+            });
+        }
     }
 }
 
@@ -402,6 +409,10 @@ pub(crate) fn disasm_row_context_menu(
     });
     if ui.button("Set RIP here").clicked() {
         action = Some(RowMenuAction::SetRip(line.address));
+        ui.close_menu();
+    }
+    if ui.button("Run to here (F4)").clicked() {
+        action = Some(RowMenuAction::RunToCursor(line.address));
         ui.close_menu();
     }
     if ui.button("Xrefs to this address (X)").clicked() {

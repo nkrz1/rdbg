@@ -12,6 +12,82 @@ pub struct Notification {
     pub expires_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontConfig {
+    pub ui_family: String,
+    pub mono_family: String,
+    pub ui_size: f32,
+    pub mono_size: f32,
+}
+
+impl Default for FontConfig {
+    fn default() -> Self {
+        Self {
+            ui_family: String::from("Default"),
+            mono_family: String::from("Default"),
+            ui_size: 14.0,
+            mono_size: 13.0,
+        }
+    }
+}
+
+impl FontConfig {
+    pub fn summary(&self) -> String {
+        format!(
+            "ui_family={} mono_family={} ui_size={} mono_size={}",
+            self.ui_family, self.mono_family, self.ui_size, self.mono_size
+        )
+    }
+
+    pub fn set_from(
+        &mut self,
+        ui_family: Option<&str>,
+        mono_family: Option<&str>,
+        ui_size: Option<f32>,
+        mono_size: Option<f32>,
+    ) -> std::result::Result<(), String> {
+        let mut next = self.clone();
+        if let Some(family) = ui_family {
+            next.ui_family = normalize_font_family(family, "ui_family")?;
+        }
+        if let Some(family) = mono_family {
+            next.mono_family = normalize_font_family(family, "mono_family")?;
+        }
+        if let Some(size) = ui_size {
+            next.ui_size = normalize_font_size(size, "ui_size")?;
+        }
+        if let Some(size) = mono_size {
+            next.mono_size = normalize_font_size(size, "mono_size")?;
+        }
+        *self = next;
+        Ok(())
+    }
+}
+
+fn normalize_font_family(text: &str, key: &str) -> std::result::Result<String, String> {
+    let text = text.trim();
+    let valid = !text.is_empty()
+        && text.len() <= 64
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_');
+    if !valid {
+        return Err(format!("invalid font family for {key}: {text}"));
+    }
+    if text.eq_ignore_ascii_case("default") {
+        Ok(String::from("Default"))
+    } else {
+        Ok(text.to_string())
+    }
+}
+
+fn normalize_font_size(size: f32, key: &str) -> std::result::Result<f32, String> {
+    if !(8.0..=32.0).contains(&size) {
+        return Err(format!("{key} must be between 8 and 32"));
+    }
+    Ok(size.round())
+}
+
 #[derive(Default)]
 pub struct McpEngineState {
     pub pe: Option<PeImage>,
@@ -26,6 +102,8 @@ pub struct McpEngineState {
     pub annotations_target: Option<String>,
     pub notifications: Vec<Notification>,
     pub next_notification_id: u64,
+    pub fonts: FontConfig,
+    pub fonts_revision: u64,
 }
 
 impl McpEngineState {

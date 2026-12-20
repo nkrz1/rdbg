@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use rdbg_core::{parse_hex_u64 as parse_hex, Address, MemorySource};
 use rdbg_disasm::{
-    assemble_instruction_keep_size, build_call_graph, build_cfg, collect_xrefs, disassemble_around, disassemble_from,
+    assemble_instruction_keep_size, build_call_graph, build_cfg, collect_xrefs,
+    describe_encoded_instruction, disassemble_around, disassemble_from,
     search_assembly, search_code_refs_in_source,
     search_hex, search_magic, search_rop_gadgets, search_value, DecodedInstruction, InsnFlow, Xref,
     XrefKind,

@@ -553,7 +553,7 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                 dialog.keep_size,
                 dialog.fill_nops,
             );
-            let raw_len = assemble_instruction_keep_size(
+            let raw = assemble_instruction_keep_size(
                 arch,
                 dialog.address,
                 &dialog.input,
@@ -561,8 +561,8 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                 false,
                 false,
             )
-            .ok()
-            .map(|raw| raw.len());
+            .ok();
+            let raw_len = raw.as_ref().map(|bytes| bytes.len());
             match &result {
                 Ok(bytes) => {
                     ui.colored_label(
@@ -571,6 +571,13 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                     );
                     let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
                     ui.label(format!("Bytes ({}): {hex}", bytes.len()));
+                    if let Some(raw_bytes) = &raw {
+                        let preview =
+                            describe_encoded_instruction(arch, dialog.address, raw_bytes);
+                        if !preview.is_empty() {
+                            ui.label(format!("Decoded: {preview}"));
+                        }
+                    }
                     if let Some(raw_len) = raw_len {
                         if dialog.original_len > 0 && raw_len < dialog.original_len {
                             if dialog.keep_size || dialog.fill_nops {

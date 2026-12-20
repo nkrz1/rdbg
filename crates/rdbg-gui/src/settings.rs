@@ -36,6 +36,7 @@ pub enum SettingsTab {
     Exceptions,
     Disassembler,
     Interface,
+    Fonts,
     Theme,
 }
 
@@ -155,6 +156,141 @@ impl Default for InterfaceSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontSettings {
+    pub ui_family: String,
+    pub mono_family: String,
+    pub ui_size: f32,
+    pub mono_size: f32,
+}
+
+impl Default for FontSettings {
+    fn default() -> Self {
+        Self {
+            ui_family: String::from("Default"),
+            mono_family: String::from("Default"),
+            ui_size: 14.0,
+            mono_size: 13.0,
+        }
+    }
+}
+
+impl FontSettings {
+    pub fn from_config(config: &rdbg_mcp::FontConfig) -> Self {
+        Self {
+            ui_family: config.ui_family.clone(),
+            mono_family: config.mono_family.clone(),
+            ui_size: config.ui_size,
+            mono_size: config.mono_size,
+        }
+    }
+
+    pub fn to_config(&self) -> rdbg_mcp::FontConfig {
+        rdbg_mcp::FontConfig {
+            ui_family: self.ui_family.clone(),
+            mono_family: self.mono_family.clone(),
+            ui_size: self.ui_size,
+            mono_size: self.mono_size,
+        }
+    }
+}
+
+pub const UI_FONT_FILES: &[(&str, &str)] = &[
+    ("Default", ""),
+    ("Segoe UI", "segoeui.ttf"),
+    ("Arial", "arial.ttf"),
+    ("Tahoma", "tahoma.ttf"),
+    ("Verdana", "verdana.ttf"),
+];
+
+pub const MONO_FONT_FILES: &[(&str, &str)] = &[
+    ("Default", ""),
+    ("Consolas", "consola.ttf"),
+    ("Cascadia Mono", "CascadiaMono.ttf"),
+    ("Lucida Console", "lucon.ttf"),
+    ("Courier New", "cour.ttf"),
+];
+
+fn font_file_for<'a>(choices: &'a [(&'a str, &'a str)], family: &str) -> Option<&'a str> {
+    choices
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(family))
+        .map(|(_, file)| *file)
+        .filter(|file| !file.is_empty())
+}
+
+fn read_windows_font(file: &str) -> Option<Vec<u8>> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| String::from("C:\\Windows"));
+    fs::read(PathBuf::from(windir).join("Fonts").join(file)).ok()
+}
+
+fn add_font_choice(
+    definitions: &mut egui::FontDefinitions,
+    key: &str,
+    choices: &[(&str, &str)],
+    family: &str,
+    target: egui::FontFamily,
+) {
+    let Some(file) = font_file_for(choices, family) else {
+        return;
+    };
+    let Some(bytes) = read_windows_font(file) else {
+        return;
+    };
+    definitions
+        .font_data
+        .insert(key.to_string(), egui::FontData::from_owned(bytes));
+    definitions
+        .families
+        .entry(target)
+        .or_default()
+        .insert(0, key.to_string());
+}
+
+pub fn apply_fonts(ctx: &egui::Context, settings: &FontSettings) {
+    let mut definitions = egui::FontDefinitions::default();
+    add_font_choice(
+        &mut definitions,
+        "rdbg_ui",
+        UI_FONT_FILES,
+        &settings.ui_family,
+        egui::FontFamily::Proportional,
+    );
+    add_font_choice(
+        &mut definitions,
+        "rdbg_mono",
+        MONO_FONT_FILES,
+        &settings.mono_family,
+        egui::FontFamily::Monospace,
+    );
+    ctx.set_fonts(definitions);
+    let ui_size = settings.ui_size.clamp(8.0, 32.0);
+    let mono_size = settings.mono_size.clamp(8.0, 32.0);
+    ctx.style_mut(|style| {
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(ui_size, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(ui_size, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new((ui_size - 2.0).max(8.0), egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(ui_size + 6.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::new(mono_size, egui::FontFamily::Monospace),
+        );
+    });
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -163,6 +299,7 @@ pub struct Settings {
     pub exceptions: ExceptionSettings,
     pub disassembler: DisassemblerSettings,
     pub interface: InterfaceSettings,
+    pub fonts: FontSettings,
     pub theme: ThemeColors,
 }
 
@@ -328,6 +465,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     (SettingsTab::Exceptions, "Exceptions"),
                     (SettingsTab::Disassembler, "Disassembler"),
                     (SettingsTab::Interface, "Interface"),
+                    (SettingsTab::Fonts, "Fonts"),
                     (SettingsTab::Theme, "Theme"),
                 ] {
                     ui.selectable_value(&mut state.settings_tab, tab, label);
@@ -345,6 +483,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     SettingsTab::Exceptions => render_exceptions_tab(ui, state, &mut draft),
                     SettingsTab::Disassembler => render_disassembler_tab(ui, &mut draft),
                     SettingsTab::Interface => render_interface_tab(ui, &mut draft),
+                    SettingsTab::Fonts => render_fonts_tab(ui, &mut draft),
                     SettingsTab::Theme => render_theme_tab(ui, &mut draft),
                 });
             ui.separator();
@@ -376,6 +515,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
         state.settings = draft;
         theme::set_active(new_theme);
         theme::apply(ctx);
+        apply_fonts(ctx, &state.settings.fonts);
         if let Err(e) = save_settings(&state.settings) {
             state
                 .console_log
@@ -702,6 +842,61 @@ fn render_theme_preview(ui: &mut egui::Ui, t: &ThemeColors) {
         });
 }
 
+fn render_fonts_tab(ui: &mut egui::Ui, draft: &mut Settings) {
+    ui.label(egui::RichText::new("UI font").strong());
+    ui.horizontal(|ui| {
+        ui.label("Family:");
+        egui::ComboBox::from_id_salt("fonts_ui_family")
+            .selected_text(draft.fonts.ui_family.clone())
+            .show_ui(ui, |ui| {
+                for (name, _) in UI_FONT_FILES {
+                    ui.selectable_value(&mut draft.fonts.ui_family, name.to_string(), *name);
+                }
+            });
+        ui.label("Size:");
+        ui.add(egui::Slider::new(&mut draft.fonts.ui_size, 8.0..=32.0).step_by(1.0));
+    });
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Monospace font").strong());
+    ui.horizontal(|ui| {
+        ui.label("Family:");
+        egui::ComboBox::from_id_salt("fonts_mono_family")
+            .selected_text(draft.fonts.mono_family.clone())
+            .show_ui(ui, |ui| {
+                for (name, _) in MONO_FONT_FILES {
+                    ui.selectable_value(&mut draft.fonts.mono_family, name.to_string(), *name);
+                }
+            });
+        ui.label("Size:");
+        ui.add(egui::Slider::new(&mut draft.fonts.mono_size, 8.0..=32.0).step_by(1.0));
+    });
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(
+            "Font files are loaded from the Windows Fonts folder. Changes apply when you click Save.",
+        )
+        .small(),
+    );
+}
+
+pub fn sync_fonts(state: &mut GuiState, ctx: &egui::Context) {
+    let mcp = std::sync::Arc::clone(&state.mcp);
+    let mut guard = mcp.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.fonts_revision != state.fonts_revision {
+        state.settings.fonts = FontSettings::from_config(&guard.fonts);
+        state.fonts_revision = guard.fonts_revision;
+        apply_fonts(ctx, &state.settings.fonts);
+        let _ = save_settings(&state.settings);
+        return;
+    }
+    let config = state.settings.fonts.to_config();
+    if guard.fonts != config {
+        guard.fonts = config;
+        guard.fonts_revision = guard.fonts_revision.wrapping_add(1);
+        state.fonts_revision = guard.fonts_revision;
+    }
+}
+
 fn render_interface_tab(ui: &mut egui::Ui, draft: &mut Settings) {
     for (value, label) in [
         (&mut draft.interface.show_rva_in_graph, "Show RVA addresses in graph view"),
@@ -739,6 +934,7 @@ mod tests {
         assert!(!settings.disassembler.hide_pointer_sizes);
         assert_eq!(settings.disassembler.max_module_name_size, -1);
         assert_eq!(settings.interface, InterfaceSettings::default());
+        assert_eq!(settings.fonts, FontSettings::default());
         assert_eq!(settings.theme, ThemeColors::default());
         assert!(settings.disassembler.show_address);
     }

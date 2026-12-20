@@ -719,6 +719,7 @@ fn run_settings_command(state: &mut GuiState, rest: &str) {
         "exceptions" => settings::SettingsTab::Exceptions,
         "disassembler" => settings::SettingsTab::Disassembler,
         "interface" => settings::SettingsTab::Interface,
+        "fonts" => settings::SettingsTab::Fonts,
         "theme" => settings::SettingsTab::Theme,
         _ => settings::SettingsTab::Events,
     };

@@ -33,7 +33,7 @@ pub(crate) fn dispatch_tool(
             dispatch_debug(state, name, args)
         }
         "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
-        | "debug_events" | "debug_notify" => {
+        | "debug_events" | "debug_notify" | "debug_fonts" => {
             dispatch_runtime(state, name, args)
         }
         _ => Err(format!("unknown tool: {name}")),
@@ -98,6 +98,35 @@ mod tests {
         let result = call_tool(&mut state, "debug_state", &json!({}));
         assert_eq!(result["isError"], true);
         assert!(!result_text(&result).is_empty());
+    }
+
+    #[test]
+    fn call_tool_debug_fonts_get_and_set() {
+        let mut state = McpEngineState::default();
+        let get = call_tool(&mut state, "debug_fonts", &json!({ "action": "get" }));
+        assert!(result_text(&get).contains("ui_size=14"));
+        let set = call_tool(
+            &mut state,
+            "debug_fonts",
+            &json!({
+                "action": "set",
+                "ui_family": "Consolas",
+                "mono_family": "Consolas",
+                "ui_size": 18,
+                "mono_size": 16
+            }),
+        );
+        let text = result_text(&set);
+        assert!(text.contains("ui_family=Consolas"), "{text}");
+        assert!(text.contains("ui_size=18"), "{text}");
+        assert_eq!(state.fonts_revision, 1);
+        let bad = call_tool(
+            &mut state,
+            "debug_fonts",
+            &json!({ "action": "set", "ui_size": 40 }),
+        );
+        assert_eq!(bad["isError"], true);
+        assert_eq!(state.fonts_revision, 1);
     }
 
     #[test]

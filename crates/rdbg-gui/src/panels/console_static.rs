@@ -941,6 +941,47 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 }
             }
         }
+        "font" => {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            if parts.get(1).is_some() && parts.get(1).and_then(|s| s.parse::<f32>().ok()).is_none() {
+                drop(guard);
+                push_log(
+                    state,
+                    "usage: font [ui_size mono_size [ui_family mono_family]]".into(),
+                );
+                return true;
+            }
+            if parts.len() == 1 {
+                let summary = guard.fonts.summary();
+                drop(guard);
+                push_log(state, summary);
+                return true;
+            }
+            let ui_size = parts.get(1).and_then(|s| s.parse::<f32>().ok());
+            let mono_size = parts.get(2).and_then(|s| s.parse::<f32>().ok());
+            let before = guard.fonts.clone();
+            let outcome = guard.fonts.set_from(
+                parts.get(3).copied(),
+                parts.get(4).copied(),
+                ui_size,
+                mono_size,
+            );
+            match outcome {
+                Ok(()) => {
+                    if guard.fonts != before {
+                        guard.fonts_revision = guard.fonts_revision.wrapping_add(1);
+                    }
+                    let summary = guard.fonts.summary();
+                    drop(guard);
+                    push_log(state, summary);
+                }
+                Err(e) => {
+                    drop(guard);
+                    push_log(state, format!("font: {e}"));
+                }
+            }
+        }
         "events" | "diagnostics" => {
             use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
             let mcp = mcp_arc(state);
@@ -1003,6 +1044,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "events [list|clear|<kind>] [text] | diagnostics [same]",
                     "notify <text> | notify push <level> <text> | notify list | notify clear",
+                    "font [ui_size mono_size [ui_family mono_family]] | settings [fonts|theme| ...]",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>/setrip <addr>",

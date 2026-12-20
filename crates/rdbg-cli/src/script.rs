@@ -445,6 +445,7 @@ impl<'a> HeadlessRunner<'a> {
             "trace" => self.session_action_command("debug_trace", &parts),
             "events" | "diagnostics" => self.events_command(&parts),
             "notify" => self.notify_command(&parts),
+            "font" => self.font_command(&parts),
             "iocs-live" => {
                 self.call_and_push("debug_security", json!({ "action": "live_injection" }))
             }
@@ -798,6 +799,28 @@ impl<'a> HeadlessRunner<'a> {
                 );
             }
         }
+    }
+
+    fn font_command(&mut self, parts: &[&str]) {
+        if parts.is_empty() {
+            self.call_and_push("debug_fonts", json!({ "action": "get" }));
+            return;
+        }
+        let Some(ui_size) = parts.first().and_then(|s| s.parse::<f64>().ok()) else {
+            self.push("error: usage: font [ui_size mono_size [ui_family mono_family]]");
+            return;
+        };
+        let mut args = json!({ "action": "set", "ui_size": ui_size });
+        if let Some(mono_size) = parts.get(1).and_then(|s| s.parse::<f64>().ok()) {
+            args["mono_size"] = json!(mono_size);
+        }
+        if let Some(family) = parts.get(2) {
+            args["ui_family"] = json!(family);
+        }
+        if let Some(family) = parts.get(3) {
+            args["mono_family"] = json!(family);
+        }
+        self.call_and_push("debug_fonts", args);
     }
 
     fn events_command(&mut self, parts: &[&str]) {

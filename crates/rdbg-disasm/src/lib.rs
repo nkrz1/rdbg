@@ -5,7 +5,7 @@ pub mod disasm;
 pub mod searchers;
 pub mod xrefs;
 
-pub use asm::{assemble_instruction, assemble_instruction_keep_size};
+pub use asm::{assemble_instruction, assemble_instruction_keep_size, describe_encoded_instruction};
 pub use callgraph::{build_call_graph, CallGraph, CallGraphNode};
 pub use cfg::{build_cfg, BasicBlock, CfgEdge, ControlFlowGraph};
 pub use disasm::{

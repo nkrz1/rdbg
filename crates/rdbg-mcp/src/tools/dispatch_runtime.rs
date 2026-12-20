@@ -1,5 +1,39 @@
 use super::*;
 
+fn font_family_arg<'a>(
+    args: &'a Value,
+    key: &str,
+) -> std::result::Result<Option<&'a str>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .map(Some)
+        .ok_or_else(|| format!("{key} must be a string"))
+}
+
+fn font_size_arg(args: &Value, key: &str) -> std::result::Result<Option<f32>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .map(|size| Some(size as f32))
+        .ok_or_else(|| format!("{key} must be a number"))
+}
+
+fn update_fonts(fonts: &FontConfig, args: &Value) -> std::result::Result<FontConfig, String> {
+    let mut next = fonts.clone();
+    next.set_from(
+        font_family_arg(args, "ui_family")?,
+        font_family_arg(args, "mono_family")?,
+        font_size_arg(args, "ui_size")?,
+        font_size_arg(args, "mono_size")?,
+    )?;
+    Ok(next)
+}
+
 pub(crate) fn dispatch_runtime(
     state: &mut McpEngineState,
     name: &str,
@@ -44,6 +78,24 @@ pub(crate) fn dispatch_runtime(
             let action = req_str(args, "action")?;
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             trace_action(sess, Some(action)).map(|lines| lines.join("\n"))
+        }
+        "debug_fonts" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("get");
+            match action {
+                "get" => Ok(state.fonts.summary()),
+                "set" => {
+                    let next = update_fonts(&state.fonts, args)?;
+                    if next != state.fonts {
+                        state.fonts = next;
+                        state.fonts_revision = state.fonts_revision.wrapping_add(1);
+                    }
+                    Ok(state.fonts.summary())
+                }
+                _ => Err(format!("unknown debug_fonts action: {action}")),
+            }
         }
         "debug_notify" => {
             let action = args

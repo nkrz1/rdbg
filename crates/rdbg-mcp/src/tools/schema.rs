@@ -189,6 +189,16 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "level": { "type": "string" }
             }
         })),
+        tool("debug_fonts", "Get or set GUI font settings (ui_family, mono_family, ui_size 8-32, mono_size 8-32): get, set", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "ui_family": { "type": "string" },
+                "mono_family": { "type": "string" },
+                "ui_size": { "type": "number" },
+                "mono_size": { "type": "number" }
+            }
+        })),
         tool("debug_patch", "Inspect, import, export, revert or redo live patches: list, import, export, revert, redo", json!({
             "type": "object",
             "properties": {
@@ -285,6 +295,7 @@ mod tests {
         "debug_trace",
         "debug_events",
         "debug_notify",
+        "debug_fonts",
         "debug_patch",
         "debug_annotation",
         "debug_thread",

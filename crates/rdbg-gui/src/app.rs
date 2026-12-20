@@ -88,6 +88,7 @@ impl RdbgApp {
                         "exceptions" => settings::SettingsTab::Exceptions,
                         "disassembler" => settings::SettingsTab::Disassembler,
                         "interface" => settings::SettingsTab::Interface,
+                        "fonts" => settings::SettingsTab::Fonts,
                         "theme" => settings::SettingsTab::Theme,
                         _ => settings::SettingsTab::Events,
                     };
@@ -123,6 +124,7 @@ impl eframe::App for RdbgApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.themed {
             theme::apply(ctx);
+            settings::apply_fonts(ctx, &self.state.settings.fonts);
             self.themed = true;
         }
         let now = Instant::now();
@@ -137,6 +139,7 @@ impl eframe::App for RdbgApp {
         render_drop_overlay(ctx, state.mode);
         poll_continue(state);
         settings::sync_session(state);
+        settings::sync_fonts(state, ctx);
         let title = if state.settings.interface.full_executable_path_in_title {
             format!("rdbg {} — {}", state.mode.label(), state.target_path)
         } else {
@@ -778,7 +781,7 @@ fn timed_control_action(
     run_control_action(state, label, action);
 }
 
-fn run_control_action(
+pub(crate) fn run_control_action(
     state: &mut GuiState,
     label: &str,
     action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,

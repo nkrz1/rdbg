@@ -52,6 +52,7 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
             | "events"
             | "diagnostics"
             | "notify"
+            | "font"
             | "patch"
             | "guards"
             | "guards-revert"

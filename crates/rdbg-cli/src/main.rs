@@ -165,7 +165,7 @@ fn print_usage() {
 
 fn run_live_console(exe_path: &str, enable_tls: bool) {
     let mcp_state = Arc::new(Mutex::new(McpEngineState::default()));
-    if let Some(bound) = spawn_auto_mcp(mcp_state) {
+    if let Some(bound) = spawn_auto_mcp(Arc::clone(&mcp_state)) {
         println!("MCP server listening on {bound}");
     }
     let env_block = enable_tls.then(|| build_sslkeylogfile_env(Path::new("sslkeylog_session.log")));
@@ -590,6 +590,29 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     }
                 }
             },
+            "font" => {
+                let mut args = serde_json::json!({ "action": "get" });
+                if let Some(first) = parts.get(1) {
+                    let Some(ui_size) = first.parse::<f64>().ok() else {
+                        println!("usage: font [ui_size mono_size [ui_family mono_family]]");
+                        continue;
+                    };
+                    args = serde_json::json!({ "action": "set", "ui_size": ui_size });
+                    if let Some(mono_size) = parts.get(2).and_then(|s| s.parse::<f64>().ok()) {
+                        args["mono_size"] = serde_json::json!(mono_size);
+                    }
+                    if let Some(family) = parts.get(3) {
+                        args["ui_family"] = serde_json::json!(family);
+                    }
+                    if let Some(family) = parts.get(4) {
+                        args["mono_family"] = serde_json::json!(family);
+                    }
+                }
+                let mut guard = mcp_state.lock().unwrap_or_else(|p| p.into_inner());
+                let value = rdbg_mcp::call_tool(&mut guard, "debug_fonts", &args);
+                let text = value["content"][0]["text"].as_str().unwrap_or("");
+                println!("{text}");
+            }
             "events" | "diagnostics" => {
                 use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
                 match parts.get(1).copied() {
