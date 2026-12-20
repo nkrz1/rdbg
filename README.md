@@ -88,6 +88,6 @@ cargo test --workspace
 
 ## License
 
-MIT
+MIT (see `LICENSE`).
 
-Vendored Ghidra decompiler sources in `crates/rdbg-decompiler/cpp/ghidra_src/` remain under Apache-2.0 (see its `LICENSE` file).
+Vendored Ghidra decompiler sources and Sleigh language files remain under Apache-2.0, and the vendored zlib subset remains under the zlib License. See `THIRD_PARTY_NOTICES.md` for details, licenses and attribution notices (`crates/rdbg-decompiler/cpp/ghidra_src/LICENSE` and `NOTICE`).
