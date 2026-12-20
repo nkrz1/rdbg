@@ -24,6 +24,23 @@ pub enum CenterTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockSide {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+pub fn dock_side_label(side: DockSide) -> &'static str {
+    match side {
+        DockSide::Bottom => "Bottom",
+        DockSide::Top => "Top",
+        DockSide::Left => "Left",
+        DockSide::Right => "Right",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     Breakpoints,
     Watch,
@@ -89,7 +106,9 @@ pub struct GuiState {
     pub pending_ai_decompile: bool,
     pub center_tab: CenterTab,
     pub dock_tab: Option<CenterTab>,
+    pub dock_side: DockSide,
     pub dock_height: f32,
+    pub dock_width: f32,
     pub bottom_tab: BottomTab,
     pub cursor_addr: Address,
     pub cursor_input: String,
@@ -170,7 +189,9 @@ impl Default for GuiState {
             pending_ai_decompile: false,
             center_tab: CenterTab::Disassembly,
             dock_tab: Some(CenterTab::Cfg),
+            dock_side: DockSide::Bottom,
             dock_height: 170.0,
+            dock_width: 360.0,
             bottom_tab: BottomTab::Console,
             cursor_addr: 0,
             cursor_input: String::new(),

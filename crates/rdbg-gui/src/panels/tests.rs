@@ -159,6 +159,17 @@
     }
 
     #[test]
+    fn dock_side_labels_and_defaults() {
+        assert_eq!(dock_side_label(DockSide::Bottom), "Bottom");
+        assert_eq!(dock_side_label(DockSide::Top), "Top");
+        assert_eq!(dock_side_label(DockSide::Left), "Left");
+        assert_eq!(dock_side_label(DockSide::Right), "Right");
+        let state = GuiState::default();
+        assert_eq!(state.dock_side, DockSide::Bottom);
+        assert_eq!(state.dock_tab, Some(CenterTab::Cfg));
+    }
+
+    #[test]
     fn sub_token_parsing_and_click_lookup() {
         assert_eq!(parse_sub_token("sub_0x000140004a50"), Some(0x140004a50));
         assert_eq!(parse_sub_token("sub_7ff78c4d1a10"), Some(0x7ff78c4d1a10));

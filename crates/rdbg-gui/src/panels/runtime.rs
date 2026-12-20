@@ -333,6 +333,13 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     ui.selectable_value(&mut state.dock_tab, Some(tab), label);
                 }
             });
+        egui::ComboBox::from_id_salt("dock_side_picker")
+            .selected_text(format!("Side: {}", dock_side_label(state.dock_side)))
+            .show_ui(ui, |ui| {
+                for side in [DockSide::Bottom, DockSide::Top, DockSide::Left, DockSide::Right] {
+                    ui.selectable_value(&mut state.dock_side, side, dock_side_label(side));
+                }
+            });
     });
     if !state.center_tab.visible_in(state.mode) {
         state.center_tab = CenterTab::Disassembly;
@@ -347,60 +354,154 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     let main_tab = state.center_tab;
     let dock_tab = state.dock_tab;
     if let Some(dock_tab) = dock_tab {
-        let full_rect = ui.available_rect_before_wrap();
-        let splitter_h = 6.0;
-        let max_dock = (full_rect.height() - 120.0 - splitter_h).max(80.0);
-        let dock_h = state.dock_height.clamp(80.0, max_dock);
-        let main_rect = egui::Rect::from_min_max(
-            full_rect.min,
-            egui::pos2(full_rect.max.x, full_rect.max.y - dock_h - splitter_h),
-        );
-        let splitter_rect = egui::Rect::from_min_max(
-            egui::pos2(full_rect.min.x, main_rect.max.y),
-            egui::pos2(full_rect.max.x, main_rect.max.y + splitter_h),
-        );
-        let dock_rect = egui::Rect::from_min_max(
-            egui::pos2(full_rect.min.x, splitter_rect.max.y),
-            full_rect.max,
-        );
-        let mut main_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(main_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        render_center_tab_body(&mut main_ui, state, main_tab);
-        let splitter = ui.interact(
-            splitter_rect,
-            egui::Id::new("center_dock_splitter"),
-            egui::Sense::drag(),
-        );
-        if splitter.dragged() {
-            state.dock_height = (state.dock_height - splitter.drag_delta().y).clamp(80.0, max_dock);
-        }
-        if splitter.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
-        ui.painter().rect_filled(splitter_rect, 0.0, theme::BORDER);
-        let mut dock_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(dock_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        dock_ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Dock: {}", favorites::center_tab_label(dock_tab)))
-                    .strong()
-                    .color(theme::ORANGE),
-            );
-            if ui.small_button("Close").clicked() {
-                state.dock_tab = None;
-            }
-        });
-        dock_ui.separator();
-        render_center_tab_body(&mut dock_ui, state, dock_tab);
+        render_docked_center(ui, state, main_tab, dock_tab);
     } else {
         render_center_tab_body(ui, state, main_tab);
     }
+}
+
+fn render_docked_center(
+    ui: &mut egui::Ui,
+    state: &mut GuiState,
+    main_tab: CenterTab,
+    dock_tab: CenterTab,
+) {
+    let full_rect = ui.available_rect_before_wrap();
+    let splitter = 6.0;
+    let min_main = 120.0;
+    let side = state.dock_side;
+    let vertical = matches!(side, DockSide::Bottom | DockSide::Top);
+    let total = if vertical {
+        full_rect.height()
+    } else {
+        full_rect.width()
+    };
+    let min_dock = if vertical { 80.0 } else { 140.0 };
+    let max_dock = (total - min_main - splitter).max(min_dock);
+    let dock_size = if vertical {
+        state.dock_height.clamp(min_dock, max_dock)
+    } else {
+        state.dock_width.clamp(min_dock, max_dock)
+    };
+    let (main_rect, splitter_rect, dock_rect) = match side {
+        DockSide::Bottom => {
+            let main_rect = egui::Rect::from_min_max(
+                full_rect.min,
+                egui::pos2(full_rect.max.x, full_rect.max.y - dock_size - splitter),
+            );
+            let splitter_rect = egui::Rect::from_min_max(
+                egui::pos2(full_rect.min.x, main_rect.max.y),
+                egui::pos2(full_rect.max.x, main_rect.max.y + splitter),
+            );
+            let dock_rect = egui::Rect::from_min_max(
+                egui::pos2(full_rect.min.x, splitter_rect.max.y),
+                full_rect.max,
+            );
+            (main_rect, splitter_rect, dock_rect)
+        }
+        DockSide::Top => {
+            let dock_rect = egui::Rect::from_min_max(
+                full_rect.min,
+                egui::pos2(full_rect.max.x, full_rect.min.y + dock_size),
+            );
+            let splitter_rect = egui::Rect::from_min_max(
+                egui::pos2(full_rect.min.x, dock_rect.max.y),
+                egui::pos2(full_rect.max.x, dock_rect.max.y + splitter),
+            );
+            let main_rect = egui::Rect::from_min_max(
+                egui::pos2(full_rect.min.x, splitter_rect.max.y),
+                full_rect.max,
+            );
+            (main_rect, splitter_rect, dock_rect)
+        }
+        DockSide::Right => {
+            let main_rect = egui::Rect::from_min_max(
+                full_rect.min,
+                egui::pos2(full_rect.max.x - dock_size - splitter, full_rect.max.y),
+            );
+            let splitter_rect = egui::Rect::from_min_max(
+                egui::pos2(main_rect.max.x, full_rect.min.y),
+                egui::pos2(main_rect.max.x + splitter, full_rect.max.y),
+            );
+            let dock_rect = egui::Rect::from_min_max(
+                egui::pos2(splitter_rect.max.x, full_rect.min.y),
+                full_rect.max,
+            );
+            (main_rect, splitter_rect, dock_rect)
+        }
+        DockSide::Left => {
+            let dock_rect = egui::Rect::from_min_max(
+                full_rect.min,
+                egui::pos2(full_rect.min.x + dock_size, full_rect.max.y),
+            );
+            let splitter_rect = egui::Rect::from_min_max(
+                egui::pos2(dock_rect.max.x, full_rect.min.y),
+                egui::pos2(dock_rect.max.x + splitter, full_rect.max.y),
+            );
+            let main_rect = egui::Rect::from_min_max(
+                egui::pos2(splitter_rect.max.x, full_rect.min.y),
+                full_rect.max,
+            );
+            (main_rect, splitter_rect, dock_rect)
+        }
+    };
+    let mut main_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(main_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    render_center_tab_body(&mut main_ui, state, main_tab);
+    let splitter_resp = ui.interact(
+        splitter_rect,
+        egui::Id::new("center_dock_splitter"),
+        egui::Sense::drag(),
+    );
+    if splitter_resp.dragged() {
+        let delta = splitter_resp.drag_delta();
+        match side {
+            DockSide::Bottom => {
+                state.dock_height = (state.dock_height - delta.y).clamp(min_dock, max_dock);
+            }
+            DockSide::Top => {
+                state.dock_height = (state.dock_height + delta.y).clamp(min_dock, max_dock);
+            }
+            DockSide::Right => {
+                state.dock_width = (state.dock_width - delta.x).clamp(min_dock, max_dock);
+            }
+            DockSide::Left => {
+                state.dock_width = (state.dock_width + delta.x).clamp(min_dock, max_dock);
+            }
+        }
+    }
+    if splitter_resp.hovered() {
+        ui.ctx().set_cursor_icon(if vertical {
+            egui::CursorIcon::ResizeVertical
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+    }
+    ui.painter().rect_filled(splitter_rect, 0.0, theme::BORDER);
+    let mut dock_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(dock_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    dock_ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "Dock ({}): {}",
+                dock_side_label(side),
+                favorites::center_tab_label(dock_tab)
+            ))
+            .strong()
+            .color(theme::ORANGE),
+        );
+        if ui.small_button("Close").clicked() {
+            state.dock_tab = None;
+        }
+    });
+    dock_ui.separator();
+    render_center_tab_body(&mut dock_ui, state, dock_tab);
 }
 
 pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
