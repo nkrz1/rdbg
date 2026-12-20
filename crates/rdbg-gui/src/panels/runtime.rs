@@ -539,7 +539,7 @@ fn render_docked_center(
     } else {
         full_rect.width()
     };
-    let min_dock = if vertical { 80.0 } else { 140.0 };
+    let min_dock = if vertical { 80.0 } else { 220.0 };
     let max_dock = (total - min_main - splitter).max(min_dock);
     let dock_size = if vertical {
         state.dock_height.clamp(min_dock, max_dock)
@@ -613,6 +613,7 @@ fn render_docked_center(
             .max_rect(main_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
+    main_ui.set_clip_rect(main_rect);
     render_center_tab_body(&mut main_ui, state, main_tab);
     let splitter_resp = ui.interact(
         splitter_rect,
@@ -649,6 +650,7 @@ fn render_docked_center(
             .max_rect(dock_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
+    dock_ui.set_clip_rect(dock_rect);
     dock_ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(format!(
