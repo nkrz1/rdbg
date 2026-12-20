@@ -894,7 +894,23 @@ fn apply_fonts_preview(
 }
 
 fn render_fonts_preview(ui: &mut egui::Ui, saved: &FontSettings, draft: &FontSettings) {
-    apply_fonts_preview(ui.ctx(), saved, draft);
+    let ctx = ui.ctx().clone();
+    apply_fonts_preview(&ctx, saved, draft);
+    let ready = ctx.fonts(|fonts| {
+        let families = fonts.families();
+        let has_ui = families
+            .iter()
+            .any(|family| matches!(family, egui::FontFamily::Name(name) if &**name == PREVIEW_UI_FAMILY));
+        let has_mono = families
+            .iter()
+            .any(|family| matches!(family, egui::FontFamily::Name(name) if &**name == PREVIEW_MONO_FAMILY));
+        has_ui && has_mono
+    });
+    if !ready {
+        ctx.request_repaint();
+        ui.label(egui::RichText::new("Preview loading...").weak());
+        return;
+    }
     let ui_family = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_UI_FAMILY));
     let mono_family = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_MONO_FAMILY));
     ui.label(egui::RichText::new("Preview").strong());
