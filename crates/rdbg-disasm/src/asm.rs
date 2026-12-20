@@ -864,5 +864,29 @@ mod tests {
             assemble_instruction_keep_size(Arch::X64, 0x1000, "mov rax, 1", 2, true, false)
                 .is_err()
         );
+        let jmp_short = assemble_instruction_keep_size(
+            Arch::X64,
+            0x1000,
+            "jmp short 0x1004",
+            5,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(jmp_short, vec![0xEB, 0x02, 0x90, 0x90, 0x90]);
+        let jmp_long_kept = assemble_instruction_keep_size(
+            Arch::X64,
+            0x1000,
+            "jmp 0x2000",
+            5,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(jmp_long_kept.len(), 5);
+        assert!(
+            assemble_instruction_keep_size(Arch::X64, 0x1000, "jmp 0x2000", 2, true, true)
+                .is_err()
+        );
     }
 }

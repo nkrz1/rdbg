@@ -132,6 +132,16 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                 dialog.keep_size,
                 dialog.fill_nops,
             );
+            let raw_len = assemble_instruction_keep_size(
+                arch,
+                dialog.address,
+                &dialog.input,
+                0,
+                false,
+                false,
+            )
+            .ok()
+            .map(|raw| raw.len());
             match &result {
                 Ok(bytes) => {
                     ui.colored_label(
@@ -140,6 +150,32 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                     );
                     let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
                     ui.label(format!("Bytes ({}): {hex}", bytes.len()));
+                    if let Some(raw_len) = raw_len {
+                        if dialog.original_len > 0 && raw_len < dialog.original_len {
+                            if dialog.keep_size || dialog.fill_nops {
+                                ui.label(format!(
+                                    "Padded with {} NOP(s) to {} bytes",
+                                    dialog.original_len - raw_len,
+                                    dialog.original_len
+                                ));
+                            } else {
+                                ui.label(format!(
+                                    "{} bytes encoded, original is {} bytes",
+                                    raw_len, dialog.original_len
+                                ));
+                            }
+                        } else if dialog.original_len > 0 && raw_len == dialog.original_len {
+                            ui.label(format!(
+                                "Same size ({} bytes): no NOP padding needed",
+                                raw_len
+                            ));
+                        } else if dialog.original_len > 0 && raw_len > dialog.original_len {
+                            ui.label(format!(
+                                "Longer than original ({} > {} bytes)",
+                                raw_len, dialog.original_len
+                            ));
+                        }
+                    }
                     if dialog.keep_size && dialog.original_len > 0 {
                         ui.label(format!("Size kept: {} bytes", dialog.original_len));
                     }
