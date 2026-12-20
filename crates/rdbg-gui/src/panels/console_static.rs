@@ -277,11 +277,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
         "guards" => {
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
-            let outcome = guard.session.as_ref().map(|sess| {
-                let (report, guards) =
-                    apply_anti_bsod_guards(sess.process_handle(), sess.pid, &sess.modules);
-                (format_guard_report_lines(&report), guards)
-            });
+            let outcome = guard.session.as_ref().map(apply_guards);
             match outcome {
                 Some((lines, guards)) => {
                     guard.applied_guards.extend(guards);
@@ -296,9 +292,10 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
             let guards = std::mem::take(&mut guard.applied_guards);
-            let outcome = guard.session.as_ref().map(|sess| {
-                revert_anti_bsod_guards(sess.process_handle(), &guards)
-            });
+            let outcome = guard
+                .session
+                .as_ref()
+                .map(|sess| revert_guards(sess, &guards));
             match outcome {
                 Some(Ok(n)) => {
                     push_log(state, format!("{n} anti-BSOD guards reverted"));
@@ -322,23 +319,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         push_log(state, "(no active debug session)".into());
                         return true;
                     };
-                    let lines: Vec<String> = sess
-                        .live_patches
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (addr, orig, patched, module, rva))| {
-                            format!(
-                                "#{} 0x{:x} {}+0x{:x} len={} {} -> {}",
-                                i,
-                                addr,
-                                module,
-                                rva,
-                                patched.len(),
-                                orig.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                                patched.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                            )
-                        })
-                        .collect();
+                    let lines = format_live_patches(&sess.live_patches);
                     if lines.is_empty() {
                         push_log(state, "(no live patches)".into());
                     }
@@ -352,32 +333,11 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         push_log(state, "usage: patch import <file.1337>".into());
                         return true;
                     }
-                    let started = std::time::Instant::now();
-                    let text = match fs::read_to_string(&path) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            push_log(state, format!("patch import failed: {e}"));
-                            return true;
-                        }
-                    };
-                    let records = match parse_1337(&text) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            push_log(state, format!("patch import failed: {e}"));
-                            return true;
-                        }
-                    };
                     let mcp = mcp_arc(state);
                     let mut guard = lock_mcp(&mcp);
                     match guard.session.as_mut() {
-                        Some(sess) => match sess.import_1337(&records) {
-                            Ok(n) => push_log(
-                                state,
-                                format!(
-                                    "imported {n} byte patches from {path} in {:.3} ms",
-                                    started.elapsed().as_secs_f64() * 1000.0
-                                ),
-                            ),
+                        Some(sess) => match import_live_patch_file(sess, &path) {
+                            Ok(line) => push_log(state, line),
                             Err(e) => push_log(state, format!("patch import failed: {e}")),
                         },
                         None => push_log(state, "(no active debug session)".into()),
@@ -395,11 +355,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         push_log(state, "(no active debug session)".into());
                         return true;
                     };
-                    let records = sess.export_1337();
-                    let count = records.len();
-                    let text = export_1337(&records);
-                    match fs::write(&path, text) {
-                        Ok(()) => push_log(state, format!("exported {count} patch records -> {path}")),
+                    match export_live_patch_file(sess, &path) {
+                        Ok(line) => push_log(state, line),
                         Err(e) => push_log(state, format!("patch export failed: {e}")),
                     }
                 }
@@ -408,21 +365,9 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     let mcp = mcp_arc(state);
                     let mut guard = lock_mcp(&mcp);
                     match guard.session.as_mut() {
-                        Some(sess) => match index {
-                            Some(i) => match sess.revert_patch(i) {
-                                Ok((addr, len)) => push_log(
-                                    state,
-                                    format!("reverted patch #{i}: {len} bytes at 0x{addr:x}"),
-                                ),
-                                Err(e) => push_log(state, format!("patch revert failed: {e}")),
-                            },
-                            None => match sess.revert_all_patches() {
-                                Ok(len) => push_log(
-                                    state,
-                                    format!("reverted all live patches ({len} bytes)"),
-                                ),
-                                Err(e) => push_log(state, format!("patch revert failed: {e}")),
-                            },
+                        Some(sess) => match revert_live_patches(sess, index) {
+                            Ok(line) => push_log(state, line),
+                            Err(e) => push_log(state, format!("patch revert failed: {e}")),
                         },
                         None => push_log(state, "(no active debug session)".into()),
                     }
@@ -640,21 +585,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 match &guard.session {
-                    Some(sess) => sess
-                        .regions
-                        .iter()
-                        .map(|r| {
-                            format!(
-                                "0x{:016x} size=0x{:x} {}{}{} priv={}",
-                                r.base,
-                                r.size,
-                                if r.protection.read { 'R' } else { '-' },
-                                if r.protection.write { 'W' } else { '-' },
-                                if r.protection.execute { 'X' } else { '-' },
-                                r.is_private
-                            )
-                        })
-                        .collect(),
+                    Some(sess) => format_maps(&sess.regions),
                     None => vec!["(no active debug session)".to_string()],
                 }
             };
@@ -667,19 +598,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 match &guard.session {
-                    Some(sess) => sess
-                        .modules
-                        .iter()
-                        .map(|m| {
-                            format!(
-                                "0x{:x}..0x{:x} {:<24} {}",
-                                m.base,
-                                m.base + m.size,
-                                m.name,
-                                m.path
-                            )
-                        })
-                        .collect(),
+                    Some(sess) => format_modules(&sess.modules),
                     None => vec!["(no active debug session)".to_string()],
                 }
             };
@@ -692,21 +611,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 match &guard.session {
-                    Some(sess) => sess
-                        .threads
-                        .iter()
-                        .map(|t| {
-                            format!(
-                                "tid={} current={} ip=0x{:x} start=0x{:x} teb=0x{:x} suspended={}",
-                                t.tid,
-                                t.tid == sess.active_tid,
-                                t.instruction_pointer,
-                                t.start_address,
-                                t.teb_address,
-                                t.suspended
-                            )
-                        })
-                        .collect(),
+                    Some(sess) => format_threads(&sess.threads, sess.active_tid),
                     None => vec!["(no active debug session)".to_string()],
                 }
             };
@@ -720,48 +625,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 match &guard.session {
-                    Some(sess) => {
-                        let rsp = sess.registers().map(|r| r.rsp).unwrap_or(0);
-                        let mut found: BTreeMap<Address, (Address, String)> = BTreeMap::new();
-                        if rsp != 0 {
-                            if let Ok(stack) = sess.memory().read_exact(rsp, 0x1000) {
-                                for (i, chunk) in stack.chunks_exact(8).enumerate() {
-                                    let val = u64::from_le_bytes([
-                                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4],
-                                        chunk[5], chunk[6], chunk[7],
-                                    ]);
-                                    if val < 0x10000 {
-                                        continue;
-                                    }
-                                    if let Some(m) = sess
-                                        .modules
-                                        .iter()
-                                        .find(|m| val >= m.base && val < m.base + m.size)
-                                    {
-                                        found.entry(val).or_insert((
-                                            rsp + (i * 8) as u64,
-                                            format!("{}+0x{:x}", m.name, val - m.base),
-                                        ));
-                                    } else if sess.regions.iter().any(|r| {
-                                        r.protection.execute
-                                            && val >= r.base
-                                            && val < r.base + r.size
-                                    }) {
-                                        found.entry(val).or_insert((
-                                            rsp + (i * 8) as u64,
-                                            String::from("<exec region>"),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        found
-                            .into_iter()
-                            .map(|(handler, (slot, module))| {
-                                format!("slot=0x{slot:x} handler=0x{handler:x} {module}")
-                            })
-                            .collect::<Vec<_>>()
-                    }
+                    Some(sess) => seh_candidates(sess)
+                        .unwrap_or_else(|e| vec![format!("SEH scan failed: {e}")]),
                     None => vec!["(no active debug session)".to_string()],
                 }
             };
@@ -780,73 +645,28 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 push_log(state, "(no active debug session)".into());
                 return true;
             };
-            let action = parts.get(1).copied().unwrap_or("list");
-            match action {
-                "add" => {
-                    let expr = parts[2..].join(" ");
-                    if expr.is_empty() {
-                        push_log(state, "usage: watch add <expr>".into());
-                    } else {
-                        sess.watches.push(expr.clone());
-                        push_log(state, format!("watch added: {expr}"));
-                    }
-                }
-                "remove" => match parts.get(2).and_then(|s| s.parse::<usize>().ok()) {
-                    Some(i) if i < sess.watches.len() => {
-                        let removed = sess.watches.remove(i);
-                        push_log(state, format!("watch removed: {removed}"));
-                    }
-                    _ => push_log(state, "usage: watch remove <index>".into()),
-                },
-                "clear" => {
-                    sess.watches.clear();
-                    push_log(state, "watches cleared".into());
-                }
-                _ => {
-                    let lines: Vec<String> = sess
-                        .evaluate_watches()
-                        .into_iter()
-                        .map(|w| match w.value {
-                            Ok(v) => format!("{} = 0x{v:x}", w.expression),
-                            Err(e) => format!("{} = error: {e}", w.expression),
-                        })
-                        .collect();
-                    if lines.is_empty() {
-                        push_log(state, "(no watches)".into());
-                    }
-                    for line in lines {
-                        push_log(state, line);
-                    }
-                }
+            let action = parts.get(1).copied();
+            let expr = if action == Some("add") {
+                parts.get(2..).map(|s| s.join(" ")).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let index = parts.get(2).and_then(|s| s.parse::<usize>().ok());
+            match watch_action(sess, action, &expr, index) {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
             }
         }
-        "coverage" => {
+        "coverage" | "cov" => {
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
             let Some(sess) = guard.session.as_mut() else {
                 push_log(state, "(no active debug session)".into());
                 return true;
             };
-            match parse_coverage_action(parts.get(1).copied()) {
-                Some(CoverageAction::Start) => {
-                    sess.coverage.recording = true;
-                    push_log(state, "coverage recording started".into());
-                }
-                Some(CoverageAction::Stop) => {
-                    sess.coverage.recording = false;
-                    push_log(state, "coverage recording stopped".into());
-                }
-                Some(CoverageAction::Clear) => {
-                    sess.coverage.clear();
-                    push_log(state, "coverage cleared".into());
-                }
-                Some(CoverageAction::List) => {
-                    for (addr, count) in sess.coverage.hits() {
-                        push_log(state, format!("0x{addr:x}: {count} hits"));
-                    }
-                    push_log(state, format!("{} coverage addresses", sess.coverage.hits().len()));
-                }
-                None => push_log(state, "usage: coverage [start|stop|clear|list]".into()),
+            match coverage_action(sess, parts.get(1).copied()) {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
             }
         }
         "trace" => {
@@ -856,32 +676,9 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 push_log(state, "(no active debug session)".into());
                 return true;
             };
-            match parse_trace_action(parts.get(1).copied()) {
-                Some(TraceAction::Enable) => {
-                    sess.trace.enabled = true;
-                    push_log(state, "trace enabled".into());
-                }
-                Some(TraceAction::Disable) => {
-                    sess.trace.enabled = false;
-                    push_log(state, "trace disabled".into());
-                }
-                Some(TraceAction::Clear) => {
-                    sess.trace.clear();
-                    push_log(state, "trace cleared".into());
-                }
-                Some(TraceAction::List) => {
-                    for e in sess.trace.entries() {
-                        push_log(
-                            state,
-                            format!("[{}] 0x{:x} {}", e.index, e.address, e.instruction),
-                        );
-                    }
-                    push_log(
-                        state,
-                        format!("{} trace entries", sess.trace.entries().len()),
-                    );
-                }
-                None => push_log(state, "usage: trace [on|off|clear|list]".into()),
+            match trace_action(sess, parts.get(1).copied()) {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
             }
         }
         "help" => {

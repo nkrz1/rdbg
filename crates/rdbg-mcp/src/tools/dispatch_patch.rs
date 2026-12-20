@@ -29,54 +29,22 @@ pub(crate) fn dispatch_patch(
             match parse_patch_action(Some(action)) {
                 Some(PatchAction::List) => {
                     let sess = state.session.as_ref().ok_or("no active debug session")?;
-                    Ok(sess
-                        .live_patches
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (addr, orig, patched, module, rva))| {
-                            format!(
-                                "#{} 0x{:x} {}+0x{:x} len={} {} -> {}",
-                                i,
-                                addr,
-                                module,
-                                rva,
-                                patched.len(),
-                                orig.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                                patched.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"))
+                    Ok(format_live_patches(&sess.live_patches).join("\n"))
                 }
                 Some(PatchAction::Import) => {
                     let path = req_str(args, "path")?;
-                    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-                    let records = parse_1337(&text).map_err(|e| e.to_string())?;
                     let sess = state.session.as_mut().ok_or("no active debug session")?;
-                    let applied = sess.import_1337(&records).map_err(|e| e.to_string())?;
-                    Ok(format!("Applied {applied} byte patches from {path}"))
+                    import_live_patch_file(sess, path)
                 }
                 Some(PatchAction::Export) => {
                     let out_path = req_str(args, "out_path")?;
-                    let (text, count) = {
-                        let sess = state.session.as_ref().ok_or("no active debug session")?;
-                        let records = sess.export_1337();
-                        (export_1337(&records), records.len())
-                    };
-                    fs::write(out_path, text).map_err(|e| e.to_string())?;
-                    Ok(format!("Exported {count} patch records -> {out_path}"))
+                    let sess = state.session.as_ref().ok_or("no active debug session")?;
+                    export_live_patch_file(sess, out_path)
                 }
                 Some(PatchAction::Revert) => {
                     let sess = state.session.as_mut().ok_or("no active debug session")?;
-                    if let Some(index) = args.get("index").and_then(|v| v.as_u64()) {
-                        let (addr, len) = sess
-                            .revert_patch(index as usize)
-                            .map_err(|e| e.to_string())?;
-                        Ok(format!("Reverted patch #{index}: {len} bytes at 0x{addr:x}"))
-                    } else {
-                        let len = sess.revert_all_patches().map_err(|e| e.to_string())?;
-                        Ok(format!("Reverted all live patches ({len} bytes)"))
-                    }
+                    let index = args.get("index").and_then(|v| v.as_u64()).map(|v| v as usize);
+                    revert_live_patches(sess, index)
                 }
                 None => Err(format!("unknown patch action: {action}")),
             }

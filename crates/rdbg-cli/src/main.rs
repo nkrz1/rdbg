@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process;
 use std::sync::{Arc, Mutex};
 
-use rdbg_core::{parse_hex_u64, Arch, MemorySource};
+use rdbg_core::{format_hex_dump, parse_hex_u64, Arch, MemorySource};
 use rdbg_decompiler::decompile_pseudocode;
 use rdbg_disasm::{
     disassemble_from, search_ascii, search_assembly, search_hex, search_magic,
@@ -15,14 +15,20 @@ use rdbg_mcp::{
     McpEngineState,
 };
 use rdbg_pe::{
-    export_1337, extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer,
-    StringEncoding,
+    extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer, StringEncoding,
+};
+use rdbg_win32::console::{
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, coverage_action,
+    export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
+    format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
+    remove_breakpoints, resolve_breakpoint_ids, revert_live_patches, set_breakpoints_condition,
+    set_breakpoints_enabled, trace_action, watch_action,
 };
 use rdbg_win32::{
     apply_anti_bsod_guards, build_sslkeylogfile_env, format_guard_report_lines,
-    inspect_input_state, install_messagebox_tracer, parse_coverage_action, parse_patch_action,
-    parse_trace_action, revert_anti_bsod_guards, scan_live_injection, scan_live_iocs,
-    scan_memory_threats, AppliedGuard, CoverageAction, DebugSession, PatchAction, TraceAction,
+    inspect_input_state, install_messagebox_tracer, parse_patch_action,
+    revert_anti_bsod_guards, scan_live_injection, scan_live_iocs,
+    scan_memory_threats, AppliedGuard, DebugSession, PatchAction,
 };
 
 fn main() {
@@ -212,45 +218,33 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "stack" => {
-                if let Ok(rows) = session.read_stack(16) {
-                    for (sp, val) in rows {
-                        println!("0x{sp:016x}: 0x{val:016x}");
-                    }
+                for line in format_stack_rows(&session.read_stack(16).unwrap_or_default()) {
+                    println!("{line}");
                 }
             }
             "callstack" | "bt" => {
-                if let Ok(frames) = session.callstack(16) {
-                    for f in frames {
-                        println!("#{} 0x{:016x} sp 0x{:x} {}", f.index, f.address, f.sp, f.symbol);
-                    }
+                for line in format_callstack(&session.callstack(16).unwrap_or_default()) {
+                    println!("{line}");
                 }
             }
             "modules" => {
-                for m in &session.modules {
-                    println!("0x{:016x}..0x{:016x}  {:<20}  {}", m.base, m.base + m.size, m.name, m.path);
+                for line in format_modules(&session.modules) {
+                    println!("{line}");
                 }
             }
             "threads" => {
-                for t in &session.threads {
-                    println!("tid={} ip=0x{:016x} current={}", t.tid, t.instruction_pointer, t.tid == session.active_tid);
+                for line in format_threads(&session.threads, session.active_tid) {
+                    println!("{line}");
                 }
             }
             "maps" => {
-                for r in &session.regions {
-                    println!(
-                        "0x{:016x} size=0x{:x} {}{}{} priv={}",
-                        r.base,
-                        r.size,
-                        if r.protection.read { 'R' } else { '-' },
-                        if r.protection.write { 'W' } else { '-' },
-                        if r.protection.execute { 'X' } else { '-' },
-                        r.is_private
-                    );
+                for line in format_maps(&session.regions) {
+                    println!("{line}");
                 }
             }
             "bp" => {
                 if let Some(addr) = parts.get(1).and_then(|s| parse_hex_u64(s)) {
-                    match session.breakpoints.add_software(session.process_handle(), addr) {
+                    match add_software_breakpoint(&mut session, addr) {
                         Ok(id) => println!("Breakpoint #{id} (software) set at 0x{addr:x}"),
                         Err(e) => println!("bp failed: {e}"),
                     }
@@ -262,7 +256,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 if let Some(addr) = parts.get(1).and_then(|s| parse_hex_u64(s)) {
                     let slot = parts.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
                     let size = parts.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
-                    match session.breakpoints.add_hardware(session.active_tid, addr, slot, size) {
+                    match add_hardware_breakpoint(&mut session, addr, slot, size) {
                         Ok(id) => println!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
                         Err(e) => println!("bph failed: {e}"),
                     }
@@ -276,7 +270,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                         .get(2)
                         .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex_u64(s)))
                         .unwrap_or(0x1000);
-                    match session.breakpoints.add_memory(session.process_handle(), addr, size) {
+                    match add_memory_breakpoint(&mut session, addr, size) {
                         Ok(id) => println!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
                         Err(e) => println!("bpm failed: {e}"),
                     }
@@ -285,16 +279,8 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "bl" => {
-                for bp in session.breakpoints.list() {
-                    let cond = bp
-                        .condition
-                        .as_deref()
-                        .map(|c| format!(" if {c}"))
-                        .unwrap_or_default();
-                    println!(
-                        "#{} 0x{:016x} {:?} enabled={} hits={}{}",
-                        bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
-                    );
+                for line in format_breakpoints(&session.breakpoints.list()) {
+                    println!("{line}");
                 }
             }
             "bpc" => {
@@ -304,13 +290,10 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     } else {
                         None
                     };
-                    match resolve_live_bp_ids(&session, target) {
+                    match resolve_breakpoint_ids(&session, Some(target)) {
                         Ok(ids) => {
-                            for id in ids {
-                                match session.set_breakpoint_condition(id, cond.clone()) {
-                                    Ok(()) => println!("breakpoint #{id} condition updated"),
-                                    Err(e) => println!("bpc #{id} failed: {e}"),
-                                }
+                            for line in set_breakpoints_condition(&mut session, &ids, cond) {
+                                println!("{line}");
                             }
                         }
                         Err(e) => println!("{e}"),
@@ -321,7 +304,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             }
             "bc" => {
                 let ids: Vec<u32> = if parts.len() > 1 {
-                    match resolve_live_bp_ids(&session, parts[1]) {
+                    match resolve_breakpoint_ids(&session, Some(parts[1])) {
                         Ok(ids) => ids,
                         Err(e) => {
                             println!("{e}");
@@ -331,24 +314,16 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 } else {
                     session.breakpoints.list().iter().map(|b| b.id).collect()
                 };
-                for id in ids {
-                    match session.remove_breakpoint(id) {
-                        Ok(()) => println!("breakpoint #{id} removed"),
-                        Err(e) => println!("bc #{id} failed: {e}"),
-                    }
+                for line in remove_breakpoints(&mut session, &ids) {
+                    println!("{line}");
                 }
             }
             "bd" | "be" => {
                 let enable = parts[0] == "be";
-                match parts.get(1).ok_or_else(|| "usage: bd|be <id|addr>".to_string())
-                    .and_then(|token| resolve_live_bp_ids(&session, token))
-                {
+                match resolve_breakpoint_ids(&session, parts.get(1).copied()) {
                     Ok(ids) => {
-                        for id in ids {
-                            match session.set_breakpoint_enabled(id, enable) {
-                                Ok(()) => println!("breakpoint #{id} {}", if enable { "enabled" } else { "disabled" }),
-                                Err(e) => println!("{}{id} failed: {e}", if enable { "be #" } else { "bd #" }),
-                            }
+                        for line in set_breakpoints_enabled(&mut session, &ids, enable) {
+                            println!("{line}");
                         }
                     }
                     Err(e) => println!("{e}"),
@@ -357,52 +332,30 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             "patch" => {
                 match parse_patch_action(parts.get(1).copied()) {
                     Some(PatchAction::List) => {
-                        for (i, (addr, orig, patched, module, rva)) in session.live_patches.iter().enumerate() {
-                            println!(
-                                "#{} 0x{:x} {}+0x{:x} len={} {} -> {}",
-                                i,
-                                addr,
-                                module,
-                                rva,
-                                patched.len(),
-                                orig.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                                patched.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                            );
+                        for line in format_live_patches(&session.live_patches) {
+                            println!("{line}");
                         }
                     }
                     Some(PatchAction::Import) => match parts.get(2) {
-                        Some(path) => match fs::read_to_string(path) {
-                            Ok(text) => match parse_1337(&text) {
-                                Ok(records) => match session.import_1337(&records) {
-                                    Ok(n) => println!("Applied {n} byte patches from {path}"),
-                                    Err(e) => println!("patch import failed: {e}"),
-                                },
-                                Err(e) => println!("patch import failed: {e}"),
-                            },
+                        Some(path) => match import_live_patch_file(&mut session, path) {
+                            Ok(line) => println!("{line}"),
                             Err(e) => println!("patch import failed: {e}"),
                         },
                         None => println!("usage: patch import <file.1337>"),
                     },
                     Some(PatchAction::Export) => match parts.get(2) {
-                        Some(path) => {
-                            let records = session.export_1337();
-                            let text = export_1337(&records);
-                            match fs::write(path, text) {
-                                Ok(()) => println!("Exported {} patch records -> {path}", records.len()),
-                                Err(e) => println!("patch export failed: {e}"),
-                            }
-                        }
+                        Some(path) => match export_live_patch_file(&session, path) {
+                            Ok(line) => println!("{line}"),
+                            Err(e) => println!("patch export failed: {e}"),
+                        },
                         None => println!("usage: patch export <file.1337>"),
                     },
-                    Some(PatchAction::Revert) => match parts.get(2).and_then(|s| s.parse::<usize>().ok()) {
-                        Some(index) => match session.revert_patch(index) {
-                            Ok((addr, len)) => println!("Reverted patch #{index}: {len} bytes at 0x{addr:x}"),
+                    Some(PatchAction::Revert) => {
+                        let index = parts.get(2).and_then(|s| s.parse::<usize>().ok());
+                        match revert_live_patches(&mut session, index) {
+                            Ok(line) => println!("{line}"),
                             Err(e) => println!("patch revert failed: {e}"),
-                        },
-                        None => match session.revert_all_patches() {
-                            Ok(len) => println!("Reverted all live patches ({len} bytes)"),
-                            Err(e) => println!("patch revert failed: {e}"),
-                        },
+                        }
                     },
                     None => println!("usage: patch [list|import <file>|export <file>|revert [index]]"),
                 }
@@ -445,54 +398,39 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "watch" => {
-                if let Some(expr) = parts.get(1) {
-                    session.watches.push((*expr).to_string());
-                }
-                for w in session.evaluate_watches() {
-                    println!("{} = {:?}", w.expression, w.value);
+                let action = parts.get(1).copied();
+                let known = matches!(action, Some("add" | "remove" | "clear" | "list") | None);
+                if !known {
+                    if let Some(expr) = parts.get(1) {
+                        match watch_action(&mut session, Some("add"), expr, None) {
+                            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                            Err(e) => println!("{e}"),
+                        }
+                    }
+                    match watch_action(&mut session, Some("list"), "", None) {
+                        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                        Err(e) => println!("{e}"),
+                    }
+                } else {
+                    let expr = if action == Some("add") {
+                        parts.get(2..).map(|s| s.join(" ")).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let index = parts.get(2).and_then(|s| s.parse::<usize>().ok());
+                    match watch_action(&mut session, action, &expr, index) {
+                        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                        Err(e) => println!("{e}"),
+                    }
                 }
             }
-            "trace" => match parse_trace_action(parts.get(1).copied()) {
-                Some(TraceAction::Enable) => {
-                    session.trace.enabled = true;
-                    println!("Trace enabled");
-                }
-                Some(TraceAction::Disable) => {
-                    session.trace.enabled = false;
-                    println!("Trace disabled");
-                }
-                Some(TraceAction::Clear) => {
-                    session.trace.clear();
-                    println!("Trace cleared");
-                }
-                Some(TraceAction::List) => {
-                    for e in session.trace.entries() {
-                        println!("[{}] 0x{:016x}: {}", e.index, e.address, e.instruction);
-                    }
-                    println!("{} trace entries", session.trace.entries().len());
-                }
-                None => println!("usage: trace [on|off|clear|list]"),
+            "trace" => match trace_action(&mut session, parts.get(1).copied()) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
             },
-            "cov" | "coverage" => match parse_coverage_action(parts.get(1).copied()) {
-                Some(CoverageAction::Start) => {
-                    session.coverage.recording = true;
-                    println!("Coverage recording started");
-                }
-                Some(CoverageAction::Stop) => {
-                    session.coverage.recording = false;
-                    println!("Coverage recording stopped");
-                }
-                Some(CoverageAction::Clear) => {
-                    session.coverage.clear();
-                    println!("Coverage cleared");
-                }
-                Some(CoverageAction::List) => {
-                    for (addr, count) in session.coverage.hits() {
-                        println!("0x{addr:016x}: {count} hits");
-                    }
-                    println!("Coverage hits: {}", session.coverage.hits().len());
-                }
-                None => println!("usage: coverage [start|stop|clear|list]"),
+            "cov" | "coverage" => match coverage_action(&mut session, parts.get(1).copied()) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
             },
             "guards" => {
                 let (report, guards) =
@@ -634,13 +572,6 @@ fn print_console_help() {
     println!("Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false");
 }
 
-fn resolve_live_bp_ids(session: &DebugSession, token: &str) -> std::result::Result<Vec<u32>, String> {
-    session
-        .breakpoints
-        .ids_from_token(token)
-        .map_err(|e| e.to_string())
-}
-
 fn cmd_info(pe: &PeImage) {
     let i = &pe.info;
     println!("Arch:         {:?} (machine=0x{:04x})", i.arch, i.machine);
@@ -725,27 +656,8 @@ fn cmd_iocs(pe: &PeImage) {
 }
 
 fn print_hex_dump(base: u64, data: &[u8]) {
-    for (row_idx, chunk) in data.chunks(16).enumerate() {
-        let addr = base + (row_idx * 16) as u64;
-        print!("{addr:016x}  ");
-        for (i, b) in chunk.iter().enumerate() {
-            if i == 8 {
-                print!(" ");
-            }
-            print!("{b:02x} ");
-        }
-        for i in chunk.len()..16 {
-            if i == 8 {
-                print!(" ");
-            }
-            print!("   ");
-        }
-        print!(" |");
-        for &b in chunk {
-            let ch = if (0x20..=0x7E).contains(&b) { b as char } else { '.' };
-            print!("{ch}");
-        }
-        println!("|");
+    for line in format_hex_dump(base, data) {
+        println!("{line}");
     }
 }
 

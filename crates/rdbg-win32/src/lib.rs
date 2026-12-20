@@ -1,5 +1,6 @@
 pub mod breakpoints;
 pub mod commands;
+pub mod console;
 pub mod expr;
 pub mod ffi;
 pub mod guards;

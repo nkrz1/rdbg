@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use rdbg_core::{parse_hex_u64 as parse_hex, Address, Arch, MemorySource, ModuleInfo};
+use rdbg_core::{
+    format_hex_dump, parse_hex_bytes as parse_core_hex_bytes, parse_hex_u64 as parse_hex, Address,
+    Arch, HexByteError, MemorySource, ModuleInfo,
+};
 use rdbg_decompiler::decompile_pseudocode;
 use rdbg_disasm::{
     build_call_graph, build_cfg, collect_xrefs, disassemble_from, search_ascii, search_assembly,
@@ -10,13 +13,17 @@ use rdbg_disasm::{
     search_wide, InsnFlow,
 };
 use rdbg_pe::{extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer};
-use rdbg_pe::export_1337;
+use rdbg_win32::console::{
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, apply_guards,
+    coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
+    format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
+    import_live_patch_file, revert_guards, revert_live_patches,
+    seh_candidates, trace_action, watch_action,
+};
 use rdbg_win32::{
-    apply_anti_bsod_guards, apply_reversible_threat_patch, build_sslkeylogfile_env,
-    format_guard_report_lines, inspect_input_state, parse_coverage_action, parse_patch_action,
-    parse_trace_action, revert_anti_bsod_guards, revert_threat_patch, scan_live_injection,
-    scan_memory_threats, AppliedGuard, AppliedThreatPatch, CoverageAction, DebugSession,
-    PatchAction, TraceAction,
+    apply_reversible_threat_patch, build_sslkeylogfile_env, inspect_input_state,
+    parse_patch_action, revert_threat_patch, scan_live_injection, scan_memory_threats,
+    AppliedGuard, AppliedThreatPatch, DebugSession, PatchAction,
 };
 use serde_json::{json, Value};
 
@@ -100,19 +107,10 @@ fn resolve_breakpoint_ids(
 }
 
 fn parse_hex_bytes(s: &str) -> std::result::Result<Vec<u8>, String> {
-    let clean: String = s
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .collect();
-    if clean.len() % 2 != 0 {
-        return Err("odd number of hex digits".into());
-    }
-    (0..clean.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| format!("invalid hex byte: {e}"))
-        })
-        .collect()
+    parse_core_hex_bytes(s).map_err(|e| match e {
+        HexByteError::OddLength => "odd number of hex digits".into(),
+        HexByteError::InvalidByte => "invalid hex byte: invalid digit found in string".into(),
+    })
 }
 
 #[cfg(test)]

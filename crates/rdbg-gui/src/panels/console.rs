@@ -18,42 +18,9 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
     let mcp = mcp_arc(state);
     let mut guard = lock_mcp(&mcp);
     let Some(sess) = guard.session.as_mut() else {
-        let known = matches!(
-            head,
-            "c" | "continue"
-                | "si"
-                | "so"
-                | "sout"
-                | "stepback"
-                | "sb"
-                | "untilret"
-                | "until_return"
-                | "untilsyscall"
-                | "until_syscall"
-                | "runtouser"
-                | "run_to_user_code"
-                | "runtocursor"
-                | "run_to_cursor"
-                | "restart"
-                | "regs"
-                | "bt"
-                | "stack"
-                | "bp"
-                | "bph"
-                | "bpm"
-                | "bl"
-                | "bpc"
-                | "bc"
-                | "bd"
-                | "be"
-                | "e"
-                | "refresh"
-                | "detach"
-                | "stop"
-        );
         push_log(
             state,
-            if known {
+            if is_runtime_console_cmd(head) {
                 "(no active debug session)".into()
             } else {
                 "(unknown command; type help)".into()
@@ -128,29 +95,20 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             }
         }
         "bt" => {
-            for f in sess.callstack(16).unwrap_or_default() {
-                push_log(
-                    state,
-                    format!(
-                        "#{}  0x{:x}  sp=0x{:x}  {}",
-                        f.index, f.address, f.sp, f.symbol
-                    ),
-                );
+            for line in format_callstack(&sess.callstack(16).unwrap_or_default()) {
+                push_log(state, line);
             }
         }
         "stack" => {
-            for (sp, val) in sess.read_stack(8).unwrap_or_default() {
-                push_log(state, format!("0x{sp:x}: 0x{val:x}"));
+            for line in format_stack_rows(&sess.read_stack(8).unwrap_or_default()) {
+                push_log(state, line);
             }
         }
         "bp" => match parts.get(1).and_then(|s| parse_hex(s)) {
-            Some(addr) => {
-                let process = sess.process_handle();
-                match sess.breakpoints.add_software(process, addr) {
-                    Ok(id) => push_log(state, format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
-                    Err(e) => push_log(state, format!("bp at 0x{addr:x} failed: {e}")),
-                }
-            }
+            Some(addr) => match add_software_breakpoint(sess, addr) {
+                Ok(id) => push_log(state, format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
+                Err(e) => push_log(state, format!("bp at 0x{addr:x} failed: {e}")),
+            },
             None => push_log(state, "usage: bp 0xADDR".into()),
         },
         "bph" => match parts.get(1).and_then(|s| parse_hex(s)) {
@@ -163,7 +121,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     .get(3)
                     .and_then(|s| s.parse::<u8>().ok())
                     .unwrap_or(1);
-                match sess.breakpoints.add_hardware(sess.active_tid, addr, slot, size) {
+                match add_hardware_breakpoint(sess, addr, slot, size) {
                     Ok(id) => push_log(
                         state,
                         format!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
@@ -179,8 +137,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     .get(2)
                     .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex(s)))
                     .unwrap_or(0x1000);
-                let process = sess.process_handle();
-                match sess.breakpoints.add_memory(process, addr, size) {
+                match add_memory_breakpoint(sess, addr, size) {
                     Ok(id) => push_log(
                         state,
                         format!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
@@ -191,22 +148,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             None => push_log(state, "usage: bpm 0xADDR [size]".into()),
         },
         "bl" => {
-            let lines: Vec<String> = sess
-                .breakpoints
-                .list()
-                .into_iter()
-                .map(|b| {
-                    let cond = b
-                        .condition
-                        .as_deref()
-                        .map(|c| format!("  if {c}"))
-                        .unwrap_or_default();
-                    format!(
-                        "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
-                        b.id, b.address, b.kind, b.enabled, b.hit_count, cond
-                    )
-                })
-                .collect();
+            let lines = format_breakpoints(&sess.breakpoints.list());
             if lines.is_empty() {
                 push_log(state, "(no breakpoints)".into());
             }
@@ -221,16 +163,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 } else {
                     None
                 };
-                match resolve_console_bp_ids(sess, Some(target)) {
+                match resolve_breakpoint_ids(sess, Some(target)) {
                     Ok(ids) => {
-                        for id in ids {
-                            match sess.set_breakpoint_condition(id, cond.clone()) {
-                                Ok(()) => push_log(
-                                    state,
-                                    format!("breakpoint #{id} condition updated"),
-                                ),
-                                Err(e) => push_log(state, format!("bpc #{id} failed: {e}")),
-                            }
+                        for line in set_breakpoints_condition(sess, &ids, cond) {
+                            push_log(state, line);
                         }
                     }
                     Err(e) => push_log(state, e),
@@ -241,7 +177,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         }
         "bc" => {
             let ids: Vec<u32> = if parts.len() > 1 {
-                match resolve_console_bp_ids(sess, Some(parts[1])) {
+                match resolve_breakpoint_ids(sess, Some(parts[1])) {
                     Ok(ids) => ids,
                     Err(e) => {
                         push_log(state, e);
@@ -254,25 +190,16 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             if ids.is_empty() && parts.len() <= 1 {
                 push_log(state, "(no breakpoints)".into());
             }
-            for id in ids {
-                match sess.remove_breakpoint(id) {
-                    Ok(()) => push_log(state, format!("breakpoint #{id} removed")),
-                    Err(e) => push_log(state, format!("bc #{id} failed: {e}")),
-                }
+            for line in remove_breakpoints(sess, &ids) {
+                push_log(state, line);
             }
         }
         "bd" | "be" => {
             let enable = head == "be";
-            match resolve_console_bp_ids(sess, parts.get(1).copied()) {
+            match resolve_breakpoint_ids(sess, parts.get(1).copied()) {
                 Ok(ids) => {
-                    for id in ids {
-                        match sess.set_breakpoint_enabled(id, enable) {
-                            Ok(()) => push_log(
-                                state,
-                                format!("breakpoint #{id} {}", if enable { "enabled" } else { "disabled" }),
-                            ),
-                            Err(e) => push_log(state, format!("{head} #{id} failed: {e}")),
-                        }
+                    for line in set_breakpoints_enabled(sess, &ids, enable) {
+                        push_log(state, line);
                     }
                 }
                 Err(e) => push_log(state, e),
@@ -369,27 +296,8 @@ pub(crate) fn log_once(state: &mut GuiState, key: &'static str, sig: String, mes
     push_log(state, message);
 }
 
-pub(crate) fn resolve_console_bp_ids(
-    sess: &rdbg_win32::DebugSession,
-    token: Option<&str>,
-) -> std::result::Result<Vec<u32>, String> {
-    let Some(token) = token else {
-        return Err("usage: <breakpoint id|address>".into());
-    };
-    sess.breakpoints
-        .ids_from_token(token)
-        .map_err(|e| e.to_string())
-}
-
 pub(crate) fn decode_hex_bytes(s: &str) -> Option<Vec<u8>> {
-    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.len() % 2 != 0 {
-        return None;
-    }
-    (0..clean.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).ok())
-        .collect()
+    rdbg_core::parse_hex_bytes(s).ok()
 }
 
 pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {

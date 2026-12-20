@@ -110,47 +110,18 @@ pub(crate) fn dispatch_debug(
                     })
                     .to_string())
                 }
-                "callstack" => {
-                    let frames = sess.callstack(20).map_err(|e| e.to_string())?;
-                    Ok(frames
-                        .into_iter()
-                        .map(|f| format!("#{} 0x{:x} sp 0x{:x} {}", f.index, f.address, f.sp, f.symbol))
-                        .collect::<Vec<_>>()
-                        .join("\n"))
-                }
-                "stack" => {
-                    let rows = sess.read_stack(16).map_err(|e| e.to_string())?;
-                    Ok(rows
-                        .into_iter()
-                        .map(|(sp, val)| format!("0x{sp:016x}: 0x{val:016x}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"))
-                }
-                "modules" => Ok(sess
-                    .modules
-                    .iter()
-                    .map(|m| format!("0x{:x}..0x{:x} {} ({})", m.base, m.base + m.size, m.name, m.path))
-                    .collect::<Vec<_>>()
-                    .join("\n")),
-                "threads" => Ok(sess
-                    .threads
-                    .iter()
-                    .map(|t| format!("tid={} ip=0x{:x} current={}", t.tid, t.instruction_pointer, t.tid == sess.active_tid))
-                    .collect::<Vec<_>>()
-                    .join("\n")),
-                "maps" => Ok(sess
-                    .regions
-                    .iter()
-                    .map(|r| format!("0x{:x} size=0x{:x} R={} W={} X={} priv={}", r.base, r.size, r.protection.read, r.protection.write, r.protection.execute, r.is_private))
-                    .collect::<Vec<_>>()
-                    .join("\n")),
-                "breakpoints" => Ok(sess
-                    .breakpoints
-                    .list()
-                    .into_iter()
-                    .map(|bp| format!("#{} 0x{:x} {:?} enabled={} hits={}", bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count))
-                    .collect::<Vec<_>>()
-                    .join("\n")),
+                "callstack" => Ok(format_callstack(
+                    &sess.callstack(20).map_err(|e| e.to_string())?,
+                )
+                .join("\n")),
+                "stack" => Ok(format_stack_rows(
+                    &sess.read_stack(16).map_err(|e| e.to_string())?,
+                )
+                .join("\n")),
+                "modules" => Ok(format_modules(&sess.modules).join("\n")),
+                "threads" => Ok(format_threads(&sess.threads, sess.active_tid).join("\n")),
+                "maps" => Ok(format_maps(&sess.regions).join("\n")),
+                "breakpoints" => Ok(format_breakpoints(&sess.breakpoints.list()).join("\n")),
                 _ => Err(format!("unknown view: {view}")),
             }
         }
@@ -160,29 +131,15 @@ pub(crate) fn dispatch_debug(
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("software");
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             let (id, label) = match kind.to_ascii_lowercase().as_str() {
-                "software" | "sw" => {
-                    let id = sess
-                        .breakpoints
-                        .add_software(sess.process_handle(), addr)
-                        .map_err(|e| e.to_string())?;
-                    (id, "software")
-                }
+                "software" | "sw" => (add_software_breakpoint(sess, addr)?, "software"),
                 "hardware" | "hw" => {
                     let slot = args.get("slot").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
                     let size = args.get("size").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
-                    let id = sess
-                        .breakpoints
-                        .add_hardware(sess.active_tid, addr, slot, size)
-                        .map_err(|e| e.to_string())?;
-                    (id, "hardware")
+                    (add_hardware_breakpoint(sess, addr, slot, size)?, "hardware")
                 }
                 "memory" | "mem" => {
                     let size = args.get("size").and_then(|v| v.as_u64()).unwrap_or(0x1000);
-                    let id = sess
-                        .breakpoints
-                        .add_memory(sess.process_handle(), addr, size)
-                        .map_err(|e| e.to_string())?;
-                    (id, "memory")
+                    (add_memory_breakpoint(sess, addr, size)?, "memory")
                 }
                 other => return Err(format!("unknown breakpoint kind: {other}")),
             };
@@ -194,23 +151,7 @@ pub(crate) fn dispatch_debug(
         }
         "debug_bp_list" => {
             let sess = state.session.as_ref().ok_or("no active debug session")?;
-            Ok(sess
-                .breakpoints
-                .list()
-                .into_iter()
-                .map(|bp| {
-                    let cond = bp
-                        .condition
-                        .as_deref()
-                        .map(|c| format!(" if {c}"))
-                        .unwrap_or_default();
-                    format!(
-                        "#{} 0x{:x} {:?} enabled={} hits={}{}",
-                        bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            Ok(format_breakpoints(&sess.breakpoints.list()).join("\n"))
         }
         "debug_bp_remove" => {
             let sess = state.session.as_mut().ok_or("no active debug session")?;
@@ -260,18 +201,17 @@ pub(crate) fn dispatch_debug(
             let action = req_str(args, "action")?;
             match action {
                 "anti_bsod" => {
-                    let (report, guards) = {
+                    let (lines, guards) = {
                         let sess = state.session.as_ref().ok_or("no active debug session")?;
-                        apply_anti_bsod_guards(sess.process_handle(), sess.pid, &sess.modules)
+                        apply_guards(sess)
                     };
                     state.applied_guards.extend(guards);
-                    Ok(format_guard_report_lines(&report).join("\n"))
+                    Ok(lines.join("\n"))
                 }
                 "revert_anti_bsod" => {
                     let reverted = {
                         let sess = state.session.as_ref().ok_or("no active debug session")?;
-                        revert_anti_bsod_guards(sess.process_handle(), &state.applied_guards)
-                            .map_err(|e| e.to_string())?
+                        revert_guards(sess, &state.applied_guards)?
                     };
                     state.applied_guards.clear();
                     Ok(format!("Reverted {reverted} anti-BSOD guards"))

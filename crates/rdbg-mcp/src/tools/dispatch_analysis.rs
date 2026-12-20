@@ -195,44 +195,7 @@ pub(crate) fn dispatch_analysis(
         }
         "seh" => {
             let sess = state.session.as_ref().ok_or("no active debug session")?;
-            let rsp = sess.registers().map_err(|e| e.to_string())?.rsp;
-            let stack = sess
-                .memory()
-                .read_exact(rsp, 0x1000)
-                .map_err(|e| e.to_string())?;
-            let mut found: BTreeMap<Address, (Address, String)> = BTreeMap::new();
-            for (i, chunk) in stack.chunks_exact(8).enumerate() {
-                let val = u64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                    chunk[7],
-                ]);
-                if val < 0x10000 {
-                    continue;
-                }
-                if let Some(m) = sess
-                    .modules
-                    .iter()
-                    .find(|m| val >= m.base && val < m.base + m.size)
-                {
-                    found.entry(val).or_insert((
-                        rsp + (i * 8) as u64,
-                        format!("{}+0x{:x}", m.name, val - m.base),
-                    ));
-                } else if sess.regions.iter().any(|r| {
-                    r.protection.execute && val >= r.base && val < r.base + r.size
-                }) {
-                    found
-                        .entry(val)
-                        .or_insert((rsp + (i * 8) as u64, String::from("<exec region>")));
-                }
-            }
-            Ok(found
-                .into_iter()
-                .map(|(handler, (slot, module))| {
-                    format!("slot=0x{slot:x} handler=0x{handler:x} {module}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            Ok(seh_candidates(sess)?.join("\n"))
         }
         "symbols" => {
             ensure_pe_from_args(state, args)?;

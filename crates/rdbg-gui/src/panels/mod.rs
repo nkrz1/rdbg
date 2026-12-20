@@ -12,12 +12,19 @@ use rdbg_disasm::{
     XrefKind,
 };
 use rdbg_mcp::{ActivityFeed, AiActivity, McpEngineState};
-use rdbg_pe::{export_1337, extract_iocs, extract_strings, parse_1337, StringEncoding};
+use rdbg_pe::{extract_iocs, extract_strings, StringEncoding};
+use rdbg_win32::console::{
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, apply_guards,
+    coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
+    format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
+    import_live_patch_file, remove_breakpoints, resolve_breakpoint_ids, revert_guards,
+    revert_live_patches, seh_candidates, set_breakpoints_condition, set_breakpoints_enabled,
+    trace_action, watch_action,
+};
 use rdbg_win32::{
     apply_anti_bsod_guards, format_guard_report_lines, inspect_input_state,
-    install_messagebox_tracer, parse_coverage_action, parse_patch_action, parse_trace_action,
-    revert_anti_bsod_guards, scan_live_injection, scan_live_iocs, scan_memory_threats,
-    CoverageAction, PatchAction, TraceAction,
+    install_messagebox_tracer, parse_patch_action, revert_anti_bsod_guards, scan_live_injection,
+    scan_live_iocs, scan_memory_threats, PatchAction,
 };
 
 use crate::favorites::{self, Favorite, FavoriteAction};

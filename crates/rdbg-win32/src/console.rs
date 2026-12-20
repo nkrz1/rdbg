@@ -1,0 +1,455 @@
+use std::collections::BTreeMap;
+use std::fs;
+
+use rdbg_core::{Address, Breakpoint, MemoryRegion, MemorySource, ModuleInfo, ThreadInfo};
+use rdbg_pe::{export_1337, parse_1337};
+
+use crate::commands::{parse_coverage_action, parse_trace_action};
+use crate::guards::{
+    apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
+};
+use crate::session::{CallstackFrame, DebugSession, WatchEntry};
+
+pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
+    frames
+        .iter()
+        .map(|f| format!("#{}  0x{:x}  sp=0x{:x}  {}", f.index, f.address, f.sp, f.symbol))
+        .collect()
+}
+
+pub fn format_stack_rows(rows: &[(Address, u64)]) -> Vec<String> {
+    rows.iter()
+        .map(|(sp, val)| format!("0x{sp:x}: 0x{val:x}"))
+        .collect()
+}
+
+pub fn format_modules(modules: &[ModuleInfo]) -> Vec<String> {
+    modules
+        .iter()
+        .map(|m| {
+            format!(
+                "0x{:x}..0x{:x} {:<24} {}",
+                m.base,
+                m.base + m.size,
+                m.name,
+                m.path
+            )
+        })
+        .collect()
+}
+
+pub fn format_threads(threads: &[ThreadInfo], active_tid: u32) -> Vec<String> {
+    threads
+        .iter()
+        .map(|t| {
+            format!(
+                "tid={} current={} ip=0x{:x} start=0x{:x} teb=0x{:x} suspended={}",
+                t.tid,
+                t.tid == active_tid,
+                t.instruction_pointer,
+                t.start_address,
+                t.teb_address,
+                t.suspended
+            )
+        })
+        .collect()
+}
+
+pub fn format_maps(regions: &[MemoryRegion]) -> Vec<String> {
+    regions
+        .iter()
+        .map(|r| {
+            format!(
+                "0x{:016x} size=0x{:x} {}{}{} priv={}",
+                r.base,
+                r.size,
+                if r.protection.read { 'R' } else { '-' },
+                if r.protection.write { 'W' } else { '-' },
+                if r.protection.execute { 'X' } else { '-' },
+                r.is_private
+            )
+        })
+        .collect()
+}
+
+pub fn format_breakpoints(breakpoints: &[&Breakpoint]) -> Vec<String> {
+    breakpoints
+        .iter()
+        .map(|b| {
+            let cond = b
+                .condition
+                .as_deref()
+                .map(|c| format!("  if {c}"))
+                .unwrap_or_default();
+            format!(
+                "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
+                b.id, b.address, b.kind, b.enabled, b.hit_count, cond
+            )
+        })
+        .collect()
+}
+
+pub fn format_live_patches(patches: &[(Address, Vec<u8>, Vec<u8>, String, u64)]) -> Vec<String> {
+    patches
+        .iter()
+        .enumerate()
+        .map(|(i, (addr, orig, patched, module, rva))| {
+            format!(
+                "#{} 0x{:x} {}+0x{:x} len={} {} -> {}",
+                i,
+                addr,
+                module,
+                rva,
+                patched.len(),
+                orig.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                patched.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            )
+        })
+        .collect()
+}
+
+pub fn format_watches(entries: &[WatchEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|w| match &w.value {
+            Ok(v) => format!("{} = 0x{v:x}", w.expression),
+            Err(e) => format!("{} = error: {e}", w.expression),
+        })
+        .collect()
+}
+
+pub fn resolve_breakpoint_ids(
+    sess: &DebugSession,
+    token: Option<&str>,
+) -> std::result::Result<Vec<u32>, String> {
+    let Some(token) = token else {
+        return Err("usage: <breakpoint id|address>".into());
+    };
+    sess.breakpoints
+        .ids_from_token(token)
+        .map_err(|e| e.to_string())
+}
+
+pub fn add_software_breakpoint(sess: &mut DebugSession, addr: Address) -> std::result::Result<u32, String> {
+    let process = sess.process_handle();
+    sess.breakpoints
+        .add_software(process, addr)
+        .map_err(|e| e.to_string())
+}
+
+pub fn add_hardware_breakpoint(
+    sess: &mut DebugSession,
+    addr: Address,
+    slot: u8,
+    size: u8,
+) -> std::result::Result<u32, String> {
+    sess.breakpoints
+        .add_hardware(sess.active_tid, addr, slot, size)
+        .map_err(|e| e.to_string())
+}
+
+pub fn add_memory_breakpoint(
+    sess: &mut DebugSession,
+    addr: Address,
+    size: u64,
+) -> std::result::Result<u32, String> {
+    let process = sess.process_handle();
+    sess.breakpoints
+        .add_memory(process, addr, size)
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_breakpoints_condition(
+    sess: &mut DebugSession,
+    ids: &[u32],
+    condition: Option<String>,
+) -> Vec<String> {
+    ids.iter()
+        .map(|&id| match sess.set_breakpoint_condition(id, condition.clone()) {
+            Ok(()) => format!("breakpoint #{id} condition updated"),
+            Err(e) => format!("bpc #{id} failed: {e}"),
+        })
+        .collect()
+}
+
+pub fn remove_breakpoints(sess: &mut DebugSession, ids: &[u32]) -> Vec<String> {
+    ids.iter()
+        .map(|&id| match sess.remove_breakpoint(id) {
+            Ok(()) => format!("breakpoint #{id} removed"),
+            Err(e) => format!("bc #{id} failed: {e}"),
+        })
+        .collect()
+}
+
+pub fn set_breakpoints_enabled(sess: &mut DebugSession, ids: &[u32], enable: bool) -> Vec<String> {
+    ids.iter()
+        .map(|&id| match sess.set_breakpoint_enabled(id, enable) {
+            Ok(()) => format!(
+                "breakpoint #{id} {}",
+                if enable { "enabled" } else { "disabled" }
+            ),
+            Err(e) => format!("{} #{id} failed: {e}", if enable { "be" } else { "bd" }),
+        })
+        .collect()
+}
+
+pub fn watch_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+    expr: &str,
+    index: Option<usize>,
+) -> std::result::Result<Vec<String>, String> {
+    match action.unwrap_or("list") {
+        "add" => {
+            if expr.is_empty() {
+                return Err("usage: watch add <expr>".into());
+            }
+            sess.watches.push(expr.to_string());
+            Ok(vec![format!("watch added: {expr}")])
+        }
+        "remove" => {
+            let Some(index) = index.filter(|&i| i < sess.watches.len()) else {
+                return Err("usage: watch remove <index>".into());
+            };
+            let removed = sess.watches.remove(index);
+            Ok(vec![format!("watch removed: {removed}")])
+        }
+        "clear" => {
+            sess.watches.clear();
+            Ok(vec!["watches cleared".into()])
+        }
+        "list" => {
+            let lines = format_watches(&sess.evaluate_watches());
+            if lines.is_empty() {
+                Ok(vec!["(no watches)".into()])
+            } else {
+                Ok(lines)
+            }
+        }
+        other => Err(format!("unknown watch action: {other}")),
+    }
+}
+
+pub fn coverage_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    match parse_coverage_action(action) {
+        Some(crate::commands::CoverageAction::Start) => {
+            sess.coverage.recording = true;
+            Ok(vec!["coverage recording started".into()])
+        }
+        Some(crate::commands::CoverageAction::Stop) => {
+            sess.coverage.recording = false;
+            Ok(vec!["coverage recording stopped".into()])
+        }
+        Some(crate::commands::CoverageAction::Clear) => {
+            sess.coverage.clear();
+            Ok(vec!["coverage cleared".into()])
+        }
+        Some(crate::commands::CoverageAction::List) => {
+            let hits = sess.coverage.hits();
+            let mut lines: Vec<String> = hits
+                .iter()
+                .map(|(addr, count)| format!("0x{addr:x}: {count} hits"))
+                .collect();
+            lines.push(format!("{} coverage addresses", hits.len()));
+            Ok(lines)
+        }
+        None => Err("usage: coverage [start|stop|clear|list]".into()),
+    }
+}
+
+pub fn trace_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    match parse_trace_action(action) {
+        Some(crate::commands::TraceAction::Enable) => {
+            sess.trace.enabled = true;
+            Ok(vec!["trace enabled".into()])
+        }
+        Some(crate::commands::TraceAction::Disable) => {
+            sess.trace.enabled = false;
+            Ok(vec!["trace disabled".into()])
+        }
+        Some(crate::commands::TraceAction::Clear) => {
+            sess.trace.clear();
+            Ok(vec!["trace cleared".into()])
+        }
+        Some(crate::commands::TraceAction::List) => {
+            let entries = sess.trace.entries();
+            let mut lines: Vec<String> = entries
+                .iter()
+                .map(|e| format!("[{}] 0x{:x} {}", e.index, e.address, e.instruction))
+                .collect();
+            lines.push(format!("{} trace entries", entries.len()));
+            Ok(lines)
+        }
+        None => Err("usage: trace [on|off|clear|list]".into()),
+    }
+}
+
+pub fn seh_candidates(sess: &DebugSession) -> std::result::Result<Vec<String>, String> {
+    let rsp = sess.registers().map_err(|e| e.to_string())?.rsp;
+    let mut found: BTreeMap<Address, (Address, String)> = BTreeMap::new();
+    if rsp != 0 {
+        if let Ok(stack) = sess.memory().read_exact(rsp, 0x1000) {
+            for (i, chunk) in stack.chunks_exact(8).enumerate() {
+                let val = u64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                    chunk[7],
+                ]);
+                if val < 0x10000 {
+                    continue;
+                }
+                if let Some(m) = sess
+                    .modules
+                    .iter()
+                    .find(|m| val >= m.base && val < m.base + m.size)
+                {
+                    found.entry(val).or_insert((
+                        rsp + (i * 8) as u64,
+                        format!("{}+0x{:x}", m.name, val - m.base),
+                    ));
+                } else if sess.regions.iter().any(|r| {
+                    r.protection.execute && val >= r.base && val < r.base + r.size
+                }) {
+                    found
+                        .entry(val)
+                        .or_insert((rsp + (i * 8) as u64, String::from("<exec region>")));
+                }
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|(handler, (slot, module))| {
+            format!("slot=0x{slot:x} handler=0x{handler:x} {module}")
+        })
+        .collect())
+}
+
+pub fn apply_guards(sess: &DebugSession) -> (Vec<String>, Vec<AppliedGuard>) {
+    let (report, guards) = apply_anti_bsod_guards(sess.process_handle(), sess.pid, &sess.modules);
+    (format_guard_report_lines(&report), guards)
+}
+
+pub fn revert_guards(
+    sess: &DebugSession,
+    guards: &[AppliedGuard],
+) -> std::result::Result<usize, String> {
+    revert_anti_bsod_guards(sess.process_handle(), guards).map_err(|e| e.to_string())
+}
+
+pub fn import_live_patch_file(sess: &mut DebugSession, path: &str) -> std::result::Result<String, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let records = parse_1337(&text).map_err(|e| e.to_string())?;
+    let applied = sess.import_1337(&records).map_err(|e| e.to_string())?;
+    Ok(format!("imported {applied} byte patches from {path}"))
+}
+
+pub fn export_live_patch_file(sess: &DebugSession, path: &str) -> std::result::Result<String, String> {
+    let records = sess.export_1337();
+    let count = records.len();
+    fs::write(path, export_1337(&records)).map_err(|e| e.to_string())?;
+    Ok(format!("exported {count} patch records -> {path}"))
+}
+
+pub fn revert_live_patches(sess: &mut DebugSession, index: Option<usize>) -> std::result::Result<String, String> {
+    match index {
+        Some(i) => {
+            let (addr, len) = sess.revert_patch(i).map_err(|e| e.to_string())?;
+            Ok(format!("reverted patch #{i}: {len} bytes at 0x{addr:x}"))
+        }
+        None => {
+            let len = sess.revert_all_patches().map_err(|e| e.to_string())?;
+            Ok(format!("reverted all live patches ({len} bytes)"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdbg_core::{BreakpointKind, MemoryProtection};
+
+    fn frame(index: usize) -> CallstackFrame {
+        CallstackFrame {
+            index,
+            address: 0x1000,
+            sp: 0x2000,
+            symbol: "mod+0x10".into(),
+        }
+    }
+
+    #[test]
+    fn formats_callstack_and_stack_rows() {
+        assert_eq!(format_callstack(&[frame(0)]), vec!["#0  0x1000  sp=0x2000  mod+0x10"]);
+        assert_eq!(format_stack_rows(&[(0x100, 0xab)]), vec!["0x100: 0xab"]);
+    }
+
+    #[test]
+    fn formats_modules_threads_and_maps() {
+        let modules = vec![ModuleInfo {
+            base: 0x1000,
+            size: 0x2000,
+            name: "a.exe".into(),
+            path: "C:\\a.exe".into(),
+            entry_point: 0x1100,
+        }];
+        assert!(format_modules(&modules)[0].contains("a.exe"));
+        let threads = vec![ThreadInfo {
+            tid: 7,
+            start_address: 0,
+            teb_address: 0,
+            instruction_pointer: 0x1100,
+            suspended: false,
+        }];
+        assert!(format_threads(&threads, 7)[0].contains("current=true"));
+        let regions = vec![MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+            protection: MemoryProtection {
+                read: true,
+                write: false,
+                execute: true,
+                guard: false,
+            },
+            is_private: true,
+            label: None,
+        }];
+        assert_eq!(format_maps(&regions), vec!["0x0000000000001000 size=0x1000 R-X priv=true"]);
+    }
+
+    #[test]
+    fn formats_breakpoints_patches_and_watches() {
+        let bps = vec![Breakpoint {
+            id: 1,
+            address: 0x1000,
+            kind: BreakpointKind::Software,
+            enabled: true,
+            hit_count: 2,
+            condition: Some("rax == 0".into()),
+            original_byte: None,
+        }];
+        let refs: Vec<&Breakpoint> = bps.iter().collect();
+        assert_eq!(
+            format_breakpoints(&refs),
+            vec!["#1  0x1000  Software  enabled=true  hits=2  if rax == 0"]
+        );
+        let patches = vec![(0x1000, vec![0x90], vec![0xcc], "m".into(), 0x10)];
+        assert_eq!(format_live_patches(&patches), vec!["#0 0x1000 m+0x10 len=1 90 -> cc"]);
+        let watches = vec![
+            WatchEntry {
+                expression: "rax".into(),
+                value: Ok(5),
+            },
+            WatchEntry {
+                expression: "bad".into(),
+                value: Err("nope".into()),
+            },
+        ];
+        assert_eq!(format_watches(&watches), vec!["rax = 0x5", "bad = error: nope"]);
+    }
+}
