@@ -31,6 +31,15 @@ pub enum DockSide {
     Right,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TabDrag {
+    pub tab: CenterTab,
+    pub original_main: CenterTab,
+    pub start_pos: egui::Pos2,
+    pub start_time: f64,
+    pub active: bool,
+}
+
 pub fn dock_side_label(side: DockSide) -> &'static str {
     match side {
         DockSide::Bottom => "Bottom",
@@ -106,6 +115,7 @@ pub struct GuiState {
     pub pending_ai_decompile: bool,
     pub center_tab: CenterTab,
     pub dock_tab: Option<CenterTab>,
+    pub tab_drag: Option<TabDrag>,
     pub dock_side: DockSide,
     pub dock_height: f32,
     pub dock_width: f32,
@@ -189,6 +199,7 @@ impl Default for GuiState {
             pending_ai_decompile: false,
             center_tab: CenterTab::Disassembly,
             dock_tab: Some(CenterTab::Cfg),
+            tab_drag: None,
             dock_side: DockSide::Bottom,
             dock_height: 170.0,
             dock_width: 360.0,

@@ -159,6 +159,42 @@
     }
 
     #[test]
+    fn tab_drag_drops_into_requested_dock_side() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut state = loaded_state("notepad.exe");
+        state.center_tab = CenterTab::Disassembly;
+        state.dock_tab = Some(CenterTab::Cfg);
+        apply_tab_drop(
+            &mut state,
+            CenterTab::Cpu,
+            CenterTab::Disassembly,
+            egui::pos2(400.0, 590.0),
+            rect,
+        );
+        assert_eq!(state.center_tab, CenterTab::Disassembly);
+        assert_eq!(state.dock_tab, Some(CenterTab::Cpu));
+        assert_eq!(state.dock_side, DockSide::Bottom);
+        apply_tab_drop(
+            &mut state,
+            CenterTab::Cfg,
+            CenterTab::Disassembly,
+            egui::pos2(5.0, 300.0),
+            rect,
+        );
+        assert_eq!(state.center_tab, CenterTab::Disassembly);
+        assert_eq!(state.dock_tab, Some(CenterTab::Cfg));
+        assert_eq!(state.dock_side, DockSide::Left);
+    }
+
+    #[test]
+    fn drop_side_prefers_nearest_edge_and_center_returns_none() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        assert_eq!(drop_side_for_pointer(egui::pos2(400.0, 10.0), rect), Some(DockSide::Top));
+        assert_eq!(drop_side_for_pointer(egui::pos2(790.0, 300.0), rect), Some(DockSide::Right));
+        assert_eq!(drop_side_for_pointer(egui::pos2(400.0, 300.0), rect), None);
+    }
+
+    #[test]
     fn dock_side_labels_and_defaults() {
         assert_eq!(dock_side_label(DockSide::Bottom), "Bottom");
         assert_eq!(dock_side_label(DockSide::Top), "Top");

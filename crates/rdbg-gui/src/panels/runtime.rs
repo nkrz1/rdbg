@@ -309,6 +309,19 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal_wrapped(|ui| {
         for &(tab, label) in &tabs {
             let resp = ui.selectable_value(&mut state.center_tab, tab, label);
+            if state.tab_drag.is_none() && resp.is_pointer_button_down_on() {
+                let pointer_pos = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .unwrap_or(resp.rect.center());
+                let time = ui.input(|i| i.time);
+                state.tab_drag = Some(TabDrag {
+                    tab,
+                    original_main: state.center_tab,
+                    start_pos: pointer_pos,
+                    start_time: time,
+                    active: false,
+                });
+            }
             state.action_targets.insert(center_tab_key(tab), resp.rect);
             resp.context_menu(|ui| {
                 if ui.button("☆ Add tab to Favorites").clicked() {
@@ -350,6 +363,29 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         }
     }
     ui.separator();
+    let full_rect = ui.available_rect_before_wrap();
+    let mut drag_overlay: Option<(CenterTab, egui::Pos2)> = None;
+    if let Some(drag) = state.tab_drag {
+        let pointer_down = ui.input(|i| i.pointer.primary_down());
+        let pointer_pos = ui
+            .input(|i| i.pointer.interact_pos())
+            .unwrap_or(drag.start_pos);
+        let time = ui.input(|i| i.time);
+        let moved = pointer_pos.distance(drag.start_pos);
+        let active = drag.active || moved > 10.0 || (time - drag.start_time > 0.25 && moved > 4.0);
+        if let Some(current) = state.tab_drag.as_mut() {
+            current.active = active;
+        }
+        if active {
+            drag_overlay = Some((drag.tab, pointer_pos));
+        }
+        if !pointer_down {
+            state.tab_drag = None;
+            if active {
+                apply_tab_drop(state, drag.tab, drag.original_main, pointer_pos, full_rect);
+            }
+        }
+    }
 
     let main_tab = state.center_tab;
     let dock_tab = state.dock_tab;
@@ -358,6 +394,121 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     } else {
         render_center_tab_body(ui, state, main_tab);
     }
+    if let Some((tab, pointer_pos)) = drag_overlay {
+        draw_dock_drop_overlay(ui, full_rect, tab, pointer_pos);
+    }
+}
+
+pub(crate) fn drop_side_for_pointer(pos: egui::Pos2, rect: egui::Rect) -> Option<DockSide> {
+    const EDGE: f32 = 90.0;
+    let candidates = [
+        (DockSide::Left, (pos.x - rect.min.x).abs()),
+        (DockSide::Right, (rect.max.x - pos.x).abs()),
+        (DockSide::Top, (pos.y - rect.min.y).abs()),
+        (DockSide::Bottom, (rect.max.y - pos.y).abs()),
+    ];
+    let (side, dist) = candidates
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if dist <= EDGE {
+        Some(side)
+    } else {
+        None
+    }
+}
+
+fn fallback_main_tab(mode: GuiMode, exclude: CenterTab) -> CenterTab {
+    [
+        CenterTab::Disassembly,
+        CenterTab::Cpu,
+        CenterTab::Functions,
+        CenterTab::Decompiler,
+        CenterTab::Cfg,
+        CenterTab::Hex,
+        CenterTab::Searchers,
+    ]
+    .into_iter()
+    .find(|tab| *tab != exclude && tab.visible_in(mode))
+    .unwrap_or(CenterTab::Disassembly)
+}
+
+pub(crate) fn apply_tab_drop(
+    state: &mut GuiState,
+    tab: CenterTab,
+    original_main: CenterTab,
+    pointer_pos: egui::Pos2,
+    drop_rect: egui::Rect,
+) {
+    state.center_tab = original_main;
+    if let Some(side) = drop_side_for_pointer(pointer_pos, drop_rect) {
+        if tab == original_main {
+            if let Some(other) = state.dock_tab.filter(|d| *d != tab) {
+                state.center_tab = other;
+            } else {
+                state.center_tab = fallback_main_tab(state.mode, tab);
+            }
+        }
+        state.dock_tab = Some(tab);
+        state.dock_side = side;
+        return;
+    }
+    if state.dock_tab == Some(tab) {
+        state.dock_tab = if original_main != tab {
+            Some(original_main)
+        } else {
+            None
+        };
+    }
+    state.center_tab = tab;
+}
+
+fn draw_dock_drop_overlay(
+    ui: &mut egui::Ui,
+    full_rect: egui::Rect,
+    tab: CenterTab,
+    pointer_pos: egui::Pos2,
+) {
+    let active_side = drop_side_for_pointer(pointer_pos, full_rect);
+    let painter = ui.painter_at(full_rect);
+    let band = (full_rect.height().min(full_rect.width()) * 0.22).clamp(48.0, 120.0);
+    let rects = [
+        (DockSide::Left, egui::Rect::from_min_size(full_rect.min, egui::vec2(band, full_rect.height()))),
+        (
+            DockSide::Right,
+            egui::Rect::from_min_max(
+                egui::pos2(full_rect.max.x - band, full_rect.min.y),
+                full_rect.max,
+            ),
+        ),
+        (DockSide::Top, egui::Rect::from_min_size(full_rect.min, egui::vec2(full_rect.width(), band))),
+        (
+            DockSide::Bottom,
+            egui::Rect::from_min_max(
+                egui::pos2(full_rect.min.x, full_rect.max.y - band),
+                full_rect.max,
+            ),
+        ),
+    ];
+    for (side, rect) in rects {
+        if Some(side) == active_side {
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(60, 140, 220, 90));
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.5_f32, theme::ORANGE),
+            );
+        } else {
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(60, 140, 220, 25));
+        }
+    }
+    let label = format!("Drag to dock: {}", favorites::center_tab_label(tab));
+    painter.text(
+        pointer_pos + egui::vec2(14.0, 14.0),
+        egui::Align2::LEFT_TOP,
+        label,
+        egui::FontId::proportional(13.0),
+        theme::ORANGE,
+    );
 }
 
 fn render_docked_center(
