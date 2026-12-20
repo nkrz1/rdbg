@@ -170,6 +170,15 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "action": { "type": "string" } },
             "required": ["action"]
         })),
+        tool("debug_events", "List or clear diagnostic process events (created, modules, threads, breakpoints, pauses, resumptions, exceptions, debug strings, patches): list, clear", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "kind": { "type": "string" },
+                "query": { "type": "string" },
+                "limit": { "type": "integer" }
+            }
+        })),
         tool("debug_patch", "Inspect, import, export, revert or redo live patches: list, import, export, revert, redo", json!({
             "type": "object",
             "properties": {
@@ -264,6 +273,7 @@ mod tests {
         "debug_watch",
         "debug_coverage",
         "debug_trace",
+        "debug_events",
         "debug_patch",
         "debug_annotation",
         "debug_thread",

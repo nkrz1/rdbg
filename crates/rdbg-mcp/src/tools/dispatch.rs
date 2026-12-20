@@ -32,7 +32,8 @@ pub(crate) fn dispatch_tool(
         | "debug_security" | "debug_minidump" | "debug_thread" | "debug_module" | "debug_pdb" => {
             dispatch_debug(state, name, args)
         }
-        "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace" => {
+        "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
+        | "debug_events" => {
             dispatch_runtime(state, name, args)
         }
         _ => Err(format!("unknown tool: {name}")),

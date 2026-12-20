@@ -45,6 +45,50 @@ pub(crate) fn dispatch_runtime(
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             trace_action(sess, Some(action)).map(|lines| lines.join("\n"))
         }
+        "debug_events" => {
+            use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            match action {
+                "clear" => {
+                    let sess = state.session.as_mut().ok_or("no active debug session")?;
+                    sess.events.clear();
+                    Ok(String::from("diagnostic events cleared"))
+                }
+                "list" => {
+                    let sess = state.session.as_ref().ok_or("no active debug session")?;
+                    let kind = match args.get("kind").and_then(|v| v.as_str()) {
+                        Some(token) if !token.trim().is_empty() => Some(
+                            DiagnosticKind::parse(token)
+                                .ok_or_else(|| format!("unknown event kind: {token}"))?,
+                        ),
+                        _ => None,
+                    };
+                    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(500)
+                        .clamp(1, 10000) as usize;
+                    let filtered = filter_events(sess.events.events(), kind, query);
+                    let start = filtered.len().saturating_sub(limit);
+                    let lines = format_event_lines(
+                        &filtered[start..]
+                            .iter()
+                            .map(|ev| (*ev).clone())
+                            .collect::<Vec<_>>(),
+                    );
+                    if lines.is_empty() {
+                        Ok(String::from("(no diagnostic events)"))
+                    } else {
+                        Ok(lines.join("\n"))
+                    }
+                }
+                _ => Err(format!("unknown action: {action}")),
+            }
+        }
         _ => Err(format!("unknown tool: {name}")),
     }
 }

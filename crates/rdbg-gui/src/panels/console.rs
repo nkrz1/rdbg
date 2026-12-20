@@ -410,6 +410,7 @@ pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Symbols => "btab.symbols",
         BottomTab::Threads => "btab.threads",
         BottomTab::History => "btab.history",
+        BottomTab::Diagnostics => "btab.diagnostics",
         BottomTab::Mcp => "btab.mcp",
         BottomTab::Console => "btab.console",
     }

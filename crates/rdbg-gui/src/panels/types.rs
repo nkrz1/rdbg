@@ -52,6 +52,7 @@ pub enum BottomTab {
     Symbols,
     Threads,
     History,
+    Diagnostics,
     Mcp,
     Console,
 }
@@ -228,6 +229,7 @@ pub struct GuiState {
     pub bp_condition_edit: Option<(u32, String)>,
     pub hex_edit: Option<(Address, String)>,
     pub mcp_filter: String,
+    pub diag_filter: String,
     pub scroll_to_cursor: bool,
     pub disasm_lines: Vec<DisasmLine>,
     pub disasm_key: String,
@@ -341,6 +343,7 @@ impl Default for GuiState {
             bp_condition_edit: None,
             hex_edit: None,
             mcp_filter: String::new(),
+            diag_filter: String::new(),
             scroll_to_cursor: false,
             disasm_lines: Vec::new(),
             disasm_key: String::new(),

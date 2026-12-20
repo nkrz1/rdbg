@@ -48,6 +48,8 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
             | "coverage"
             | "cov"
             | "trace"
+            | "events"
+            | "diagnostics"
             | "patch"
             | "guards"
             | "guards-revert"

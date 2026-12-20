@@ -556,6 +556,37 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                 Err(e) => println!("{e}"),
             },
+            "events" | "diagnostics" => {
+                use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
+                match parts.get(1).copied() {
+                    Some("clear") => {
+                        session.events.clear();
+                        println!("diagnostic events cleared");
+                    }
+                    kind_token => {
+                        let query = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                        let parsed = kind_token
+                            .map(|token| {
+                                DiagnosticKind::parse(token)
+                                    .ok_or_else(|| format!("unknown event kind: {token}"))
+                            })
+                            .transpose();
+                        match parsed {
+                            Ok(kind) => {
+                                let filtered = filter_events(session.events.events(), kind, &query);
+                                if filtered.is_empty() {
+                                    println!("(no diagnostic events)");
+                                }
+                                let owned: Vec<_> = filtered.into_iter().cloned().collect();
+                                for line in format_event_lines(&owned) {
+                                    println!("{line}");
+                                }
+                            }
+                            Err(e) => println!("{e}"),
+                        }
+                    }
+                }
+            }
             "guards" => {
                 let (report, guards) =
                     apply_anti_bsod_guards(session.process_handle(), session.pid, &session.modules);

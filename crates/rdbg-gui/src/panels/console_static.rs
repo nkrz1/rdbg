@@ -897,6 +897,43 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 Err(e) => push_log(state, e),
             }
         }
+        "events" | "diagnostics" => {
+            use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            let Some(sess) = guard.session.as_mut() else {
+                push_log(state, "(no active debug session)".into());
+                return true;
+            };
+            match parts.get(1).copied() {
+                Some("clear") => {
+                    sess.events.clear();
+                    push_log(state, "diagnostic events cleared".into());
+                }
+                kind_token => {
+                    let query = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                    let kind = kind_token
+                        .map(|token| {
+                            DiagnosticKind::parse(token).ok_or_else(|| format!("unknown event kind: {token}"))
+                        })
+                        .transpose();
+                    match kind {
+                        Ok(kind) => {
+                            let events = sess.events.events();
+                            let filtered = filter_events(events, kind, &query);
+                            if filtered.is_empty() {
+                                push_log(state, "(no diagnostic events)".into());
+                            }
+                            let owned: Vec<_> = filtered.into_iter().cloned().collect();
+                            for line in format_event_lines(&owned) {
+                                push_log(state, line);
+                            }
+                        }
+                        Err(e) => push_log(state, e),
+                    }
+                }
+            }
+        }
         "help" => {
             let lines: &[&str] = if state.mode == GuiMode::Static {
                 &[
@@ -920,6 +957,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "seh | maps | modules | threads | select <tid> | suspend <tid> | resume <tid> | kill <tid>",
                     "loadlib <dll_path> | freelib <module> | pdb [auto|file.pdb]",
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
+                    "events [list|clear|<kind>] [text] | diagnostics [same]",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>/setrip <addr>",

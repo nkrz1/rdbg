@@ -767,6 +767,128 @@ fn render_empty_center_view(ui: &mut egui::Ui) {
     });
 }
 
+fn diagnostic_event_color(kind: rdbg_win32::events::DiagnosticKind) -> egui::Color32 {
+    use rdbg_win32::events::DiagnosticKind;
+    match kind {
+        DiagnosticKind::ProcessCreated => theme::blue(),
+        DiagnosticKind::ProcessExited => theme::red(),
+        DiagnosticKind::ModuleLoaded => theme::cyan(),
+        DiagnosticKind::ModuleUnloaded => theme::yellow(),
+        DiagnosticKind::ThreadCreated => theme::green(),
+        DiagnosticKind::ThreadExited => theme::yellow(),
+        DiagnosticKind::SystemBreakpoint | DiagnosticKind::Breakpoint => theme::red(),
+        DiagnosticKind::Paused => theme::yellow(),
+        DiagnosticKind::Resumed => theme::green(),
+        DiagnosticKind::Exception => theme::red(),
+        DiagnosticKind::DebugString => theme::purple(),
+        DiagnosticKind::Step => theme::muted(),
+        DiagnosticKind::Patch => theme::cyan(),
+    }
+}
+
+fn render_diagnostics_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    use rdbg_win32::events::{filter_events, format_event_time, DiagnosticEvent};
+    let events: Vec<DiagnosticEvent> = {
+        let mcp = mcp_arc(state);
+        let guard = lock_mcp(&mcp);
+        guard
+            .session
+            .as_ref()
+            .map(|sess| sess.events.events().to_vec())
+            .unwrap_or_default()
+    };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Filter:").small());
+        ui.add(
+            egui::TextEdit::singleline(&mut state.diag_filter)
+                .desired_width(240.0)
+                .hint_text("kind, module, address, detail..."),
+        );
+        if ui.button("Clear events").clicked() {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            if let Some(sess) = guard.session.as_mut() {
+                sess.events.clear();
+            }
+        }
+        ui.label(
+            egui::RichText::new(format!("{} events", events.len()))
+                .weak()
+                .small(),
+        );
+    });
+    let filtered = filter_events(&events, None, &state.diag_filter);
+    egui::ScrollArea::both()
+        .id_salt("diagnostics_scroll")
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            if filtered.is_empty() {
+                let empty = if events.is_empty() {
+                    "(no diagnostic events yet)"
+                } else {
+                    "(no event matches the filter)"
+                };
+                ui.label(egui::RichText::new(empty).weak());
+            }
+            let mut nav: Option<Address> = None;
+            let start = filtered.len().saturating_sub(2000);
+            for ev in &filtered[start..] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("#{:<5}", ev.sequence))
+                            .monospace()
+                            .color(theme::muted()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format_event_time(ev.timestamp_ms))
+                            .monospace()
+                            .color(theme::muted()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{:<17}", ev.kind.key()))
+                            .monospace()
+                            .color(diagnostic_event_color(ev.kind)),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("pid={} tid={}", ev.pid, ev.tid))
+                            .monospace()
+                            .color(theme::muted()),
+                    );
+                    if let Some(addr) = ev.address {
+                        if ui
+                            .link(
+                                egui::RichText::new(format!("0x{addr:016x}")).monospace(),
+                            )
+                            .clicked()
+                        {
+                            nav = Some(addr);
+                        }
+                    }
+                    if let Some(module) = &ev.module {
+                        ui.label(
+                            egui::RichText::new(module)
+                                .monospace()
+                                .color(theme::orange()),
+                        );
+                    }
+                    if !ev.detail.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&ev.detail)
+                                .monospace()
+                                .color(theme::text()),
+                        );
+                    }
+                });
+            }
+            if let Some(addr) = nav {
+                navigate_to(state, addr);
+                state.center_tab = CenterTab::Disassembly;
+                state.main_open = true;
+            }
+        });
+}
+
 pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     let mode = state.mode;
     ui.horizontal_wrapped(|ui| {
@@ -781,6 +903,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Symbols, "Symbols"),
             (BottomTab::Threads, "Threads"),
             (BottomTab::History, "History"),
+            (BottomTab::Diagnostics, "Diagnostics"),
             (BottomTab::Mcp, "MCP"),
             (BottomTab::Console, "Console"),
         ]
@@ -1698,6 +1821,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 }
             }
         }
+        BottomTab::Diagnostics => render_diagnostics_tab(ui, state),
         BottomTab::History => {
             ui.horizontal(|ui| {
                 if ui.button("Clear history").clicked() {

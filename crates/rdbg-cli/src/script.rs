@@ -442,6 +442,7 @@ impl<'a> HeadlessRunner<'a> {
             "watch" => self.watch_command(&parts),
             "coverage" | "cov" => self.session_action_command("debug_coverage", &parts),
             "trace" => self.session_action_command("debug_trace", &parts),
+            "events" | "diagnostics" => self.events_command(&parts),
             "iocs-live" => {
                 self.call_and_push("debug_security", json!({ "action": "live_injection" }))
             }
@@ -754,6 +755,21 @@ impl<'a> HeadlessRunner<'a> {
             "clear" => self.call_and_push("debug_watch", json!({ "action": "clear" })),
             _ => self.call_and_push("debug_watch", json!({ "action": "list" })),
         }
+    }
+
+    fn events_command(&mut self, parts: &[&str]) {
+        if parts.first().copied() == Some("clear") {
+            self.call_and_push("debug_events", json!({ "action": "clear" }));
+            return;
+        }
+        let mut args = json!({ "action": "list" });
+        if let Some(kind) = parts.first() {
+            args["kind"] = json!(kind);
+        }
+        if parts.len() > 1 {
+            args["query"] = json!(parts[1..].join(" "));
+        }
+        self.call_and_push("debug_events", args);
     }
 
     fn session_action_command(&mut self, tool: &str, parts: &[&str]) {

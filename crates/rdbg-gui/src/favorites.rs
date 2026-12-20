@@ -112,6 +112,7 @@ pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Symbols => "symbols",
         BottomTab::Threads => "threads",
         BottomTab::History => "history",
+        BottomTab::Diagnostics => "diagnostics",
         BottomTab::Mcp => "mcp",
         BottomTab::Console => "console",
     }
@@ -129,6 +130,7 @@ pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
         "symbols" => BottomTab::Symbols,
         "threads" => BottomTab::Threads,
         "history" => BottomTab::History,
+        "diagnostics" | "events" | "diag" => BottomTab::Diagnostics,
         "mcp" | "journal" => BottomTab::Mcp,
         "console" => BottomTab::Console,
         _ => return None,
@@ -148,6 +150,7 @@ pub fn bottom_tab_label(tab: BottomTab) -> &'static str {
         BottomTab::Symbols => "Symbols",
         BottomTab::Threads => "Threads",
         BottomTab::History => "History",
+        BottomTab::Diagnostics => "Diagnostics",
         BottomTab::Mcp => "MCP",
         BottomTab::Console => "Console",
     }
@@ -246,7 +249,7 @@ mod tests {
         CenterTab::Security,
     ];
 
-    const BOTTOM_TABS: [BottomTab; 12] = [
+    const BOTTOM_TABS: [BottomTab; 13] = [
         BottomTab::Breakpoints,
         BottomTab::Patches,
         BottomTab::Watch,
@@ -257,6 +260,7 @@ mod tests {
         BottomTab::Symbols,
         BottomTab::Threads,
         BottomTab::History,
+        BottomTab::Diagnostics,
         BottomTab::Mcp,
         BottomTab::Console,
     ];

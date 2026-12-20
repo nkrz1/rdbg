@@ -16,6 +16,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 
 use crate::breakpoints::BreakpointManager;
+use crate::events::{DiagnosticKind, DiagnosticLog};
 use crate::expr::{eval_condition, eval_expression};
 use crate::ffi;
 use crate::memory::ProcessMemory;
@@ -33,6 +34,14 @@ pub struct CallstackFrame {
 pub struct WatchEntry {
     pub expression: String,
     pub value: std::result::Result<u64, String>,
+}
+
+fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
+    match kind {
+        BreakpointKind::Software => "software",
+        BreakpointKind::Hardware { .. } => "hardware",
+        BreakpointKind::Memory { .. } => "memory",
+    }
 }
 
 pub struct DebugSession {
@@ -66,6 +75,7 @@ pub struct DebugSession {
     pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub redo_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub debug_strings: Vec<String>,
+    pub events: DiagnosticLog,
     entered_main: bool,
 }
 
@@ -95,7 +105,13 @@ impl DebugSession {
         exe_path: Option<String>,
         args: &str,
     ) -> Self {
-        Self {
+        let launch = exe_path.is_some();
+        let module = exe_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string());
+        let mut session = Self {
             pid,
             active_tid: tid,
             process,
@@ -126,8 +142,19 @@ impl DebugSession {
             live_patches: Vec::new(),
             redo_patches: Vec::new(),
             debug_strings: Vec::new(),
+            events: DiagnosticLog::new(),
             entered_main: false,
-        }
+        };
+        let detail = if launch { "process created" } else { "attached" };
+        session.events.record(
+            pid,
+            tid,
+            DiagnosticKind::ProcessCreated,
+            None,
+            module,
+            detail,
+        );
+        session
     }
 
     pub fn process_handle(&self) -> HANDLE {
@@ -606,6 +633,19 @@ impl DebugSession {
         self.rearm_sw_bp = None;
         self.stop_on_rearm = false;
         self.polling = false;
+        self.events.clear();
+        let module = Path::new(&exe)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string());
+        self.events.record(
+            pid,
+            tid,
+            DiagnosticKind::ProcessCreated,
+            None,
+            module,
+            "process restarted",
+        );
         let (break_dll, break_unload, break_thread_create, break_thread_exit, break_debug_strings) = (
             self.break_on_dll_load,
             self.break_on_dll_unload,
@@ -708,6 +748,14 @@ impl DebugSession {
         self.redo_patches.clear();
         self.live_patches
             .push((address, original, data.to_vec(), module, rva));
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::Patch,
+            Some(address),
+            None,
+            format!("wrote {} bytes", data.len()),
+        );
         Ok(data.len())
     }
 
@@ -718,6 +766,14 @@ impl DebugSession {
         ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
         self.live_patches.remove(index);
         self.redo_patches.push(patch.clone());
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::Patch,
+            Some(patch.0),
+            None,
+            format!("reverted patch ({} bytes)", patch.1.len()),
+        );
         Ok((patch.0, patch.1.len()))
     }
 
@@ -726,6 +782,14 @@ impl DebugSession {
         while let Some(patch) = self.live_patches.pop() {
             ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
             reverted += patch.1.len();
+            self.events.record(
+                self.pid,
+                self.active_tid,
+                DiagnosticKind::Patch,
+                Some(patch.0),
+                None,
+                format!("reverted patch ({} bytes)", patch.1.len()),
+            );
             self.redo_patches.push(patch);
         }
         Ok(reverted)
@@ -738,6 +802,14 @@ impl DebugSession {
         ffi::write_memory_forced(self.process, patch.0, &patch.2)?;
         self.redo_patches.remove(index);
         self.live_patches.push(patch.clone());
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::Patch,
+            Some(patch.0),
+            None,
+            format!("redid patch ({} bytes)", patch.2.len()),
+        );
         Ok((patch.0, patch.2.len()))
     }
 
@@ -746,6 +818,14 @@ impl DebugSession {
         while let Some(patch) = self.redo_patches.pop() {
             ffi::write_memory_forced(self.process, patch.0, &patch.2)?;
             redone += patch.2.len();
+            self.events.record(
+                self.pid,
+                self.active_tid,
+                DiagnosticKind::Patch,
+                Some(patch.0),
+                None,
+                format!("redid patch ({} bytes)", patch.2.len()),
+            );
             self.live_patches.push(patch);
         }
         Ok(redone)
@@ -834,6 +914,14 @@ impl DebugSession {
         }
         if let Some((pid, tid, status)) = self.pending_continue.take() {
             ffi::continue_debug_event(pid, tid, status)?;
+            self.events.record(
+                self.pid,
+                tid,
+                DiagnosticKind::Resumed,
+                None,
+                None,
+                String::new(),
+            );
         }
         Ok(())
     }
@@ -861,9 +949,37 @@ impl DebugSession {
             };
             if let Some(reason) = self.handle_debug_event(&ev)? {
                 self.stop_on_rearm = false;
+                self.record_stop_event(&reason);
                 return Ok(Some(reason));
             }
         }
+    }
+
+    fn record_stop_event(&mut self, reason: &StopReason) {
+        if matches!(reason, StopReason::SingleStep | StopReason::ProcessExit(_)) {
+            return;
+        }
+        let detail = match reason {
+            StopReason::InitialBreak => String::from("system breakpoint"),
+            StopReason::Breakpoint(id) => format!("breakpoint #{id}"),
+            StopReason::Exception { code, .. } => format!("exception 0x{code:08x}"),
+            StopReason::DllLoad(path) => format!("loaded {path}"),
+            StopReason::DllUnload(name) => format!("unloaded {name}"),
+            StopReason::ThreadCreate(tid) => format!("thread {tid} created"),
+            StopReason::ThreadExit(tid) => format!("thread {tid} exited"),
+            StopReason::DebugString(text) => format!("debug string: {text}"),
+            StopReason::UserPause => String::from("paused"),
+            StopReason::SingleStep | StopReason::ProcessExit(_) => String::new(),
+        };
+        let address = self.registers().ok().map(|r| r.rip);
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::Paused,
+            address,
+            None,
+            detail,
+        );
     }
 
     fn handle_debug_event(&mut self, ev: &DEBUG_EVENT) -> Result<Option<StopReason>> {
@@ -881,6 +997,14 @@ impl DebugSession {
                 Ok(None)
             }
             CREATE_THREAD_DEBUG_EVENT => {
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::ThreadCreated,
+                    None,
+                    None,
+                    format!("thread {tid} created"),
+                );
                 if self.break_on_thread_create {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::ThreadCreate(tid)));
@@ -889,6 +1013,14 @@ impl DebugSession {
                 Ok(None)
             }
             EXIT_THREAD_DEBUG_EVENT => {
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::ThreadExited,
+                    None,
+                    None,
+                    format!("thread {tid} exited"),
+                );
                 if self.break_on_thread_exit {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::ThreadExit(tid)));
@@ -902,6 +1034,14 @@ impl DebugSession {
                     .find_module_for_addr(base)
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| format!("0x{base:x}"));
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::ModuleUnloaded,
+                    Some(base),
+                    Some(name.clone()),
+                    String::new(),
+                );
                 if self.break_on_dll_unload {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::DllUnload(name)));
@@ -913,6 +1053,20 @@ impl DebugSession {
                 let info = unsafe { ev.u.LoadDll };
                 let path = ffi::path_from_file_handle(info.hFile).unwrap_or_default();
                 ffi::close_handle(info.hFile);
+                let base = info.lpBaseOfDll as u64;
+                let name = Path::new(&path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("0x{base:x}"));
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::ModuleLoaded,
+                    Some(base),
+                    Some(name),
+                    path.clone(),
+                );
                 if self.break_on_dll_load {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::DllLoad(path)));
@@ -928,6 +1082,14 @@ impl DebugSession {
                 if ffi::read_memory(self.process, info.lpDebugStringData as u64, &mut buf).is_ok() {
                     text = String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string();
                     self.debug_strings.push(text.clone());
+                    self.events.record(
+                        self.pid,
+                        tid,
+                        DiagnosticKind::DebugString,
+                        None,
+                        None,
+                        text.clone(),
+                    );
                 }
                 if self.break_on_debug_strings {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
@@ -938,6 +1100,14 @@ impl DebugSession {
             }
             EXIT_PROCESS_DEBUG_EVENT => {
                 let code = unsafe { ev.u.ExitProcess.dwExitCode };
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::ProcessExited,
+                    None,
+                    None,
+                    format!("exit code 0x{code:08x} ({code})"),
+                );
                 self.exited = Some(code);
                 ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
                 Ok(Some(StopReason::ProcessExit(code)))
@@ -950,6 +1120,14 @@ impl DebugSession {
 
                 if code == EXCEPTION_BREAKPOINT as u32 {
                     if self.breakpoints.take_temp_software(self.process, addr)? {
+                        self.events.record(
+                            self.pid,
+                            tid,
+                            DiagnosticKind::Breakpoint,
+                            Some(addr),
+                            None,
+                            "temporary breakpoint",
+                        );
                         let mut regs = ffi::get_thread_registers(tid)?;
                         regs.rip = addr;
                         ffi::set_thread_registers(tid, &regs)?;
@@ -957,6 +1135,7 @@ impl DebugSession {
                         return Ok(Some(StopReason::SingleStep));
                     }
                     if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
+                        let kind_label = breakpoint_kind_label(&bp.kind);
                         bp.hit_count += 1;
                         let bp_id = bp.id;
                         let hit_count = bp.hit_count;
@@ -990,9 +1169,25 @@ impl DebugSession {
                                 }
                             }
                         }
+                        self.events.record(
+                            self.pid,
+                            tid,
+                            DiagnosticKind::Breakpoint,
+                            Some(addr),
+                            None,
+                            format!("breakpoint #{bp_id} ({kind_label}) hit #{hit_count}"),
+                        );
                         self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                         return Ok(Some(StopReason::Breakpoint(bp_id)));
                     }
+                    self.events.record(
+                        self.pid,
+                        tid,
+                        DiagnosticKind::SystemBreakpoint,
+                        Some(addr),
+                        None,
+                        "system breakpoint",
+                    );
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::InitialBreak));
                 }
@@ -1012,6 +1207,7 @@ impl DebugSession {
                         }
                     } else if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
                         if !matches!(bp.kind, BreakpointKind::Software) {
+                            let kind_label = breakpoint_kind_label(&bp.kind);
                             bp.hit_count += 1;
                             let bp_id = bp.id;
                             let hit_count = bp.hit_count;
@@ -1030,14 +1226,39 @@ impl DebugSession {
                                     }
                                 }
                             }
+                            self.events.record(
+                                self.pid,
+                                tid,
+                                DiagnosticKind::Breakpoint,
+                                Some(addr),
+                                None,
+                                format!("breakpoint #{bp_id} ({kind_label}) hit #{hit_count}"),
+                            );
                             self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                             return Ok(Some(StopReason::Breakpoint(bp_id)));
                         }
                     }
+                    self.events.record(
+                        self.pid,
+                        tid,
+                        DiagnosticKind::Step,
+                        Some(addr),
+                        None,
+                        String::new(),
+                    );
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::SingleStep));
                 }
 
+                let chance = if first_chance { "first" } else { "second" };
+                self.events.record(
+                    self.pid,
+                    tid,
+                    DiagnosticKind::Exception,
+                    Some(addr),
+                    None,
+                    format!("code 0x{code:08x} ({chance} chance)"),
+                );
                 let ignored = self
                     .exception_ignore_ranges
                     .iter()
