@@ -8,6 +8,8 @@ pub struct McpEngineState {
     pub activity: ActivityFeed,
     pub applied_guards: Vec<AppliedGuard>,
     pub threat_patches: Vec<AppliedThreatPatch>,
+    pub pdb_symbols: Vec<rdbg_decompiler::pdb::PdbSymbol>,
+    pub pdb_loaded: Option<String>,
 }
 
 #[derive(Debug, Clone)]

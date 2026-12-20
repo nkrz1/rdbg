@@ -29,6 +29,8 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
             | "be"
             | "e"
             | "refresh"
+            | "select"
+            | "thread"
             | "suspend"
             | "resume"
             | "kill"

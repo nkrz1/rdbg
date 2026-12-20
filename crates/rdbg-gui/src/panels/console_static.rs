@@ -749,10 +749,17 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     }
                 }
                 if let Some(sess) = &guard.session {
+                    let exports = collect_module_exports(&sess.modules);
                     for m in &sess.modules {
                         lines.push(format!(
                             "module 0x{:x} {} entry=0x{:x}",
                             m.base, m.name, m.entry_point
+                        ));
+                    }
+                    for entry in exports {
+                        lines.push(format!(
+                            "export 0x{:x} {}!{}",
+                            entry.address, entry.module, entry.name
                         ));
                     }
                 }
@@ -761,8 +768,20 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 }
                 lines
             };
-            for line in lines.into_iter().take(400) {
+            let pdb_lines: Vec<String> = state
+                .pdb_symbols
+                .iter()
+                .map(|symbol| format!("pdb 0x{:x} {}", symbol.address, symbol.name))
+                .collect();
+            let total = lines.len() + pdb_lines.len();
+            for line in lines.into_iter().chain(pdb_lines).take(2000) {
                 push_log(state, line);
+            }
+            if total > 2000 {
+                push_log(
+                    state,
+                    format!("... {total} symbols total (use the bottom Symbols tab to filter)"),
+                );
             }
         }
         "maps" => {
@@ -885,8 +904,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "search <ascii|wide|hex|asm|rop|value|coderefs|magic> <query>",
                     "hex [addr] [len] | write <hexbytes>",
                     "info | sections | imports | exports | strings | iocs | symbols",
-                    "seh | maps | modules | threads | suspend <tid> | resume <tid> | kill <tid>",
-                    "loadlib <dll_path> | freelib <module>",
+                    "seh | maps | modules | threads | select <tid> | suspend <tid> | resume <tid> | kill <tid>",
+                    "loadlib <dll_path> | freelib <module> | pdb [auto|file.pdb]",
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "patch [list|import <file>|export <file>|revert [index]] | guards | guards-revert",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>",

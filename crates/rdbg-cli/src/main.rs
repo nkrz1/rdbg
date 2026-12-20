@@ -246,6 +246,95 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     println!("{line}");
                 }
             }
+            "select" | "thread" | "suspend" | "resume" | "kill" => {
+                let Some(tid) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) else {
+                    println!("usage: {} <tid>", parts[0]);
+                    continue;
+                };
+                match parts[0] {
+                    "select" | "thread" => println!("{:?}", session.select_thread(tid)),
+                    "suspend" => println!("{:?}", session.suspend_thread(tid)),
+                    "resume" => println!("{:?}", session.resume_thread(tid)),
+                    _ => println!("{:?}", session.terminate_thread(tid)),
+                }
+            }
+            "loadlib" => {
+                let path = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+                if path.is_empty() {
+                    println!("usage: loadlib <dll_path>");
+                } else {
+                    println!("{:?}", session.load_memory_module(&path));
+                }
+            }
+            "freelib" => {
+                let module = parts.get(1).copied().unwrap_or("");
+                if module.is_empty() {
+                    println!("usage: freelib <module>");
+                } else {
+                    println!("{:?}", session.unload_memory_module(module));
+                }
+            }
+            "symbols" => {
+                for line in live_symbol_lines(&session).into_iter().take(5000) {
+                    println!("{line}");
+                }
+            }
+            "pdb" => {
+                let target = parts.get(1).copied().unwrap_or("auto");
+                let Some(pe) = pe_static.as_ref() else {
+                    println!("pdb failed: no PE loaded");
+                    continue;
+                };
+                let section_rvas: Vec<u32> = pe.sections.iter().map(|s| s.virtual_address).collect();
+                let pdb_path = if target.eq_ignore_ascii_case("auto") {
+                    match pe.info.pdb_path.as_ref() {
+                        Some(declared) => {
+                            let display = Path::new(declared)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(declared)
+                                .to_string();
+                            let local = Path::new(exe_path)
+                                .parent()
+                                .map(|dir| dir.join(&display))
+                                .filter(|path| path.is_file());
+                            match local {
+                                Some(path) => Some(path.to_string_lossy().to_string()),
+                                None => match (pe.info.pdb_guid.as_ref(), pe.info.pdb_age) {
+                                    (Some(guid), Some(age)) => {
+                                        match rdbg_win32::symbol_server::download_pdb(&display, guid, age) {
+                                            Ok(path) => Some(path.to_string_lossy().to_string()),
+                                            Err(e) => {
+                                                println!("pdb download failed: {e}");
+                                                None
+                                            }
+                                        }
+                                    }
+                                    _ => None,
+                                },
+                            }
+                        }
+                        None => None,
+                    }
+                } else {
+                    Some(target.trim_matches('"').to_string())
+                };
+                match pdb_path {
+                    Some(pdb) => match rdbg_decompiler::pdb::load_pdb_info(
+                        &pdb,
+                        pe.info.image_base,
+                        &section_rvas,
+                    ) {
+                        Ok(info) => println!(
+                            "PDB loaded: {} names, {} types from {pdb}",
+                            info.symbols.len(),
+                            info.types.len()
+                        ),
+                        Err(e) => println!("pdb failed: {e}"),
+                    },
+                    None => println!("pdb failed: no PDB available"),
+                }
+            }
             "maps" => {
                 for line in format_maps(&session.regions) {
                     println!("{line}");
@@ -581,9 +670,35 @@ fn run_live_search(session: &DebugSession, args: &[&str]) {
     }
 }
 
+fn live_symbol_lines(session: &DebugSession) -> Vec<String> {
+    let mut lines = Vec::new();
+    for module in &session.modules {
+        let Ok(bytes) = fs::read(&module.path) else {
+            continue;
+        };
+        let Ok(pe) = PeImage::parse(bytes) else {
+            continue;
+        };
+        for export in &pe.exports {
+            let name = export
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("ord_{}", export.ordinal));
+            lines.push(format!(
+                "0x{:x} {}!{name}",
+                module.base.wrapping_add(export.rva as u64),
+                module.name
+            ));
+        }
+    }
+    lines
+}
+
 fn print_console_help() {
     println!("Execution: c, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
-    println!("Views:     regs, stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr]");
+    println!("Views:     regs, stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
+    println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
+    println!("Modules:   loadlib <dll_path>, freelib <module>");
     println!("Breakpoints: bp <addr>, bph <addr> [slot] [size], bpm <addr> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
     println!("Patches:   patch [list|import <file>|export <file>|revert [index]]");
     println!("Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|magic> <q>");

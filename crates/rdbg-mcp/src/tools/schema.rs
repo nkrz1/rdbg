@@ -180,6 +180,31 @@ pub fn list_tools() -> Vec<McpToolDef> {
             },
             "required": ["action"]
         })),
+        tool("debug_thread", "List or control target threads: list, select, suspend, resume, kill", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "tid": { "type": "integer" }
+            },
+            "required": ["action"]
+        })),
+        tool("debug_module", "List, load or unload modules in the target process: list, load, unload", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "path": { "type": "string" },
+                "module": { "type": "string" }
+            },
+            "required": ["action"]
+        })),
+        tool("debug_pdb", "Download (Microsoft symbol server) and load the PDB for the current PE: download, load", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "path": { "type": "string" },
+                "pdb_path": { "type": "string" }
+            }
+        })),
     ]
 }
 
@@ -231,6 +256,9 @@ mod tests {
         "debug_coverage",
         "debug_trace",
         "debug_patch",
+        "debug_thread",
+        "debug_module",
+        "debug_pdb",
     ];
 
     #[test]

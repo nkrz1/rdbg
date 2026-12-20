@@ -232,7 +232,17 @@ impl<'a> HeadlessRunner<'a> {
             "tab" | "bottom" | "settings" | "reload" | "favorite" => {
                 self.push(format!("[headless] ignored: {head} {rest}").trim().to_string());
             }
-            "pdb" => self.push("[headless] pdb loading is only available in the GUI"),
+            "pdb" => {
+                let target = trim_quotes(rest.trim());
+                if target.is_empty() || target.eq_ignore_ascii_case("auto") {
+                    self.call_and_push("debug_pdb", json!({ "action": "download" }));
+                } else {
+                    self.call_and_push(
+                        "debug_pdb",
+                        json!({ "action": "load", "pdb_path": target }),
+                    );
+                }
+            }
             "plugin" | "script" => self.nested_script(head, rest, depth),
             "mcp" => self.raw_mcp(rest),
             "script-list" => {
@@ -403,6 +413,29 @@ impl<'a> HeadlessRunner<'a> {
             "maps" => self.view("maps"),
             "modules" => self.view("modules"),
             "threads" => self.view("threads"),
+            "select" | "thread" => self.thread_command("select", &parts),
+            "suspend" => self.thread_command("suspend", &parts),
+            "resume" => self.thread_command("resume", &parts),
+            "kill" => self.thread_command("kill", &parts),
+            "loadlib" => {
+                let path = trim_quotes(rest.trim());
+                if path.is_empty() {
+                    self.push("error: usage: loadlib <dll_path>");
+                } else {
+                    self.call_and_push("debug_module", json!({ "action": "load", "path": path }));
+                }
+            }
+            "freelib" => {
+                let module = rest.trim();
+                if module.is_empty() {
+                    self.push("error: usage: freelib <module>");
+                } else {
+                    self.call_and_push(
+                        "debug_module",
+                        json!({ "action": "unload", "module": module }),
+                    );
+                }
+            }
             "e" | "eval" => self.eval_command(rest),
             "watch" => self.watch_command(&parts),
             "coverage" | "cov" => self.session_action_command("debug_coverage", &parts),
@@ -441,6 +474,17 @@ impl<'a> HeadlessRunner<'a> {
             }
             other => self.push(format!("error: unsupported script command: {other}")),
         }
+    }
+
+    fn thread_command(&mut self, action: &str, parts: &[&str]) {
+        let Some(tid) = parts.first().and_then(|s| s.parse::<u32>().ok()) else {
+            self.push(format!("error: usage: {action} <tid>"));
+            return;
+        };
+        self.call_and_push(
+            "debug_thread",
+            json!({ "action": action, "tid": tid }),
+        );
     }
 
     fn disasm_command(&mut self, parts: &[&str]) {

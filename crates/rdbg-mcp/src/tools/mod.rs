@@ -57,7 +57,19 @@ pub(crate) fn load_pe(state: &mut McpEngineState, path: &str) -> std::result::Re
     let pe = PeImage::parse(bytes).map_err(|e| e.to_string())?;
     state.pe = Some(pe);
     state.pe_path = Some(path.to_string());
+    state.pdb_symbols.clear();
+    state.pdb_loaded = None;
     Ok(())
+}
+
+pub(crate) fn req_tid(args: &Value) -> std::result::Result<u32, String> {
+    args.get("tid")
+        .and_then(|v| {
+            v.as_u64()
+                .map(|n| n as u32)
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
+        })
+        .ok_or_else(|| "missing tid".to_string())
 }
 
 fn ensure_pe_from_args(state: &mut McpEngineState, args: &Value) -> std::result::Result<(), String> {

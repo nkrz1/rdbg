@@ -8,6 +8,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         None => (trimmed, ""),
     };
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if head == "pdb" {
+        run_pdb_command(state, rest);
+        return;
+    }
     if state.mode == GuiMode::Static && is_runtime_console_cmd(head) {
         push_log(state, format!("{head}: runtime only"));
         return;
@@ -221,6 +225,13 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 format!("state refreshed in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0),
             );
         }
+        "select" | "thread" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
+            Some(tid) => match sess.select_thread(tid) {
+                Ok(()) => push_log(state, format!("thread {tid} selected")),
+                Err(e) => push_log(state, format!("select {tid} failed: {e}")),
+            },
+            None => push_log(state, "usage: select <tid>".into()),
+        },
         "suspend" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
             Some(tid) => match sess.suspend_thread(tid) {
                 Ok(prev) => push_log(

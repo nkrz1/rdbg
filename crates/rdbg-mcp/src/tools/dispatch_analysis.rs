@@ -254,6 +254,29 @@ pub(crate) fn dispatch_analysis(
                         m.base, m.name, m.entry_point
                     ));
                 }
+                for m in &sess.modules {
+                    let Ok(bytes) = fs::read(&m.path) else {
+                        continue;
+                    };
+                    let Ok(module_pe) = PeImage::parse(bytes) else {
+                        continue;
+                    };
+                    for e in &module_pe.exports {
+                        let name = e
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("ord_{}", e.ordinal));
+                        lines.push(format!(
+                            "export 0x{:x} {}!{name}",
+                            m.base.wrapping_add(e.rva as u64),
+                            m.name
+                        ));
+                    }
+                }
+            }
+            for symbol in &state.pdb_symbols {
+                let addr = apply_address_translation(translation, symbol.address);
+                lines.push(format!("pdb 0x{addr:x} {} {}", symbol.kind, symbol.name));
             }
             Ok(lines.join("\n"))
         }

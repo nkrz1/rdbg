@@ -88,6 +88,99 @@ pub(crate) fn dispatch_debug(
             }
             Ok(res)
         }
+        "debug_thread" => {
+            let action = req_str(args, "action")?;
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            if action == "list" {
+                return Ok(format_threads(&sess.threads, sess.active_tid).join("\n"));
+            }
+            let tid = req_tid(args)?;
+            let result = match action {
+                "select" => sess
+                    .select_thread(tid)
+                    .map(|_| format!("thread {tid} selected")),
+                "suspend" => sess.suspend_thread(tid).map(|prev| {
+                    format!("thread {tid} suspended (count {})", prev.saturating_add(1))
+                }),
+                "resume" => sess.resume_thread(tid).map(|prev| {
+                    format!("thread {tid} resumed (count {})", prev.saturating_sub(1))
+                }),
+                "kill" => sess
+                    .terminate_thread(tid)
+                    .map(|_| format!("thread {tid} terminated")),
+                _ => return Err(format!("unknown thread action: {action}")),
+            };
+            result.map_err(|e| e.to_string())
+        }
+        "debug_module" => {
+            let action = req_str(args, "action")?;
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            match action {
+                "list" => Ok(format_modules(&sess.modules).join("\n")),
+                "load" => {
+                    let path = req_str(args, "path")?;
+                    let module = sess.load_memory_module(path).map_err(|e| e.to_string())?;
+                    Ok(format!("loaded {} at 0x{:x}", module.name, module.base))
+                }
+                "unload" => {
+                    let module = req_str(args, "module")?;
+                    let name = sess.unload_memory_module(module).map_err(|e| e.to_string())?;
+                    Ok(format!("unloaded {name}"))
+                }
+                _ => Err(format!("unknown module action: {action}")),
+            }
+        }
+        "debug_pdb" => {
+            ensure_pe_from_args(state, args)?;
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("download");
+            let (image_base, section_rvas) = {
+                let pe = state.pe.as_ref().ok_or("no PE loaded")?;
+                (
+                    pe.info.image_base,
+                    pe.sections.iter().map(|s| s.virtual_address).collect::<Vec<_>>(),
+                )
+            };
+            let pdb_path = if action == "load" {
+                req_str(args, "pdb_path")?.to_string()
+            } else {
+                let pe = state.pe.as_ref().ok_or("no PE loaded")?;
+                let declared = pe.info.pdb_path.as_ref().ok_or("no PDB declared")?;
+                let display = Path::new(declared)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(declared)
+                    .to_string();
+                let local = state
+                    .pe_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).parent())
+                    .map(|dir| dir.join(&display))
+                    .filter(|path| path.is_file());
+                match local {
+                    Some(path) => path.to_string_lossy().to_string(),
+                    None => {
+                        let guid = pe.info.pdb_guid.as_ref().ok_or("no PDB GUID in PE")?;
+                        let age = pe.info.pdb_age.ok_or("no PDB age in PE")?;
+                        rdbg_win32::symbol_server::download_pdb(&display, guid, age)
+                            .map_err(|e| e.to_string())?
+                            .to_string_lossy()
+                            .to_string()
+                    }
+                }
+            };
+            let info = rdbg_decompiler::pdb::load_pdb_info(&pdb_path, image_base, &section_rvas)
+                .map_err(|e| e.to_string())?;
+            let names = info.symbols.len();
+            let types = info.types.len();
+            state.pdb_symbols = info.symbols;
+            state.pdb_loaded = Some(pdb_path.clone());
+            Ok(format!(
+                "PDB loaded: {names} names, {types} types from {pdb_path}"
+            ))
+        }
         "debug_state" => {
             let view = req_str(args, "view")?;
             let sess = state.session.as_ref().ok_or("no active debug session")?;
