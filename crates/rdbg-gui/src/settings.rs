@@ -212,6 +212,10 @@ pub const MONO_FONT_FILES: &[(&str, &str)] = &[
     ("Courier New", "cour.ttf"),
 ];
 
+const FONTS_PREVIEW_KEY: &str = "rdbg_fonts_preview";
+const PREVIEW_UI_FAMILY: &str = "rdbg_preview_ui";
+const PREVIEW_MONO_FAMILY: &str = "rdbg_preview_mono";
+
 fn font_file_for<'a>(choices: &'a [(&'a str, &'a str)], family: &str) -> Option<&'a str> {
     choices
         .iter()
@@ -232,6 +236,14 @@ fn add_font_choice(
     family: &str,
     target: egui::FontFamily,
 ) {
+    if !definitions.families.contains_key(&target) {
+        let fallback = definitions
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        definitions.families.insert(target.clone(), fallback);
+    }
     let Some(file) = font_file_for(choices, family) else {
         return;
     };
@@ -243,12 +255,11 @@ fn add_font_choice(
         .insert(key.to_string(), egui::FontData::from_owned(bytes));
     definitions
         .families
-        .entry(target)
-        .or_default()
-        .insert(0, key.to_string());
+        .get_mut(&target)
+        .map(|list| list.insert(0, key.to_string()));
 }
 
-pub fn apply_fonts(ctx: &egui::Context, settings: &FontSettings) {
+fn base_font_definitions(settings: &FontSettings) -> egui::FontDefinitions {
     let mut definitions = egui::FontDefinitions::default();
     add_font_choice(
         &mut definitions,
@@ -264,7 +275,13 @@ pub fn apply_fonts(ctx: &egui::Context, settings: &FontSettings) {
         &settings.mono_family,
         egui::FontFamily::Monospace,
     );
+    definitions
+}
+
+pub fn apply_fonts(ctx: &egui::Context, settings: &FontSettings) {
+    let definitions = base_font_definitions(settings);
     ctx.set_fonts(definitions);
+    ctx.data_mut(|data| data.remove::<String>(egui::Id::new(FONTS_PREVIEW_KEY)));
     let ui_size = settings.ui_size.clamp(8.0, 32.0);
     let mono_size = settings.mono_size.clamp(8.0, 32.0);
     ctx.style_mut(|style| {
@@ -483,7 +500,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     SettingsTab::Exceptions => render_exceptions_tab(ui, state, &mut draft),
                     SettingsTab::Disassembler => render_disassembler_tab(ui, &mut draft),
                     SettingsTab::Interface => render_interface_tab(ui, &mut draft),
-                    SettingsTab::Fonts => render_fonts_tab(ui, &mut draft),
+                    SettingsTab::Fonts => render_fonts_tab(ui, state, &mut draft),
                     SettingsTab::Theme => render_theme_tab(ui, &mut draft),
                 });
             ui.separator();
@@ -842,7 +859,65 @@ fn render_theme_preview(ui: &mut egui::Ui, t: &ThemeColors) {
         });
 }
 
-fn render_fonts_tab(ui: &mut egui::Ui, draft: &mut Settings) {
+fn apply_fonts_preview(
+    ctx: &egui::Context,
+    saved: &FontSettings,
+    draft: &FontSettings,
+) {
+    let key = format!(
+        "{}|{}|{}|{}",
+        draft.ui_family, draft.mono_family, draft.ui_size, draft.mono_size
+    );
+    let current = ctx.data(|data| data.get_temp::<String>(egui::Id::new(FONTS_PREVIEW_KEY)));
+    if current.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let mut definitions = base_font_definitions(saved);
+    let ui_target = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_UI_FAMILY));
+    let mono_target = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_MONO_FAMILY));
+    add_font_choice(
+        &mut definitions,
+        "rdbg_preview_ui",
+        UI_FONT_FILES,
+        &draft.ui_family,
+        ui_target,
+    );
+    add_font_choice(
+        &mut definitions,
+        "rdbg_preview_mono",
+        MONO_FONT_FILES,
+        &draft.mono_family,
+        mono_target,
+    );
+    ctx.set_fonts(definitions);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(FONTS_PREVIEW_KEY), key));
+}
+
+fn render_fonts_preview(ui: &mut egui::Ui, saved: &FontSettings, draft: &FontSettings) {
+    apply_fonts_preview(ui.ctx(), saved, draft);
+    let ui_family = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_UI_FAMILY));
+    let mono_family = egui::FontFamily::Name(std::sync::Arc::from(PREVIEW_MONO_FAMILY));
+    ui.label(egui::RichText::new("Preview").strong());
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_width(480.0);
+        ui.label(
+            egui::RichText::new("The quick brown fox jumps over the lazy dog 0123456789")
+                .font(egui::FontId::new(draft.ui_size, ui_family)),
+        );
+        ui.label(
+            egui::RichText::new("mov rax, [rbx+rcx*4+0x10]  ; example comment")
+                .font(egui::FontId::new(draft.mono_size, mono_family.clone())),
+        );
+        ui.label(
+            egui::RichText::new("call sub_140001000  |  push rbp  |  cmp eax, 0x10")
+                .font(egui::FontId::new(draft.mono_size, mono_family)),
+        );
+    });
+}
+
+fn render_fonts_tab(ui: &mut egui::Ui, state: &GuiState, draft: &mut Settings) {
+    render_fonts_preview(ui, &state.settings.fonts, &draft.fonts);
+    ui.add_space(6.0);
     ui.label(egui::RichText::new("UI font").strong());
     ui.horizontal(|ui| {
         ui.label("Family:");
