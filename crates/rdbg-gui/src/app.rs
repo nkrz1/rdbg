@@ -343,6 +343,7 @@ impl eframe::App for RdbgApp {
             panels::render_palette(ctx, state);
             panels::render_shortcuts_dialog(ctx, state);
         }
+        render_notifications(ctx, state);
 
         let clicked = overlay.render(
             ctx,
@@ -729,11 +730,32 @@ fn finish_control_result(
 ) {
     match result {
         Some(Ok(reason)) => {
+            let notification = match &reason {
+                StopReason::Breakpoint(id) => {
+                    Some((format!("Breakpoint #{id} hit"), "warn"))
+                }
+                StopReason::Exception { code, first_chance } => Some((
+                    format!(
+                        "Exception: {} (0x{code:08x}, {} chance)",
+                        rdbg_win32::events::exception_name(*code),
+                        if *first_chance { "first" } else { "second" }
+                    ),
+                    "error",
+                )),
+                StopReason::ProcessExit(code) => {
+                    Some((format!("Process exited (code {code})"), "info"))
+                }
+                StopReason::InitialBreak => Some((String::from("System breakpoint"), "info")),
+                _ => None,
+            };
             if matches!(reason, StopReason::ProcessExit(_)) {
                 let _ = take_session(state);
                 panels::reset_view_after_live_session(state);
             } else {
                 record_stop(state, &format!("{reason:?}"));
+            }
+            if let Some((message, level)) = notification {
+                panels::notify_state(state, message, level);
             }
             state
                 .console_log
@@ -793,8 +815,69 @@ fn apply_patch_history_shortcut(state: &mut GuiState, undo: bool) {
             None => String::from("patch undo/redo: no active debug session"),
         }
     };
+    let level = if message.starts_with("reverted") || message.starts_with("redid") {
+        "success"
+    } else {
+        "warn"
+    };
+    panels::notify_state(state, message.clone(), level);
     state.console_log.push(message);
     panels::invalidate_disasm_cache(state);
+}
+
+fn render_notifications(ctx: &egui::Context, state: &mut GuiState) {
+    let now = rdbg_mcp::activity::now_epoch_ms();
+    let notifications = {
+        let mut guard = mcp_lock(state);
+        guard.expire_notifications();
+        guard.notifications.clone()
+    };
+    if notifications.is_empty() {
+        return;
+    }
+    let mut dismiss: Vec<u64> = Vec::new();
+    egui::Area::new(egui::Id::new("rdbg_notifications"))
+        .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -30.0])
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.vertical(|ui| {
+                for n in &notifications {
+                    let color = match n.level.as_str() {
+                        "error" => theme::red(),
+                        "warn" | "warning" => theme::yellow(),
+                        "success" => theme::green(),
+                        _ => theme::blue(),
+                    };
+                    let remaining = n.expires_ms.saturating_sub(now) as f64 / 1000.0;
+                    egui::Frame::none()
+                        .fill(theme::panel())
+                        .stroke(egui::Stroke::new(1.0, color))
+                        .rounding(4.0_f32)
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.set_max_width(360.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&n.message).color(theme::text()));
+                                if ui.small_button("x").clicked() {
+                                    dismiss.push(n.id);
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(format!("{remaining:.1}s"))
+                                    .weak()
+                                    .small(),
+                            );
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+    if !dismiss.is_empty() {
+        let mut guard = mcp_lock(state);
+        guard.notifications.retain(|n| !dismiss.contains(&n.id));
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
 
 fn goto_next_breakpoint(state: &mut GuiState) {

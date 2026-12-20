@@ -1,5 +1,17 @@
 use super::*;
 
+const MAX_NOTIFICATIONS: usize = 6;
+const NOTIFICATION_TTL_MS: u64 = 4500;
+
+#[derive(Debug, Clone)]
+pub struct Notification {
+    pub id: u64,
+    pub message: String,
+    pub level: String,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
 #[derive(Default)]
 pub struct McpEngineState {
     pub pe: Option<PeImage>,
@@ -12,9 +24,37 @@ pub struct McpEngineState {
     pub pdb_loaded: Option<String>,
     pub annotations: TargetAnnotations,
     pub annotations_target: Option<String>,
+    pub notifications: Vec<Notification>,
+    pub next_notification_id: u64,
 }
 
 impl McpEngineState {
+    pub fn push_notification(&mut self, message: impl Into<String>, level: &str) {
+        let now = crate::activity::now_epoch_ms();
+        self.notifications.retain(|n| n.expires_ms > now);
+        self.next_notification_id = self.next_notification_id.saturating_add(1);
+        self.notifications.push(Notification {
+            id: self.next_notification_id,
+            message: message.into(),
+            level: level.to_ascii_lowercase(),
+            created_ms: now,
+            expires_ms: now.saturating_add(NOTIFICATION_TTL_MS),
+        });
+        if self.notifications.len() > MAX_NOTIFICATIONS {
+            let excess = self.notifications.len() - MAX_NOTIFICATIONS;
+            self.notifications.drain(0..excess);
+        }
+    }
+
+    pub fn clear_notifications(&mut self) {
+        self.notifications.clear();
+    }
+
+    pub fn expire_notifications(&mut self) {
+        let now = crate::activity::now_epoch_ms();
+        self.notifications.retain(|n| n.expires_ms > now);
+    }
+
     pub fn sync_annotations(&mut self) {
         let target = self
             .session

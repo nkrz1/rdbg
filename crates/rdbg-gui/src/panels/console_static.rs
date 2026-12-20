@@ -897,6 +897,50 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 Err(e) => push_log(state, e),
             }
         }
+        "notify" => {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            match parts.get(1).copied() {
+                Some("clear") => {
+                    guard.clear_notifications();
+                    push_log(state, "notifications cleared".into());
+                }
+                Some("list") => {
+                    guard.expire_notifications();
+                    if guard.notifications.is_empty() {
+                        push_log(state, "(no notifications)".into());
+                    }
+                    for n in &guard.notifications {
+                        let line = format!("#{} [{}] {}", n.id, n.level, n.message);
+                        push_log(state, line);
+                    }
+                }
+                Some("push") => {
+                    let level = parts.get(2).copied().unwrap_or("info");
+                    let message = parts.get(3..).map(|p| p.join(" ")).unwrap_or_default();
+                    guard.push_notification(message.clone(), level);
+                    push_log(state, format!("notification [{level}]: {message}"));
+                }
+                other => {
+                    let message = other
+                        .map(|first| {
+                            let rest = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                            if rest.is_empty() {
+                                first.to_string()
+                            } else {
+                                format!("{first} {rest}")
+                            }
+                        })
+                        .unwrap_or_default();
+                    if message.is_empty() {
+                        push_log(state, "usage: notify <text> | notify push <level> <text> | notify list | notify clear".into());
+                    } else {
+                        guard.push_notification(message.clone(), "info");
+                        push_log(state, format!("notification: {message}"));
+                    }
+                }
+            }
+        }
         "events" | "diagnostics" => {
             use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
             let mcp = mcp_arc(state);
@@ -958,6 +1002,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "loadlib <dll_path> | freelib <module> | pdb [auto|file.pdb]",
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "events [list|clear|<kind>] [text] | diagnostics [same]",
+                    "notify <text> | notify push <level> <text> | notify list | notify clear",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>/setrip <addr>",

@@ -35,6 +35,12 @@ use crate::plugins::{self, Plugin};
 use crate::settings;
 use crate::theme;
 
+pub(crate) fn notify_state(state: &GuiState, message: impl Into<String>, level: &str) {
+    let mcp = Arc::clone(&state.mcp);
+    let mut guard = lock_mcp(&mcp);
+    guard.push_notification(message, level);
+}
+
 mod ai;
 mod asm_menu;
 mod asm_ui;

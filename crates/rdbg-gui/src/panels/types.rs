@@ -226,7 +226,7 @@ pub struct GuiState {
     pub palette_query: String,
     pub palette_focus: bool,
     pub shortcuts_open: bool,
-    pub bp_condition_edit: Option<(u32, String)>,
+    pub bp_condition_edit: Option<(u32, String, u32)>,
     pub hex_edit: Option<(Address, String)>,
     pub mcp_filter: String,
     pub diag_filter: String,

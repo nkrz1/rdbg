@@ -249,6 +249,10 @@ pub(crate) fn dispatch_debug(
                 sess.set_breakpoint_condition(id, Some(cond.to_string()))
                     .map_err(|e| e.to_string())?;
             }
+            if let Some(skip) = args.get("skip").and_then(|v| v.as_u64()) {
+                sess.set_breakpoint_skip(id, skip as u32)
+                    .map_err(|e| e.to_string())?;
+            }
             Ok(format!("Breakpoint #{id} ({label}) set at 0x{addr:x}"))
         }
         "debug_bp_list" => {
@@ -268,13 +272,21 @@ pub(crate) fn dispatch_debug(
             let ids = resolve_breakpoint_ids(sess, args)?;
             let requested = args.get("enabled").and_then(|v| v.as_bool());
             let requested_cond = args.get("condition").and_then(|v| v.as_str());
+            let requested_skip = args.get("skip").and_then(|v| v.as_u64());
             let mut lines = Vec::new();
             for id in ids {
+                let mut touched_param = false;
                 if let Some(cond) = requested_cond {
                     sess.set_breakpoint_condition(id, Some(cond.to_string()))
                         .map_err(|e| e.to_string())?;
+                    touched_param = true;
                 }
-                if requested.is_some() || requested_cond.is_none() {
+                if let Some(skip) = requested_skip {
+                    sess.set_breakpoint_skip(id, skip as u32)
+                        .map_err(|e| e.to_string())?;
+                    touched_param = true;
+                }
+                if requested.is_some() || !touched_param {
                     let current = sess
                         .breakpoints
                         .find_by_id(id)
@@ -288,7 +300,7 @@ pub(crate) fn dispatch_debug(
                         if target { "enabled" } else { "disabled" }
                     ));
                 } else {
-                    lines.push(format!("#{id} condition updated"));
+                    lines.push(format!("#{id} updated"));
                 }
             }
             Ok(lines.join("\n"))

@@ -143,12 +143,14 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
                         }
                         match (ids.first().copied(), error) {
                             (Some(id), _) => {
-                                let cond = sess
+                                let (cond, skip) = sess
                                     .breakpoints
                                     .find_by_id(id)
-                                    .and_then(|bp| bp.condition.clone())
+                                    .map(|bp| {
+                                        (bp.condition.clone().unwrap_or_default(), bp.skip_count)
+                                    })
                                     .unwrap_or_default();
-                                Ok((id, cond))
+                                Ok((id, cond, skip))
                             }
                             (None, Some(err)) => Err(err),
                             (None, None) => Err(String::from("breakpoint: no active debug session")),
@@ -158,7 +160,7 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
                 }
             };
             match outcome {
-                Ok((id, cond)) => state.bp_condition_edit = Some((id, cond)),
+                Ok((id, cond, skip)) => state.bp_condition_edit = Some((id, cond, skip)),
                 Err(e) => push_log(state, e),
             }
         }

@@ -190,6 +190,26 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 push_log(state, "usage: bpc <id|addr> [expr]".into());
             }
         }
+        "bpskip" => {
+            let count = parts.get(2).and_then(|s| s.parse::<u32>().ok());
+            match (parts.get(1), count) {
+                (Some(target), Some(count)) => match resolve_breakpoint_ids(sess, Some(target)) {
+                    Ok(ids) => {
+                        for id in ids {
+                            match sess.set_breakpoint_skip(id, count) {
+                                Ok(()) => push_log(
+                                    state,
+                                    format!("breakpoint #{id} ignores first {count} hits"),
+                                ),
+                                Err(e) => push_log(state, format!("bpskip #{id} failed: {e}")),
+                            }
+                        }
+                    }
+                    Err(e) => push_log(state, e),
+                },
+                _ => push_log(state, "usage: bpskip <id|addr> <count>".into()),
+            }
+        }
         "bc" => {
             let ids: Vec<u32> = if parts.len() > 1 {
                 match resolve_breakpoint_ids(sess, Some(parts[1])) {

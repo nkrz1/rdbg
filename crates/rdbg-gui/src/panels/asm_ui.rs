@@ -246,10 +246,18 @@ pub(crate) fn render_hex_edit_dialog(ctx: &egui::Context, state: &mut GuiState) 
         match result {
             Ok(n) => {
                 push_log(state, format!("edited {n} bytes at 0x{addr:x}"));
+                notify_state(
+                    state,
+                    format!("Patch applied: {n} bytes at 0x{addr:x}"),
+                    "success",
+                );
                 invalidate_disasm_cache(state);
                 state.hex_edit = None;
             }
-            Err(e) => push_log(state, format!("edit 0x{addr:x} failed: {e}")),
+            Err(e) => {
+                push_log(state, format!("edit 0x{addr:x} failed: {e}"));
+                notify_state(state, format!("Patch failed at 0x{addr:x}"), "error");
+            }
         }
     } else if cancel || !open {
         state.hex_edit = None;
@@ -259,9 +267,10 @@ pub(crate) fn render_hex_edit_dialog(ctx: &egui::Context, state: &mut GuiState) 
 }
 
 pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiState) {
-    let Some((id, mut text)) = state.bp_condition_edit.clone() else {
+    let Some((id, mut text, skip)) = state.bp_condition_edit.clone() else {
         return;
     };
+    let mut skip_text = skip.to_string();
     let mut open = true;
     let mut save = false;
     let mut cancel = false;
@@ -284,6 +293,20 @@ pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiSta
                 }
             });
             ui.horizontal(|ui| {
+                ui.label("Ignore first hits:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut skip_text)
+                        .desired_width(80.0)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("0"),
+                );
+                ui.label(
+                    egui::RichText::new("breakpoint stops only after N ignored hits")
+                        .weak()
+                        .small(),
+                );
+            });
+            ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
                     save = true;
                 }
@@ -293,6 +316,16 @@ pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiSta
             });
         });
     if save {
+        let skip_value = if skip_text.trim().is_empty() {
+            Some(0u32)
+        } else {
+            skip_text.trim().parse::<u32>().ok()
+        };
+        let Some(skip_value) = skip_value else {
+            push_log(state, format!("breakpoint #{id}: invalid ignore count '{skip_text}'"));
+            state.bp_condition_edit = Some((id, text, skip));
+            return;
+        };
         let condition = if text.trim().is_empty() {
             None
         } else {
@@ -302,22 +335,34 @@ pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiSta
             let mcp = mcp_arc(state);
             let mut guard = lock_mcp(&mcp);
             match guard.session.as_mut() {
-                Some(sess) => sess.set_breakpoint_condition(id, condition.clone()),
+                Some(sess) => sess
+                    .set_breakpoint_condition(id, condition.clone())
+                    .and_then(|()| sess.set_breakpoint_skip(id, skip_value)),
                 None => Err(rdbg_core::RdbgError::InvalidAddress(id as u64)),
             }
         };
         match result {
-            Ok(()) => match condition {
-                Some(cond) => push_log(state, format!("breakpoint #{id} condition: {cond}")),
-                None => push_log(state, format!("breakpoint #{id} condition cleared")),
-            },
-            Err(e) => push_log(state, format!("breakpoint #{id} condition failed: {e}")),
+            Ok(()) => {
+                let mut message = match &condition {
+                    Some(cond) => format!("breakpoint #{id} condition: {cond}"),
+                    None => format!("breakpoint #{id} condition cleared"),
+                };
+                if skip_value > 0 {
+                    message.push_str(&format!(", ignores first {skip_value} hits"));
+                }
+                push_log(state, message.clone());
+                notify_state(state, message, "success");
+            }
+            Err(e) => {
+                push_log(state, format!("breakpoint #{id} condition failed: {e}"));
+                notify_state(state, format!("breakpoint #{id} update failed"), "error");
+            }
         }
         state.bp_condition_edit = None;
     } else if cancel || !open {
         state.bp_condition_edit = None;
     } else {
-        state.bp_condition_edit = Some((id, text));
+        state.bp_condition_edit = Some((id, text, skip));
     }
 }
 
@@ -592,6 +637,11 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                 match result {
                     Some(Ok(n)) => {
                         push_log(state, format!("assembled {n} bytes at 0x{target:x}"));
+                        notify_state(
+                            state,
+                            format!("Patch applied: {n} bytes at 0x{target:x}"),
+                            "success",
+                        );
                         invalidate_disasm_cache(state);
                         state.cursor_addr = target;
                         state.cursor_input = format!("0x{target:x}");

@@ -408,6 +408,23 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     println!("usage: bpc <id|addr> [expr]");
                 }
             }
+            "bpskip" => {
+                let count = parts.get(2).and_then(|s| s.parse::<u32>().ok());
+                match (parts.get(1), count) {
+                    (Some(target), Some(count)) => match resolve_breakpoint_ids(&session, Some(target)) {
+                        Ok(ids) => {
+                            for id in ids {
+                                match session.set_breakpoint_skip(id, count) {
+                                    Ok(()) => println!("breakpoint #{id} ignores first {count} hits"),
+                                    Err(e) => println!("bpskip #{id} failed: {e}"),
+                                }
+                            }
+                        }
+                        Err(e) => println!("{e}"),
+                    },
+                    _ => println!("usage: bpskip <id|addr> <count>"),
+                }
+            }
             "bc" => {
                 let ids: Vec<u32> = if parts.len() > 1 {
                     match resolve_breakpoint_ids(&session, Some(parts[1])) {
@@ -555,6 +572,23 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             "cov" | "coverage" => match coverage_action(&mut session, parts.get(1).copied()) {
                 Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                 Err(e) => println!("{e}"),
+            },
+            "notify" => match parts.get(1).copied() {
+                Some("list") => println!("(no persistent notifications in CLI)"),
+                Some("clear") => println!("notifications cleared"),
+                Some("push") => {
+                    let level = parts.get(2).copied().unwrap_or("info");
+                    let message = parts.get(3..).map(|p| p.join(" ")).unwrap_or_default();
+                    println!("[notify:{level}] {message}");
+                }
+                _ => {
+                    let message = parts.get(1..).map(|p| p.join(" ")).unwrap_or_default();
+                    if message.is_empty() {
+                        println!("usage: notify <text> | notify push <level> <text> | notify list | notify clear");
+                    } else {
+                        println!("[notify] {message}");
+                    }
+                }
             },
             "events" | "diagnostics" => {
                 use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};

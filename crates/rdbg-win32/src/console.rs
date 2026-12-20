@@ -81,9 +81,14 @@ pub fn format_breakpoints(breakpoints: &[&Breakpoint]) -> Vec<String> {
                 .as_deref()
                 .map(|c| format!("  if {c}"))
                 .unwrap_or_default();
+            let skip = if b.skip_count > 0 {
+                format!("  skip={}", b.skip_count)
+            } else {
+                String::new()
+            };
             format!(
-                "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
-                b.id, b.address, b.kind, b.enabled, b.hit_count, cond
+                "#{}  0x{:x}  {:?}  enabled={}  hits={}{}{}",
+                b.id, b.address, b.kind, b.enabled, b.hit_count, skip, cond
             )
         })
         .collect()
@@ -473,6 +478,7 @@ mod tests {
             kind: BreakpointKind::Software,
             enabled: true,
             hit_count: 2,
+            skip_count: 0,
             condition: Some("rax == 0".into()),
             original_byte: None,
         }];

@@ -78,6 +78,7 @@ pub struct Breakpoint {
     pub kind: BreakpointKind,
     pub enabled: bool,
     pub hit_count: u64,
+    pub skip_count: u32,
     pub condition: Option<String>,
     pub original_byte: Option<u8>,
 }
@@ -222,6 +223,7 @@ mod tests {
             kind: BreakpointKind::Software,
             enabled: true,
             hit_count: 3,
+            skip_count: 0,
             condition: Some("rax == 1".into()),
             original_byte: Some(0xCC),
         };

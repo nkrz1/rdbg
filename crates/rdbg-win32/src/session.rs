@@ -795,6 +795,20 @@ impl DebugSession {
         Ok(())
     }
 
+    pub fn set_breakpoint_skip(&mut self, id: u32, skip_count: u32) -> Result<()> {
+        let address = self.breakpoints.find_by_id(id).map(|bp| bp.address);
+        self.breakpoints.set_skip_count(id, skip_count)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::BreakpointChanged,
+            address,
+            None,
+            format!("breakpoint #{id} ignore first {skip_count} hits"),
+        );
+        Ok(())
+    }
+
     pub fn set_breakpoint_condition(&mut self, id: u32, condition: Option<String>) -> Result<()> {
         let address = self.breakpoints.find_by_id(id).map(|bp| bp.address);
         self.breakpoints.set_condition(id, condition.clone())?;
@@ -1210,22 +1224,31 @@ impl DebugSession {
                     }
                     if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
                         let kind_label = breakpoint_kind_label(&bp.kind);
+                        let is_hw = matches!(bp.kind, BreakpointKind::Hardware { .. });
+                        let skip_count = bp.skip_count;
                         bp.hit_count += 1;
                         let bp_id = bp.id;
                         let hit_count = bp.hit_count;
                         let condition = bp.condition.clone();
                         let original_byte = bp.original_byte;
-                        let mut cond_met = true;
+                        let mut cond_met = hit_count > skip_count as u64;
                         if let Some(orig) = original_byte {
                             ffi::write_memory_forced(self.process, addr, &[orig])?;
                             let mut regs = ffi::get_thread_registers(tid)?;
                             regs.rip = addr;
-                            if let Some(ref cond) = condition {
-                                let mem = ProcessMemory::new(self.process);
-                                if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
-                                    cond_met = false;
-                                    regs.rflags |= 0x100;
+                            if cond_met {
+                                if let Some(ref cond) = condition {
+                                    let mem = ProcessMemory::new(self.process);
+                                    if matches!(
+                                        eval_condition(cond, &regs, Some(&mem), hit_count),
+                                        Ok(false)
+                                    ) {
+                                        cond_met = false;
+                                    }
                                 }
+                            }
+                            if !cond_met {
+                                regs.rflags |= 0x100;
                             }
                             ffi::set_thread_registers(tid, &regs)?;
                             self.rearm_sw_bp = Some((tid, addr));
@@ -1234,10 +1257,28 @@ impl DebugSession {
                                 ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
                                 return Ok(None);
                             }
+                        } else if !cond_met {
+                            if is_hw {
+                                if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                    regs.rflags |= 0x10000;
+                                    let _ = ffi::set_thread_registers(tid, &regs);
+                                }
+                            }
+                            ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                            return Ok(None);
                         } else if let Some(ref cond) = condition {
                             if let Ok(regs) = ffi::get_thread_registers(tid) {
                                 let mem = ProcessMemory::new(self.process);
-                                if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
+                                if matches!(
+                                    eval_condition(cond, &regs, Some(&mem), hit_count),
+                                    Ok(false)
+                                ) {
+                                    if is_hw {
+                                        if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                            regs.rflags |= 0x10000;
+                                            let _ = ffi::set_thread_registers(tid, &regs);
+                                        }
+                                    }
                                     ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
                                     return Ok(None);
                                 }
@@ -1282,23 +1323,35 @@ impl DebugSession {
                     } else if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
                         if !matches!(bp.kind, BreakpointKind::Software) {
                             let kind_label = breakpoint_kind_label(&bp.kind);
+                            let skip_count = bp.skip_count;
                             bp.hit_count += 1;
                             let bp_id = bp.id;
                             let hit_count = bp.hit_count;
                             let condition = bp.condition.clone();
                             let is_hw = matches!(bp.kind, BreakpointKind::Hardware { .. });
-                            if let Some(ref cond) = condition {
-                                if let Ok(mut regs) = ffi::get_thread_registers(tid) {
-                                    let mem = ProcessMemory::new(self.process);
-                                    if matches!(eval_condition(cond, &regs, Some(&mem), hit_count), Ok(false)) {
-                                        if is_hw {
-                                            regs.rflags |= 0x10000;
-                                            let _ = ffi::set_thread_registers(tid, &regs);
+                            let mut cond_met = hit_count > skip_count as u64;
+                            if cond_met {
+                                if let Some(ref cond) = condition {
+                                    if let Ok(regs) = ffi::get_thread_registers(tid) {
+                                        let mem = ProcessMemory::new(self.process);
+                                        if matches!(
+                                            eval_condition(cond, &regs, Some(&mem), hit_count),
+                                            Ok(false)
+                                        ) {
+                                            cond_met = false;
                                         }
-                                        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
-                                        return Ok(None);
                                     }
                                 }
+                            }
+                            if !cond_met {
+                                if is_hw {
+                                    if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                        regs.rflags |= 0x10000;
+                                        let _ = ffi::set_thread_registers(tid, &regs);
+                                    }
+                                }
+                                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                                return Ok(None);
                             }
                             self.events.record(
                                 self.pid,

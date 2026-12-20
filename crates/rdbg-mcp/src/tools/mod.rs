@@ -42,7 +42,7 @@ pub use dispatch::call_tool;
 pub use schema::list_tools;
 pub use state::{
     address_translation, apply_address_translation, discover_pe_functions, pe_static_address,
-    resolve_function_name, FunctionInfo, McpEngineState,
+    resolve_function_name, FunctionInfo, McpEngineState, Notification,
 };
 
 pub(crate) use dispatch_analysis::*;

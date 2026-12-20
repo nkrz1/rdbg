@@ -45,6 +45,40 @@ pub(crate) fn dispatch_runtime(
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             trace_action(sess, Some(action)).map(|lines| lines.join("\n"))
         }
+        "debug_notify" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("push");
+            match action {
+                "push" => {
+                    let message = req_str(args, "message")?.to_string();
+                    let level = args
+                        .get("level")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("info");
+                    state.push_notification(message.clone(), level);
+                    Ok(format!("notification queued: {message}"))
+                }
+                "list" => {
+                    state.expire_notifications();
+                    if state.notifications.is_empty() {
+                        return Ok(String::from("(no notifications)"));
+                    }
+                    let lines: Vec<String> = state
+                        .notifications
+                        .iter()
+                        .map(|n| format!("#{} [{}] {}", n.id, n.level, n.message))
+                        .collect();
+                    Ok(lines.join("\n"))
+                }
+                "clear" => {
+                    state.clear_notifications();
+                    Ok(String::from("notifications cleared"))
+                }
+                _ => Err(format!("unknown action: {action}")),
+            }
+        }
         "debug_events" => {
             use rdbg_win32::events::{filter_events, format_event_lines, DiagnosticKind};
             let action = args

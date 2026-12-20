@@ -77,14 +77,15 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "view": { "type": "string" } },
             "required": ["view"]
         })),
-        tool("debug_bp_add", "Set a breakpoint at hex address (kind: software, hardware, memory)", json!({
+        tool("debug_bp_add", "Set a breakpoint at hex address (kind: software, hardware, memory, optional condition and skip count of ignored first hits)", json!({
             "type": "object",
             "properties": {
                 "address": { "type": "string" },
                 "kind": { "type": "string" },
                 "slot": { "type": "integer" },
                 "size": { "type": "integer" },
-                "condition": { "type": "string" }
+                "condition": { "type": "string" },
+                "skip": { "type": "integer" }
             },
             "required": ["address"]
         })),
@@ -96,13 +97,14 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "type": "object",
             "properties": { "id": { "type": "integer" }, "address": { "type": "string" } }
         })),
-        tool("debug_bp_toggle", "Enable, disable, toggle or set condition on a breakpoint by id or hex address", json!({
+        tool("debug_bp_toggle", "Enable, disable, toggle, set condition or skip count (first hits to ignore) on a breakpoint by id or hex address", json!({
             "type": "object",
             "properties": {
                 "id": { "type": "integer" },
                 "address": { "type": "string" },
                 "enabled": { "type": "boolean" },
-                "condition": { "type": "string" }
+                "condition": { "type": "string" },
+                "skip": { "type": "integer" }
             }
         })),
         tool("debug_eval", "Evaluate expression (rax, [rsp+8], 0x401000) in live target", json!({
@@ -177,6 +179,14 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "kind": { "type": "string" },
                 "query": { "type": "string" },
                 "limit": { "type": "integer" }
+            }
+        })),
+        tool("debug_notify", "Push, list or clear GUI notifications (level: info, success, warn, error): push, list, clear", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "message": { "type": "string" },
+                "level": { "type": "string" }
             }
         })),
         tool("debug_patch", "Inspect, import, export, revert or redo live patches: list, import, export, revert, redo", json!({
@@ -274,6 +284,7 @@ mod tests {
         "debug_coverage",
         "debug_trace",
         "debug_events",
+        "debug_notify",
         "debug_patch",
         "debug_annotation",
         "debug_thread",

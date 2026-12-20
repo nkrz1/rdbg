@@ -9,7 +9,7 @@ pub use activity::{summarize_text, ActivityFeed, ActivityStatus, AiActivity};
 pub use server::{handle_json_line, run_stdio_server, spawn_tcp_server};
 pub use tools::{
     address_translation, apply_address_translation, call_tool, discover_pe_functions, list_tools,
-    pe_static_address, resolve_function_name, FunctionInfo, McpEngineState,
+    pe_static_address, resolve_function_name, FunctionInfo, McpEngineState, Notification,
 };
 
 pub fn default_mcp_addr() -> String {

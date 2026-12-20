@@ -1183,11 +1183,16 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                             .as_deref()
                             .map(|c| format!("  if {c}"))
                             .unwrap_or_default();
+                        let skip = if bp.skip_count > 0 {
+                            format!("  skip={}", bp.skip_count)
+                        } else {
+                            String::new()
+                        };
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
-                                    bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
+                                    "#{}  0x{:x}  {:?}  enabled={}  hits={}{}{}",
+                                    bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, skip, cond
                                 ))
                                 .monospace(),
                             );
@@ -1201,8 +1206,11 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                 });
                             }
                             if ui.small_button("Condition").clicked() {
-                                state.bp_condition_edit =
-                                    Some((bp.id, bp.condition.clone().unwrap_or_default()));
+                                state.bp_condition_edit = Some((
+                                    bp.id,
+                                    bp.condition.clone().unwrap_or_default(),
+                                    bp.skip_count,
+                                ));
                             }
                             if ui.small_button("Remove").clicked() {
                                 bp_action = Some(BpRowAction::Remove { id: bp.id });

@@ -23,6 +23,14 @@ impl BreakpointManager {
         self.breakpoints.get(&id)
     }
 
+    pub fn set_skip_count(&mut self, id: u32, skip_count: u32) -> Result<()> {
+        let Some(bp) = self.breakpoints.get_mut(&id) else {
+            return Err(RdbgError::InvalidAddress(id as u64));
+        };
+        bp.skip_count = skip_count;
+        Ok(())
+    }
+
     pub fn set_condition(&mut self, id: u32, condition: Option<String>) -> Result<()> {
         let Some(bp) = self.breakpoints.get_mut(&id) else {
             return Err(RdbgError::InvalidAddress(id as u64));
@@ -93,6 +101,7 @@ impl BreakpointManager {
                 kind: BreakpointKind::Software,
                 enabled: true,
                 hit_count: 0,
+                skip_count: 0,
                 condition: None,
                 original_byte: Some(orig[0]),
             },
@@ -147,6 +156,7 @@ impl BreakpointManager {
                 kind: BreakpointKind::Hardware { slot, size },
                 enabled: true,
                 hit_count: 0,
+                skip_count: 0,
                 condition: None,
                 original_byte: None,
             },
@@ -167,6 +177,7 @@ impl BreakpointManager {
                 kind: BreakpointKind::Memory { size },
                 enabled: true,
                 hit_count: 0,
+                skip_count: 0,
                 condition: None,
                 original_byte: None,
             },
@@ -291,6 +302,7 @@ mod tests {
                 kind,
                 enabled,
                 hit_count: 0,
+                skip_count: 0,
                 condition: None,
                 original_byte: Some(0x90),
             },

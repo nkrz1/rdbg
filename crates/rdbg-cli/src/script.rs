@@ -393,6 +393,7 @@ impl<'a> HeadlessRunner<'a> {
             "bl" => self.call_and_push("debug_bp_list", json!({})),
             "bc" => self.bp_target_tool("debug_bp_remove", &parts, None, None),
             "bpc" => self.bp_condition_command(&parts),
+            "bpskip" => self.bp_skip_command(&parts),
             "bd" => self.bp_target_tool("debug_bp_toggle", &parts, Some(false), None),
             "be" => self.bp_target_tool("debug_bp_toggle", &parts, Some(true), None),
             "c" | "continue" => self.control("continue"),
@@ -443,6 +444,7 @@ impl<'a> HeadlessRunner<'a> {
             "coverage" | "cov" => self.session_action_command("debug_coverage", &parts),
             "trace" => self.session_action_command("debug_trace", &parts),
             "events" | "diagnostics" => self.events_command(&parts),
+            "notify" => self.notify_command(&parts),
             "iocs-live" => {
                 self.call_and_push("debug_security", json!({ "action": "live_injection" }))
             }
@@ -690,6 +692,25 @@ impl<'a> HeadlessRunner<'a> {
         self.bp_target_tool("debug_bp_toggle", parts, None, Some(&condition));
     }
 
+    fn bp_skip_command(&mut self, parts: &[&str]) {
+        let count = parts.get(1).and_then(|s| s.parse::<u64>().ok());
+        let Some(target) = parts.first() else {
+            self.push("error: usage: bpskip <id|addr> <count>");
+            return;
+        };
+        let Some(count) = count else {
+            self.push("error: usage: bpskip <id|addr> <count>");
+            return;
+        };
+        let mut payload = json!({ "skip": count });
+        if let Ok(id) = target.parse::<u64>() {
+            payload["id"] = json!(id);
+        } else {
+            payload["address"] = json!(target);
+        }
+        self.call_and_push("debug_bp_toggle", payload);
+    }
+
     fn control(&mut self, action: &str) {
         self.call_and_push("debug_control", json!({ "action": action }));
     }
@@ -754,6 +775,28 @@ impl<'a> HeadlessRunner<'a> {
             }
             "clear" => self.call_and_push("debug_watch", json!({ "action": "clear" })),
             _ => self.call_and_push("debug_watch", json!({ "action": "list" })),
+        }
+    }
+
+    fn notify_command(&mut self, parts: &[&str]) {
+        match parts.first().copied() {
+            Some("clear") => self.call_and_push("debug_notify", json!({ "action": "clear" })),
+            Some("list") => self.call_and_push("debug_notify", json!({ "action": "list" })),
+            Some("push") => {
+                let level = parts.get(1).copied().unwrap_or("info");
+                let message = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                self.call_and_push(
+                    "debug_notify",
+                    json!({ "action": "push", "level": level, "message": message }),
+                );
+            }
+            _ => {
+                let message = parts.join(" ");
+                self.call_and_push(
+                    "debug_notify",
+                    json!({ "action": "push", "level": "info", "message": message }),
+                );
+            }
         }
     }
 
