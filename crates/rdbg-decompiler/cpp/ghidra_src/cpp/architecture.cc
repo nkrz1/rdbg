@@ -551,7 +551,7 @@ void Architecture::nameFunction(const Address &addr,string &name) const
 
 {
   ostringstream defname;
-  defname << "func_";
+  defname << "sub_";
   addr.printRaw(defname);
   name = defname.str();
 }

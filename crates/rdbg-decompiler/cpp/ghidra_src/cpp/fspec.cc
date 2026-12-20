@@ -2159,7 +2159,7 @@ void FspecSpace::printRaw(ostream &s,uintb offset) const
   if (fc->getName().size() != 0)
     s << fc->getName();
   else {
-    s << "func_";
+    s << "sub_";
     fc->getEntryAddress().printRaw(s);
   }
 }

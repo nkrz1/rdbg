@@ -3499,7 +3499,7 @@ string PrintC::genericFunctionName(const Address &addr)
 {
   ostringstream s;
 
-  s << "func_";
+  s << "sub_";
   addr.printRaw(s);
   return s.str();
 }
