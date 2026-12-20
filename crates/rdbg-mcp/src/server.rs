@@ -135,3 +135,138 @@ fn handle_tcp_client(state: Arc<Mutex<McpEngineState>>, mut stream: TcpStream) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn test_state() -> Arc<Mutex<McpEngineState>> {
+        Arc::new(Mutex::new(McpEngineState::default()))
+    }
+
+    fn parse(resp: Option<String>) -> Value {
+        serde_json::from_str(&resp.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn initialize_returns_server_info_and_capabilities() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ));
+        assert_eq!(value["id"], 1);
+        assert_eq!(value["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(value["result"]["serverInfo"]["name"], "rdbg-mcp");
+        assert!(value["result"]["capabilities"]["tools"].is_object());
+    }
+
+    #[test]
+    fn ping_returns_empty_result_and_keeps_id() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#,
+        ));
+        assert_eq!(value["id"], "p");
+        assert_eq!(value["result"], json!({}));
+    }
+
+    #[test]
+    fn tools_list_returns_all_tools() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        ));
+        let tools = value["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), list_tools().len());
+        assert!(tools.iter().any(|t| t["name"] == "pe_info"));
+        assert!(tools.iter().any(|t| t["name"] == "decompile"));
+        assert!(tools.iter().any(|t| t["name"] == "debug_security"));
+    }
+
+    #[test]
+    fn initialized_notification_returns_no_response() {
+        let state = test_state();
+        let resp = handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert!(resp.is_none());
+    }
+
+    #[test]
+    fn other_notification_without_id_returns_no_response() {
+        let state = test_state();
+        let resp = handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#,
+        );
+        assert!(resp.is_none());
+    }
+
+    #[test]
+    fn invalid_json_returns_parse_error() {
+        let state = test_state();
+        let value = parse(handle_json_line(&state, "{not json"));
+        assert_eq!(value["error"]["code"], -32700);
+        assert!(value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("parse error"));
+        assert!(value.get("id").is_none());
+    }
+
+    #[test]
+    fn unknown_method_returns_method_not_found() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+        ));
+        assert_eq!(value["error"]["code"], -32601);
+        assert_eq!(value["error"]["message"], "method not found: resources/list");
+        assert_eq!(value["id"], 5);
+    }
+
+    #[test]
+    fn tools_call_unknown_tool_returns_tool_error_result() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"#,
+        ));
+        assert_eq!(value["result"]["isError"], true);
+        assert!(value["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool: no_such_tool"));
+    }
+
+    #[test]
+    fn tools_call_missing_name_reports_unknown_empty_tool() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{}}"#,
+        ));
+        assert_eq!(value["result"]["isError"], true);
+        assert!(value["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool:"));
+    }
+
+    #[test]
+    fn tools_call_pe_info_without_pe_returns_error() {
+        let state = test_state();
+        let value = parse(handle_json_line(
+            &state,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"pe_info","arguments":{}}}"#,
+        ));
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(value["result"]["content"][0]["text"], "no PE loaded");
+    }
+}

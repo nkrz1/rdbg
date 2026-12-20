@@ -224,7 +224,7 @@ pub fn search_value(
     })
 }
 
-pub fn search_code_refs(insns: &[DecodedInstruction], target: Address) -> Vec<Xref> {
+fn search_code_refs(insns: &[DecodedInstruction], target: Address) -> Vec<Xref> {
     let xrefs = collect_xrefs(insns);
     xrefs_to(&xrefs, target)
 }
@@ -289,4 +289,284 @@ fn parse_hex_pattern(pattern: &str) -> Result<Vec<Option<u8>>> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xrefs::XrefKind;
+    use rdbg_core::MemoryProtection;
+
+    struct Region {
+        base: Address,
+        data: Vec<u8>,
+        execute: bool,
+    }
+
+    struct RegionMem {
+        regions: Vec<Region>,
+    }
+
+    impl RegionMem {
+        fn new(regions: Vec<(Address, Vec<u8>, bool)>) -> Self {
+            Self {
+                regions: regions
+                    .into_iter()
+                    .map(|(base, data, execute)| Region { base, data, execute })
+                    .collect(),
+            }
+        }
+    }
+
+    impl MemorySource for RegionMem {
+        fn read_bytes(&self, address: Address, buf: &mut [u8]) -> Result<usize> {
+            for region in &self.regions {
+                let end = region.base + region.data.len() as u64;
+                if address >= region.base && address < end {
+                    let off = (address - region.base) as usize;
+                    let n = (region.data.len() - off).min(buf.len());
+                    buf[..n].copy_from_slice(&region.data[off..off + n]);
+                    return Ok(n);
+                }
+            }
+            Err(RdbgError::InvalidAddress(address))
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(self
+                .regions
+                .iter()
+                .map(|r| MemoryRegion {
+                    base: r.base,
+                    size: r.data.len() as u64,
+                    protection: MemoryProtection {
+                        read: true,
+                        write: false,
+                        execute: r.execute,
+                        guard: false,
+                    },
+                    is_private: false,
+                    label: None,
+                })
+                .collect())
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn ascii_search_is_case_insensitive_by_default() {
+        let src = RegionMem::new(vec![(0x1000, b"Hello hello HELLO".to_vec(), false)]);
+        let hits = search_ascii(&src, "hello", false).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].address, 0x1000);
+        assert_eq!(hits[1].address, 0x1006);
+        assert_eq!(hits[2].address, 0x100C);
+    }
+
+    #[test]
+    fn ascii_search_respects_case_sensitivity() {
+        let src = RegionMem::new(vec![(0x1000, b"Hello hello HELLO".to_vec(), false)]);
+        let hits = search_ascii(&src, "Hello", true).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x1000);
+    }
+
+    #[test]
+    fn ascii_search_returns_empty_for_empty_query() {
+        let src = RegionMem::new(vec![(0x1000, b"abc".to_vec(), false)]);
+        assert!(search_ascii(&src, "", false).unwrap().is_empty());
+        assert!(search_ascii(&src, "zzz", false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn wide_search_finds_utf16le_text() {
+        let src = RegionMem::new(vec![(0x1000, wide("Hi there"), false)]);
+        let hits = search_wide(&src, "Hi", true).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x1000);
+    }
+
+    #[test]
+    fn wide_search_is_case_insensitive_when_requested() {
+        let mut data = wide("Hi");
+        data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&wide("hI"));
+        data.extend_from_slice(&wide("hi"));
+        let src = RegionMem::new(vec![(0x1000, data, false)]);
+        let hits = search_wide(&src, "hi", false).unwrap();
+        assert_eq!(hits.len(), 3);
+    }
+
+    #[test]
+    fn wide_search_returns_empty_for_empty_query() {
+        let src = RegionMem::new(vec![(0x1000, wide("abc"), false)]);
+        assert!(search_wide(&src, "", false).unwrap().is_empty());
+        assert!(search_wide(&src, "zzz", true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hex_search_matches_exact_bytes() {
+        let src = RegionMem::new(vec![(0x2000, vec![0x90, 0x31, 0xC0, 0xC3], false)]);
+        let hits = search_hex(&src, "31 C0 C3").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x2001);
+    }
+
+    #[test]
+    fn hex_search_supports_wildcards() {
+        let src = RegionMem::new(vec![(0x2000, vec![0x31, 0x00, 0xC3, 0x31, 0xAA, 0xC3], false)]);
+        let hits = search_hex(&src, "31 ?? C3").unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].address, 0x2000);
+        assert_eq!(hits[1].address, 0x2003);
+        assert_eq!(search_hex(&src, "31 ? C3").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hex_search_rejects_invalid_token() {
+        let src = RegionMem::new(vec![(0x2000, vec![0x90], false)]);
+        let err = search_hex(&src, "zz").unwrap_err();
+        assert!(matches!(err, RdbgError::InvalidFormat(_)));
+    }
+
+    #[test]
+    fn hex_search_empty_pattern_returns_no_hits() {
+        let src = RegionMem::new(vec![(0x2000, vec![0x90], false)]);
+        assert!(search_hex(&src, "   ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn assembly_search_matches_instruction_text() {
+        let src = RegionMem::new(vec![(0x1000, vec![0x31, 0xC0, 0xC3], true)]);
+        let hits = search_assembly(&src, Arch::X64, "XOR EAX").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x1000);
+        let rets = search_assembly(&src, Arch::X64, "ret").unwrap();
+        assert_eq!(rets.len(), 1);
+        assert_eq!(rets[0].address, 0x1002);
+    }
+
+    #[test]
+    fn assembly_search_skips_non_executable_regions() {
+        let src = RegionMem::new(vec![(0x1000, vec![0xC3], false)]);
+        assert!(search_assembly(&src, Arch::X64, "ret").unwrap().is_empty());
+        assert!(search_assembly(&src, Arch::X64, "  ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rop_search_finds_gadgets_ending_in_ret() {
+        let src = RegionMem::new(vec![(0x1000, vec![0x59, 0xC3, 0x90, 0xC3], true)]);
+        let gadgets = search_rop_gadgets(&src, Arch::X64, 3).unwrap();
+        assert!(gadgets.iter().any(|g| {
+            g.address == 0x1000 && g.instructions == vec!["pop rcx", "ret"] && g.bytes == vec![0x59, 0xC3]
+        }));
+        assert!(gadgets
+            .iter()
+            .any(|g| g.address == 0x1002 && g.instructions == vec!["nop", "ret"]));
+        assert!(gadgets.iter().any(|g| g.address == 0x1003 && g.instructions == vec!["ret"]));
+    }
+
+    #[test]
+    fn rop_search_clamps_gadget_length_and_ignores_non_exec() {
+        let src = RegionMem::new(vec![(0x1000, vec![0x59, 0xC3], true)]);
+        let single = search_rop_gadgets(&src, Arch::X64, 0).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].address, 0x1001);
+        assert_eq!(single[0].instructions, vec!["ret"]);
+        let non_exec = RegionMem::new(vec![(0x1000, vec![0x59, 0xC3], false)]);
+        assert!(search_rop_gadgets(&non_exec, Arch::X64, 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rop_search_supports_ret_imm16() {
+        let src = RegionMem::new(vec![(0x1000, vec![0xC2, 0x04, 0x00], true)]);
+        let gadgets = search_rop_gadgets(&src, Arch::X64, 3).unwrap();
+        assert_eq!(gadgets.len(), 1);
+        assert_eq!(gadgets[0].address, 0x1000);
+        assert_eq!(gadgets[0].bytes.len(), 3);
+        assert!(gadgets[0].instructions[0].starts_with("ret"));
+    }
+
+    #[test]
+    fn value_search_finds_4_byte_little_endian() {
+        let mut data = vec![0xAA, 0xBB];
+        data.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+        let src = RegionMem::new(vec![(0x1000, data, false)]);
+        let hits = search_value(&src, 0x1122_3344, 4).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x1002);
+        assert_eq!(hits[0].detail, "0x11223344");
+    }
+
+    #[test]
+    fn value_search_finds_8_byte_value() {
+        let mut data = vec![0u8; 3];
+        data.extend_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        let src = RegionMem::new(vec![(0x1000, data, false)]);
+        let hits = search_value(&src, 0x1122_3344_5566_7788, 8).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].address, 0x1003);
+    }
+
+    #[test]
+    fn value_search_rejects_unsupported_size() {
+        let src = RegionMem::new(vec![(0x1000, vec![0u8; 8], false)]);
+        assert!(matches!(
+            search_value(&src, 1, 2).unwrap_err(),
+            RdbgError::Unsupported(_)
+        ));
+    }
+
+    #[test]
+    fn magic_search_detects_known_signatures() {
+        let mut data = vec![0x00];
+        data.extend_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]);
+        data.extend_from_slice(b"expand 32-byte k");
+        data.push(0x78);
+        data.push(0x9C);
+        let src = RegionMem::new(vec![(0x3000, data, false)]);
+        let hits = search_magic(&src).unwrap();
+        assert!(hits
+            .iter()
+            .any(|h| h.detail == "MD5 IV" && h.address == 0x3001));
+        assert!(hits
+            .iter()
+            .any(|h| h.detail == "ChaCha20 Constant" && h.address == 0x3009));
+        assert!(hits
+            .iter()
+            .any(|h| h.detail == "Zlib Default Header" && h.address == 0x3019));
+    }
+
+    #[test]
+    fn code_refs_search_finds_direct_call_target() {
+        let src = RegionMem::new(vec![(0x1000, vec![0xE8, 0x05, 0, 0, 0, 0x90], true)]);
+        let refs = search_code_refs_in_source(&src, Arch::X64, 0x100A).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].from, 0x1000);
+        assert_eq!(refs[0].to, 0x100A);
+        assert_eq!(refs[0].kind, XrefKind::Call);
+    }
+
+    #[test]
+    fn code_refs_search_skips_non_exec_regions() {
+        let src = RegionMem::new(vec![(0x1000, vec![0xE8, 0x05, 0, 0, 0], false)]);
+        assert!(search_code_refs_in_source(&src, Arch::X64, 0x100A)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn searches_scan_multiple_regions_with_correct_addresses() {
+        let src = RegionMem::new(vec![
+            (0x1000, b"abc".to_vec(), false),
+            (0x5000, b"abc".to_vec(), false),
+        ]);
+        let hits = search_ascii(&src, "abc", true).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].address, 0x1000);
+        assert_eq!(hits[1].address, 0x5000);
+    }
 }

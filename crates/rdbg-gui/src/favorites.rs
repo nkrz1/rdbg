@@ -199,3 +199,165 @@ pub fn save_favorites(favorites: &[Favorite]) -> io::Result<()> {
         .join("\n");
     fs::write(favorites_path(), text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CENTER_TABS: [CenterTab; 19] = [
+        CenterTab::Disassembly,
+        CenterTab::Functions,
+        CenterTab::Decompiler,
+        CenterTab::Cfg,
+        CenterTab::CallGraph,
+        CenterTab::References,
+        CenterTab::Seh,
+        CenterTab::Symbols,
+        CenterTab::Script,
+        CenterTab::Plugins,
+        CenterTab::Searchers,
+        CenterTab::Hex,
+        CenterTab::Strings,
+        CenterTab::Imports,
+        CenterTab::Exports,
+        CenterTab::Sections,
+        CenterTab::FileInfo,
+        CenterTab::Iocs,
+        CenterTab::Security,
+    ];
+
+    const BOTTOM_TABS: [BottomTab; 8] = [
+        BottomTab::Breakpoints,
+        BottomTab::Watch,
+        BottomTab::Coverage,
+        BottomTab::Trace,
+        BottomTab::Maps,
+        BottomTab::Modules,
+        BottomTab::Threads,
+        BottomTab::Console,
+    ];
+
+    #[test]
+    fn center_tab_keys_roundtrip_for_all_tabs() {
+        for tab in CENTER_TABS {
+            let key = center_tab_key(tab);
+            assert_eq!(center_tab_from_key(key), Some(tab));
+        }
+    }
+
+    #[test]
+    fn bottom_tab_keys_roundtrip_for_all_tabs() {
+        for tab in BOTTOM_TABS {
+            let key = bottom_tab_key(tab);
+            assert_eq!(bottom_tab_from_key(key), Some(tab));
+        }
+    }
+
+    #[test]
+    fn center_tab_keys_are_unique() {
+        let mut keys: Vec<&str> = CENTER_TABS.iter().map(|t| center_tab_key(*t)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), CENTER_TABS.len());
+    }
+
+    #[test]
+    fn center_tab_aliases_and_case_are_accepted() {
+        assert_eq!(center_tab_from_key("  DISASM "), Some(CenterTab::Disassembly));
+        assert_eq!(center_tab_from_key("funcs"), Some(CenterTab::Functions));
+        assert_eq!(center_tab_from_key("decompile"), Some(CenterTab::Decompiler));
+        assert_eq!(center_tab_from_key("controlflow"), Some(CenterTab::Cfg));
+        assert_eq!(center_tab_from_key("refs"), Some(CenterTab::References));
+        assert_eq!(center_tab_from_key("search"), Some(CenterTab::Searchers));
+        assert_eq!(center_tab_from_key("info"), Some(CenterTab::FileInfo));
+    }
+
+    #[test]
+    fn unknown_tab_keys_return_none() {
+        assert_eq!(center_tab_from_key("bogus"), None);
+        assert_eq!(center_tab_from_key(""), None);
+        assert_eq!(bottom_tab_from_key("bogus"), None);
+    }
+
+    #[test]
+    fn bottom_tab_aliases_and_labels() {
+        assert_eq!(bottom_tab_from_key("BP"), Some(BottomTab::Breakpoints));
+        assert_eq!(bottom_tab_label(BottomTab::Console), "Console");
+        assert_eq!(center_tab_label(CenterTab::Cfg), "Control Flow");
+        assert_eq!(center_tab_label(CenterTab::FileInfo), "File Info & Flags");
+        assert_eq!(center_tab_label(CenterTab::Security), "Security & Monitors");
+    }
+
+    #[test]
+    fn favorites_roundtrip_all_action_kinds() {
+        let favorites = vec![
+            Favorite {
+                label: String::from("Hex view"),
+                action: FavoriteAction::CenterTab(CenterTab::Hex),
+            },
+            Favorite {
+                label: String::from("Console"),
+                action: FavoriteAction::BottomTab(BottomTab::Console),
+            },
+            Favorite {
+                label: String::from("Entry point"),
+                action: FavoriteAction::Address(0x14000_1234),
+            },
+            Favorite {
+                label: String::from("Strings"),
+                action: FavoriteAction::Command(String::from("search ascii This")),
+            },
+            Favorite {
+                label: String::from("Plugin action"),
+                action: FavoriteAction::PluginAction {
+                    plugin: String::from("Tools"),
+                    action: String::from("Run"),
+                },
+            },
+        ];
+        let text = favorites.iter().map(format_favorite).collect::<Vec<_>>().join("\n");
+        assert_eq!(parse_favorites(&text), favorites);
+    }
+
+    #[test]
+    fn format_favorite_sanitizes_label_and_command() {
+        let fav = Favorite {
+            label: String::from("line1\nline2\tend"),
+            action: FavoriteAction::Command(String::from("log a\nb")),
+        };
+        let line = format_favorite(&fav);
+        assert_eq!(line, "cmd\tline1 line2 end\tlog a b");
+        assert_eq!(parse_favorites(&line).len(), 1);
+    }
+
+    #[test]
+    fn parse_favorites_skips_malformed_lines() {
+        let text = "bogus\tlabel\tvalue\ntab\tlabel\tnot-a-tab\naddr\tBad\tzzzz\ncmd\tOk\tlog hi\n";
+        let parsed = parse_favorites(text);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].label, "Ok");
+    }
+
+    #[test]
+    fn parse_favorite_address_accepts_hex_prefix() {
+        let parsed = parse_favorites("addr\tEntry\t0x1a2b\n");
+        assert_eq!(parsed[0].action, FavoriteAction::Address(0x1a2b));
+    }
+
+    #[test]
+    fn add_favorite_rejects_duplicates() {
+        let mut favorites = Vec::new();
+        let fav = Favorite {
+            label: String::from("Hex"),
+            action: FavoriteAction::CenterTab(CenterTab::Hex),
+        };
+        assert!(add_favorite(&mut favorites, fav.clone()));
+        assert!(!add_favorite(&mut favorites, fav));
+        let other = Favorite {
+            label: String::from("Other label"),
+            action: FavoriteAction::CenterTab(CenterTab::Hex),
+        };
+        assert!(add_favorite(&mut favorites, other));
+        assert_eq!(favorites.len(), 2);
+    }
+}

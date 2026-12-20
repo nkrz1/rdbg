@@ -10,7 +10,7 @@ pub use disasm::{
     disassemble_around, disassemble_from, disassemble_slice, DecodedInstruction, InsnFlow,
 };
 pub use searchers::{
-    search_ascii, search_assembly, search_code_refs, search_code_refs_in_source, search_hex,
+    search_ascii, search_assembly, search_code_refs_in_source, search_hex,
     search_magic, search_rop_gadgets, search_value, search_wide, RopGadget, SearchHit,
 };
 pub use xrefs::{collect_xrefs, xrefs_to, Xref, XrefKind};

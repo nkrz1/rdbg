@@ -51,3 +51,37 @@ pub struct ApiGuardReport {
     pub applied: usize,
     pub patches: Vec<ApiGuardStatus>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_guard_status_exposes_fields() {
+        let status = ApiGuardStatus {
+            api: "ExitWindowsEx".into(),
+            address: Some(0x1234),
+            applied: true,
+            size: 3,
+            reason: "ok".into(),
+        };
+        assert_eq!(status.api, "ExitWindowsEx");
+        assert_eq!(status.address, Some(0x1234));
+        assert!(status.applied);
+        assert_eq!(status.size, 3);
+    }
+
+    #[test]
+    fn api_guard_report_fields_are_public() {
+        let report = ApiGuardReport {
+            ok: false,
+            target_pid: 0,
+            scope: String::new(),
+            applied: 0,
+            patches: Vec::new(),
+        };
+        assert!(!report.ok);
+        assert!(report.patches.is_empty());
+        assert_eq!(report.target_pid, 0);
+    }
+}

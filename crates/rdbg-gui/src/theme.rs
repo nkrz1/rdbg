@@ -58,3 +58,28 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.button_padding = Vec2::new(8.0, 3.0);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_palette_colors_match_definition() {
+        assert_eq!(TEXT, Color32::from_rgb(214, 216, 222));
+        assert_eq!(ORANGE, Color32::from_rgb(238, 162, 96));
+        assert_eq!(BG, Color32::from_rgb(25, 26, 29));
+        assert_eq!(SELECTION_BG, Color32::from_rgb(86, 58, 36));
+    }
+
+    #[test]
+    fn theme_apply_sets_dark_visuals_and_spacing() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let style = ctx.style();
+        assert_eq!(style.visuals.panel_fill, PANEL);
+        assert_eq!(style.visuals.extreme_bg_color, EXTREME_BG);
+        assert_eq!(style.visuals.selection.bg_fill, SELECTION_BG);
+        assert_eq!(style.spacing.item_spacing, Vec2::new(6.0, 4.0));
+        assert_eq!(style.spacing.button_padding, Vec2::new(8.0, 3.0));
+    }
+}

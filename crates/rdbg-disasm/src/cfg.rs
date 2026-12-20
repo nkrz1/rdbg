@@ -99,3 +99,170 @@ pub fn build_cfg(
 
     Ok(ControlFlowGraph { entry, blocks })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdbg_core::{MemoryProtection, MemoryRegion, RdbgError};
+
+    struct Blob {
+        base: Address,
+        bytes: Vec<u8>,
+    }
+
+    impl Blob {
+        fn new(base: Address, bytes: &[u8]) -> Self {
+            Self {
+                base,
+                bytes: bytes.to_vec(),
+            }
+        }
+    }
+
+    impl MemorySource for Blob {
+        fn read_bytes(&self, address: Address, buf: &mut [u8]) -> Result<usize> {
+            let Some(off) = address.checked_sub(self.base) else {
+                return Err(RdbgError::InvalidAddress(address));
+            };
+            let off = off as usize;
+            if off >= self.bytes.len() {
+                return Err(RdbgError::InvalidAddress(address));
+            }
+            let n = (self.bytes.len() - off).min(buf.len());
+            buf[..n].copy_from_slice(&self.bytes[off..off + n]);
+            Ok(n)
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(vec![MemoryRegion {
+                base: self.base,
+                size: self.bytes.len() as u64,
+                protection: MemoryProtection {
+                    read: true,
+                    write: false,
+                    execute: true,
+                    guard: false,
+                },
+                is_private: false,
+                label: None,
+            }])
+        }
+    }
+
+    struct EmptySource;
+
+    impl MemorySource for EmptySource {
+        fn read_bytes(&self, address: Address, _buf: &mut [u8]) -> Result<usize> {
+            Err(RdbgError::InvalidAddress(address))
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn builds_single_block_for_return() {
+        let blob = Blob::new(0x1000, &[0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.entry, 0x1000);
+        assert_eq!(cfg.blocks.len(), 1);
+        let block = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(block.start, 0x1000);
+        assert_eq!(block.end, 0x1001);
+        assert_eq!(block.instructions.len(), 1);
+        assert!(block.edges.is_empty());
+    }
+
+    #[test]
+    fn unconditional_jump_creates_jump_edge_and_target_block() {
+        let blob = Blob::new(0x1000, &[0xEB, 0x02, 0x90, 0x90, 0x31, 0xC0, 0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 2);
+        let block = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(block.edges, vec![CfgEdge::Jump(0x1004)]);
+        assert_eq!(block.end, 0x1002);
+        let target = cfg.blocks.get(&0x1004).unwrap();
+        assert_eq!(target.instructions.len(), 2);
+        assert_eq!(target.end, 0x1007);
+    }
+
+    #[test]
+    fn conditional_branch_creates_true_and_false_edges() {
+        let blob = Blob::new(0x1000, &[0x74, 0x02, 0x90, 0x90, 0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 3);
+        let entry = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(
+            entry.edges,
+            vec![CfgEdge::TrueBranch(0x1004), CfgEdge::FalseBranch(0x1002)]
+        );
+        assert_eq!(entry.instructions.len(), 1);
+        assert!(cfg.blocks.contains_key(&0x1004));
+        let fallthrough = cfg.blocks.get(&0x1002).unwrap();
+        assert_eq!(fallthrough.instructions.len(), 3);
+        assert_eq!(fallthrough.end, 0x1005);
+    }
+
+    #[test]
+    fn loop_back_edge_points_to_block_start() {
+        let blob = Blob::new(0x1000, &[0x90, 0x75, 0xFD, 0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 2);
+        let loop_block = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(
+            loop_block.edges,
+            vec![CfgEdge::TrueBranch(0x1000), CfgEdge::FalseBranch(0x1003)]
+        );
+        assert!(cfg.blocks.contains_key(&0x1003));
+    }
+
+    #[test]
+    fn direct_call_stays_in_same_block_until_return() {
+        let blob = Blob::new(0x1000, &[0xE8, 0, 0, 0, 0, 0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 1);
+        let block = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(block.instructions.len(), 2);
+        assert_eq!(block.instructions[0].flow, InsnFlow::Call);
+        assert_eq!(block.instructions[1].flow, InsnFlow::Return);
+        assert_eq!(block.end, 0x1006);
+        assert!(block.edges.is_empty());
+    }
+
+    #[test]
+    fn indirect_jump_without_target_ends_block_without_edges() {
+        let blob = Blob::new(0x1000, &[0xFF, 0xE0, 0x90]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 1);
+        let block = cfg.blocks.get(&0x1000).unwrap();
+        assert_eq!(block.instructions.len(), 1);
+        assert_eq!(block.end, 0x1002);
+        assert!(block.edges.is_empty());
+    }
+
+    #[test]
+    fn unreadable_entry_yields_empty_graph() {
+        let cfg = build_cfg(&EmptySource, Arch::X64, 0x1000, 64).unwrap();
+        assert_eq!(cfg.entry, 0x1000);
+        assert!(cfg.blocks.is_empty());
+    }
+
+    #[test]
+    fn zero_window_yields_empty_graph() {
+        let blob = Blob::new(0x1000, &[0xC3]);
+        let cfg = build_cfg(&blob, Arch::X64, 0x1000, 0).unwrap();
+        assert!(cfg.blocks.is_empty());
+    }
+
+    #[test]
+    fn x86_cfg_builds_blocks() {
+        let blob = Blob::new(0x1000, &[0x74, 0x02, 0x90, 0x90, 0xC3]);
+        let cfg = build_cfg(&blob, Arch::X86, 0x1000, 64).unwrap();
+        assert_eq!(cfg.blocks.len(), 3);
+        assert_eq!(
+            cfg.blocks.get(&0x1000).unwrap().edges,
+            vec![CfgEdge::TrueBranch(0x1004), CfgEdge::FalseBranch(0x1002)]
+        );
+    }
+}

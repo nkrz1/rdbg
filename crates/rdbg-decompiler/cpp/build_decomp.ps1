@@ -14,17 +14,7 @@ if (-not $vcvars) {
     throw "vcvars64.bat not found"
 }
 
-$exclude = @(
-    "ghidra_arch.cc", "inject_ghidra.cc", "ghidra_translate.cc", "loadimage_ghidra.cc",
-    "typegrp_ghidra.cc", "database_ghidra.cc", "ghidra_context.cc", "cpool_ghidra.cc",
-    "ghidra_process.cc", "comment_ghidra.cc", "string_ghidra.cc", "signature_ghidra.cc",
-    "slgh_compile.cc", "slghparse.cc", "slghscan.cc",
-    "consolemain.cc", "sleighexample.cc", "test.cc", "testfunction.cc",
-    "ifaceterm.cc", "ifacedecomp.cc", "interface.cc", "callgraph.cc",
-    "bfd_arch.cc", "loadimage_bfd.cc", "analyzesigs.cc", "codedata.cc"
-)
-
-$ccFiles = Get-ChildItem $cppDir -Filter "*.cc" | Where-Object { $exclude -notcontains $_.Name } | Select-Object -ExpandProperty FullName
+$ccFiles = Get-ChildItem $cppDir -Filter "*.cc" | Select-Object -ExpandProperty FullName
 $cFiles = Get-ChildItem $zlibDir -Filter "*.c" | Select-Object -ExpandProperty FullName
 $entryCc = Join-Path $PSScriptRoot "rdbg_decomp.cc"
 

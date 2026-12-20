@@ -275,3 +275,198 @@ impl BreakpointManager {
             .find(|bp| bp.enabled && bp.address == address)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null_mut;
+
+    fn insert(manager: &mut BreakpointManager, id: u32, address: Address, kind: BreakpointKind, enabled: bool) {
+        manager.next_id = manager.next_id.max(id);
+        manager.breakpoints.insert(
+            id,
+            Breakpoint {
+                id,
+                address,
+                kind,
+                enabled,
+                hit_count: 0,
+                condition: None,
+                original_byte: Some(0x90),
+            },
+        );
+    }
+
+    #[test]
+    fn new_manager_is_empty() {
+        let mut manager = BreakpointManager::default();
+        assert!(manager.list().is_empty());
+        assert!(manager.find_by_id(1).is_none());
+        assert!(manager.ids_for_address(0x1000).is_empty());
+        assert!(manager.find_by_address_mut(0x1000).is_none());
+    }
+
+    #[test]
+    fn list_and_find_by_id_return_inserted_breakpoints() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        insert(&mut manager, 2, 0x2000, BreakpointKind::Memory { size: 8 }, true);
+        assert_eq!(manager.list().len(), 2);
+        assert_eq!(manager.find_by_id(1).map(|bp| bp.address), Some(0x1000));
+        assert_eq!(manager.find_by_id(2).map(|bp| bp.address), Some(0x2000));
+        assert!(manager.find_by_id(3).is_none());
+    }
+
+    #[test]
+    fn ids_for_address_returns_all_matching_ids() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        insert(&mut manager, 2, 0x1000, BreakpointKind::Hardware { slot: 0, size: 1 }, true);
+        insert(&mut manager, 3, 0x2000, BreakpointKind::Software, true);
+        assert_eq!(manager.ids_for_address(0x1000), vec![1, 2]);
+        assert_eq!(manager.ids_for_address(0x2000), vec![3]);
+    }
+
+    #[test]
+    fn set_condition_trims_and_clears_condition() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        manager.set_condition(1, Some("  rcx == 0  ".into())).unwrap();
+        assert_eq!(manager.find_by_id(1).unwrap().condition.as_deref(), Some("rcx == 0"));
+        manager.set_condition(1, Some("   ".into())).unwrap();
+        assert!(manager.find_by_id(1).unwrap().condition.is_none());
+        manager.set_condition(1, Some("rax".into())).unwrap();
+        manager.set_condition(1, None).unwrap();
+        assert!(manager.find_by_id(1).unwrap().condition.is_none());
+    }
+
+    #[test]
+    fn set_condition_on_missing_breakpoint_fails() {
+        let mut manager = BreakpointManager::default();
+        assert!(matches!(
+            manager.set_condition(9, Some("rax".into())),
+            Err(RdbgError::InvalidAddress(9))
+        ));
+    }
+
+    #[test]
+    fn ids_from_token_resolves_numeric_id() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 4, 0x1000, BreakpointKind::Software, true);
+        assert_eq!(manager.ids_from_token(" 4 ").unwrap(), vec![4]);
+    }
+
+    #[test]
+    fn ids_from_token_resolves_hex_address_with_prefix() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x14000, BreakpointKind::Software, true);
+        assert_eq!(manager.ids_from_token("0x14000").unwrap(), vec![1]);
+        assert_eq!(manager.ids_from_token("0X14000").unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn ids_from_token_resolves_bare_hex_address() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 2, 0xABC, BreakpointKind::Software, true);
+        assert_eq!(manager.ids_from_token("abc").unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn ids_from_token_reports_missing_address_and_invalid_token() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        assert!(matches!(
+            manager.ids_from_token("0x2000"),
+            Err(RdbgError::InvalidAddress(0x2000))
+        ));
+        assert!(matches!(
+            manager.ids_from_token("zzz"),
+            Err(RdbgError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn find_by_address_mut_skips_disabled_breakpoints() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, false);
+        assert!(manager.find_by_address_mut(0x1000).is_none());
+        insert(&mut manager, 2, 0x1000, BreakpointKind::Software, true);
+        let found = manager.find_by_address_mut(0x1000).unwrap();
+        assert_eq!(found.id, 2);
+        found.hit_count = 5;
+        assert_eq!(manager.find_by_id(2).unwrap().hit_count, 5);
+    }
+
+    #[test]
+    fn add_software_rejects_duplicate_enabled_breakpoint() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        assert!(matches!(
+            manager.add_software(null_mut(), 0x1000),
+            Err(RdbgError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn add_software_allows_disabled_duplicate_to_probe_os_path() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, false);
+        let result = manager.add_software(null_mut(), 0x1000);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn add_hardware_rejects_slot_above_three() {
+        let mut manager = BreakpointManager::default();
+        assert!(matches!(
+            manager.add_hardware(0, 0x1000, 4, 1),
+            Err(RdbgError::Unsupported(_))
+        ));
+        assert!(manager.list().is_empty());
+    }
+
+    #[test]
+    fn add_hardware_rejects_slot_already_in_use() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Hardware { slot: 2, size: 1 }, true);
+        assert!(matches!(
+            manager.add_hardware(0, 0x2000, 2, 1),
+            Err(RdbgError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn remove_missing_breakpoint_fails_without_os_call() {
+        let mut manager = BreakpointManager::default();
+        assert!(matches!(
+            manager.remove(null_mut(), 0, 7),
+            Err(RdbgError::InvalidAddress(7))
+        ));
+    }
+
+    #[test]
+    fn set_enabled_missing_breakpoint_fails_without_os_call() {
+        let mut manager = BreakpointManager::default();
+        assert!(matches!(
+            manager.set_enabled(null_mut(), 0, 7, true),
+            Err(RdbgError::InvalidAddress(7))
+        ));
+    }
+
+    #[test]
+    fn set_enabled_with_same_state_is_noop() {
+        let mut manager = BreakpointManager::default();
+        insert(&mut manager, 1, 0x1000, BreakpointKind::Software, true);
+        manager.set_enabled(null_mut(), 0, 1, true).unwrap();
+        assert!(manager.find_by_id(1).unwrap().enabled);
+        insert(&mut manager, 2, 0x2000, BreakpointKind::Memory { size: 4 }, false);
+        manager.set_enabled(null_mut(), 0, 2, false).unwrap();
+        assert!(!manager.find_by_id(2).unwrap().enabled);
+    }
+
+    #[test]
+    fn take_temp_software_returns_false_for_unknown_address() {
+        let mut manager = BreakpointManager::default();
+        assert!(!manager.take_temp_software(null_mut(), 0x1000).unwrap());
+    }
+}

@@ -13,7 +13,7 @@ mod tests {
     use super::*;
     use rdbg_core::{Arch, MemorySource};
 
-    fn build_minimal_pe64() -> Vec<u8> {
+    pub(crate) fn build_minimal_pe64() -> Vec<u8> {
         let mut buf = vec![0u8; 0x400];
         buf[0..2].copy_from_slice(b"MZ");
         buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());

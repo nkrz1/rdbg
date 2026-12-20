@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process;
 use std::sync::{Arc, Mutex};
 
-use rdbg_core::{Arch, MemorySource};
+use rdbg_core::{parse_hex_u64, Arch, MemorySource};
 use rdbg_decompiler::decompile_pseudocode;
 use rdbg_disasm::{
     disassemble_from, search_ascii, search_assembly, search_hex, search_magic,
@@ -641,10 +641,6 @@ fn resolve_live_bp_ids(session: &DebugSession, token: &str) -> std::result::Resu
         .map_err(|e| e.to_string())
 }
 
-fn parse_hex_u64(s: &str) -> Option<u64> {
-    u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
-}
-
 fn cmd_info(pe: &PeImage) {
     let i = &pe.info;
     println!("Arch:         {:?} (machine=0x{:04x})", i.arch, i.machine);
@@ -819,5 +815,96 @@ fn cmd_magic(pe: &PeImage) {
         for h in hits {
             println!("0x{:016x}: {}", h.address, h.detail);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_minimal_pe64() -> Vec<u8> {
+        let mut buf = vec![0u8; 0x400];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        buf[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        buf[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        buf[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes());
+        buf[0x96..0x98].copy_from_slice(&0x0022u16.to_le_bytes());
+        let opt = 0x98;
+        buf[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        buf[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        buf[opt + 24..opt + 32].copy_from_slice(&0x14000_0000u64.to_le_bytes());
+        buf[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes());
+        buf[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[opt + 68..opt + 70].copy_from_slice(&3u16.to_le_bytes());
+        buf[opt + 70..opt + 72].copy_from_slice(&0x0140u16.to_le_bytes());
+        buf[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let sec = opt + 0xF0;
+        buf[sec..sec + 5].copy_from_slice(b".text");
+        buf[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes());
+        buf[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        buf[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+        buf[0x200..0x204].copy_from_slice(&[0x90, 0x90, 0xC3, 0x00]);
+        buf[0x210..0x218].copy_from_slice(b"rdbg_str");
+        buf
+    }
+
+    fn sample_pe() -> PeImage {
+        PeImage::parse(build_minimal_pe64()).expect("valid minimal PE64")
+    }
+
+    #[test]
+    fn parse_va_arg_defaults_to_entry_point() {
+        let pe = sample_pe();
+        assert_eq!(parse_va_arg(&pe, None), 0x1_4000_1000);
+    }
+
+    #[test]
+    fn parse_va_arg_accepts_hex_with_and_without_prefix() {
+        let pe = sample_pe();
+        let with_prefix = String::from("0x140001234");
+        let without_prefix = String::from("140001234");
+        assert_eq!(parse_va_arg(&pe, Some(&with_prefix)), 0x1_4000_1234);
+        assert_eq!(parse_va_arg(&pe, Some(&without_prefix)), 0x1_4000_1234);
+    }
+
+    #[test]
+    fn parse_va_arg_rejects_invalid_value() {
+        let pe = sample_pe();
+        let invalid = String::from("not_hex");
+        assert_eq!(parse_va_arg(&pe, Some(&invalid)), 0x1_4000_1000);
+    }
+
+    #[test]
+    fn static_inspection_commands_do_not_panic_on_minimal_pe() {
+        let pe = sample_pe();
+        cmd_info(&pe);
+        cmd_flags(&pe);
+        cmd_sections(&pe);
+        cmd_imports(&pe);
+        cmd_exports(&pe);
+        cmd_strings(&pe, 4);
+        cmd_iocs(&pe);
+        cmd_magic(&pe);
+    }
+
+    #[test]
+    fn disasm_and_rop_commands_do_not_panic_on_minimal_pe() {
+        let pe = sample_pe();
+        cmd_disasm(&pe, pe.info.image_base + pe.info.entry_point_rva as u64, 4);
+        cmd_disasm(&pe, pe.info.image_base + pe.info.entry_point_rva as u64, 0);
+        cmd_rop(&pe, 3);
+    }
+
+    #[test]
+    fn print_hex_dump_handles_empty_and_partial_chunks() {
+        print_hex_dump(0x1000, &[]);
+        print_hex_dump(0x1000, &[0x41]);
+        print_hex_dump(0x1000, &[0x41, 0x42, 0x43, 0x7e, 0x7f, 0x00, 0xff]);
+        let full: Vec<u8> = (0..=255u8).collect();
+        print_hex_dump(0, &full);
     }
 }

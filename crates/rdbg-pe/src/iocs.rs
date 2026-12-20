@@ -129,3 +129,115 @@ fn is_domain(tok: &str) -> bool {
             && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::{ExtractedString, StringEncoding};
+
+    fn sample(value: &str) -> ExtractedString {
+        ExtractedString {
+            offset: 0,
+            rva: Some(0x1010),
+            section: Some(".rdata".into()),
+            encoding: StringEncoding::Ascii,
+            value: value.into(),
+        }
+    }
+
+    fn kinds(text: &str) -> Vec<IocKind> {
+        extract_iocs(&[sample(text)]).into_iter().map(|f| f.kind).collect()
+    }
+
+    #[test]
+    fn detects_http_https_and_ftp_urls() {
+        assert_eq!(kinds("http://example.org/a"), vec![IocKind::Url]);
+        assert_eq!(kinds("https://example.org/check"), vec![IocKind::Url]);
+        assert_eq!(kinds("ftp://files.example.net/x"), vec![IocKind::Url]);
+    }
+
+    #[test]
+    fn detects_ipv4_addresses() {
+        let findings = extract_iocs(&[sample("connect 192.168.1.10 now")]);
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == IocKind::Ipv4 && f.value == "192.168.1.10"));
+    }
+
+    #[test]
+    fn rejects_out_of_range_and_short_ipv4() {
+        assert!(kinds("256.1.1.1").is_empty());
+        assert!(kinds("1.2.3").is_empty());
+        assert!(kinds("1.2.3.4.5").is_empty());
+    }
+
+    #[test]
+    fn detects_domains_but_not_file_names() {
+        assert_eq!(kinds("example.com"), vec![IocKind::Domain]);
+        assert_eq!(kinds("sub.example.co.uk"), vec![IocKind::Domain]);
+        assert!(kinds("kernel32.dll").is_empty());
+        assert!(kinds("payload.exe").is_empty());
+        assert!(kinds("notes.txt").is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_domain_labels() {
+        assert!(kinds("-bad.com").is_empty());
+        assert!(kinds("bad-.com").is_empty());
+        assert!(kinds("bad_domain.com").is_empty());
+        assert!(kinds("a.c").is_empty());
+    }
+
+    #[test]
+    fn detects_registry_paths_case_insensitively() {
+        assert_eq!(kinds("HKEY_LOCAL_MACHINE\\Software\\Run"), vec![IocKind::RegistryPath]);
+        assert_eq!(kinds("HKLM\\System\\CurrentControlSet"), vec![IocKind::RegistryPath]);
+        assert_eq!(kinds("hkey_current_user\\Software"), vec![IocKind::RegistryPath]);
+    }
+
+    #[test]
+    fn detects_windows_drive_and_unc_paths() {
+        assert_eq!(kinds("C:\\Windows\\System32\\cmd.exe"), vec![IocKind::WindowsPath]);
+        assert_eq!(kinds("\\\\server\\share\\file"), vec![IocKind::WindowsPath]);
+    }
+
+    #[test]
+    fn detects_email_addresses() {
+        assert_eq!(kinds("admin@example.com"), vec![IocKind::Email]);
+        assert!(kinds("@example.com").is_empty());
+    }
+
+    #[test]
+    fn ignores_empty_and_whitespace_strings() {
+        assert!(kinds("").is_empty());
+        assert!(kinds("   ").is_empty());
+    }
+
+    #[test]
+    fn deduplicates_identical_findings_across_strings() {
+        let findings = extract_iocs(&[sample("https://a.example/x"), sample("https://a.example/x")]);
+        assert_eq!(findings.len(), 1);
+    }
+
+    #[test]
+    fn preserves_rva_and_section_on_findings() {
+        let findings = extract_iocs(&[sample("http://example.org/x")]);
+        assert_eq!(findings[0].rva, Some(0x1010));
+        assert_eq!(findings[0].section.as_deref(), Some(".rdata"));
+    }
+
+    #[test]
+    fn splits_tokens_on_common_separators() {
+        let kinds = kinds("evil.com, 10.0.0.1; admin@example.org");
+        assert!(kinds.contains(&IocKind::Domain));
+        assert!(kinds.contains(&IocKind::Ipv4));
+        assert!(kinds.contains(&IocKind::Email));
+    }
+
+    #[test]
+    fn classifies_single_string_into_multiple_kinds() {
+        let kinds = kinds("http://example.org/x 10.1.2.3");
+        assert!(kinds.contains(&IocKind::Url));
+        assert!(kinds.contains(&IocKind::Ipv4));
+    }
+}

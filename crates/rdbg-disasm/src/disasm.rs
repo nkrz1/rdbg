@@ -262,3 +262,268 @@ fn extract_operands(insn: &Instruction) -> (Vec<Address>, Vec<u64>) {
     }
     (mem_refs, imms)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdbg_core::{MemoryProtection, MemoryRegion, RdbgError};
+
+    struct Blob {
+        base: Address,
+        bytes: Vec<u8>,
+    }
+
+    impl Blob {
+        fn new(base: Address, bytes: &[u8]) -> Self {
+            Self {
+                base,
+                bytes: bytes.to_vec(),
+            }
+        }
+    }
+
+    impl MemorySource for Blob {
+        fn read_bytes(&self, address: Address, buf: &mut [u8]) -> Result<usize> {
+            let Some(off) = address.checked_sub(self.base) else {
+                return Err(RdbgError::InvalidAddress(address));
+            };
+            let off = off as usize;
+            if off >= self.bytes.len() {
+                return Err(RdbgError::InvalidAddress(address));
+            }
+            let n = (self.bytes.len() - off).min(buf.len());
+            buf[..n].copy_from_slice(&self.bytes[off..off + n]);
+            Ok(n)
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(vec![MemoryRegion {
+                base: self.base,
+                size: self.bytes.len() as u64,
+                protection: MemoryProtection {
+                    read: true,
+                    write: false,
+                    execute: true,
+                    guard: false,
+                },
+                is_private: false,
+                label: None,
+            }])
+        }
+    }
+
+    struct FailingSource;
+
+    impl MemorySource for FailingSource {
+        fn read_bytes(&self, address: Address, _buf: &mut [u8]) -> Result<usize> {
+            Err(RdbgError::InvalidAddress(address))
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn decodes_nop_and_ret_with_fields() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0x90, 0xC3], 0);
+        assert_eq!(insns.len(), 2);
+        assert_eq!(insns[0].address, 0x1000);
+        assert_eq!(insns[0].bytes, vec![0x90]);
+        assert_eq!(insns[0].mnemonic, "nop");
+        assert_eq!(insns[0].operands, "");
+        assert_eq!(insns[0].flow, InsnFlow::Next);
+        assert_eq!(insns[1].address, 0x1001);
+        assert_eq!(insns[1].flow, InsnFlow::Return);
+        assert_eq!(insns[1].branch_target, None);
+    }
+
+    #[test]
+    fn max_insns_limits_decoding_and_zero_means_all() {
+        let bytes = [0x90, 0x90, 0x90, 0xC3];
+        assert_eq!(disassemble_slice(Arch::X64, 0x1000, &bytes, 2).len(), 2);
+        assert_eq!(disassemble_slice(Arch::X64, 0x1000, &bytes, 0).len(), 4);
+    }
+
+    #[test]
+    fn splits_mnemonic_and_operands() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0x31, 0xC0], 0);
+        assert_eq!(insns[0].mnemonic, "xor");
+        assert_eq!(insns[0].operands, "eax,eax");
+        assert!(insns[0].text.starts_with("xor "));
+    }
+
+    #[test]
+    fn classifies_conditional_branch_and_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0x74, 0x05], 0);
+        assert_eq!(insns[0].flow, InsnFlow::ConditionalBranch);
+        assert_eq!(insns[0].branch_target, Some(0x1007));
+    }
+
+    #[test]
+    fn classifies_unconditional_jump_and_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xEB, 0x02], 0);
+        assert_eq!(insns[0].flow, InsnFlow::UnconditionalBranch);
+        assert_eq!(insns[0].branch_target, Some(0x1004));
+    }
+
+    #[test]
+    fn classifies_direct_call_and_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xE8, 0x05, 0, 0, 0], 0);
+        assert_eq!(insns[0].mnemonic, "call");
+        assert_eq!(insns[0].flow, InsnFlow::Call);
+        assert_eq!(insns[0].branch_target, Some(0x100A));
+    }
+
+    #[test]
+    fn classifies_indirect_register_call_without_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xFF, 0xD0], 0);
+        assert_eq!(insns[0].flow, InsnFlow::IndirectCall);
+        assert_eq!(insns[0].branch_target, None);
+    }
+
+    #[test]
+    fn classifies_indirect_memory_call_with_rip_relative_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xFF, 0x15, 0x10, 0, 0, 0], 0);
+        assert_eq!(insns[0].flow, InsnFlow::IndirectCall);
+        assert_eq!(insns[0].branch_target, Some(0x1016));
+        assert!(insns[0].memory_refs.contains(&0x1016));
+    }
+
+    #[test]
+    fn classifies_indirect_jump_as_unconditional_without_target() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xFF, 0xE0], 0);
+        assert_eq!(insns[0].mnemonic, "jmp");
+        assert_eq!(insns[0].flow, InsnFlow::UnconditionalBranch);
+        assert_eq!(insns[0].branch_target, None);
+    }
+
+    #[test]
+    fn decodes_syscall_mnemonic() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0x0F, 0x05], 0);
+        assert_eq!(insns[0].mnemonic, "syscall");
+        assert_eq!(insns[0].bytes, vec![0x0F, 0x05]);
+    }
+
+    #[test]
+    fn classifies_int_instruction_as_interrupt() {
+        let insns = disassemble_slice(Arch::X86, 0x1000, &[0xCD, 0x80], 0);
+        assert_eq!(insns[0].mnemonic, "int");
+        assert_eq!(insns[0].flow, InsnFlow::Interrupt);
+    }
+
+    #[test]
+    fn classifies_int3_as_interrupt() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xCC], 0);
+        assert_eq!(insns[0].flow, InsnFlow::Interrupt);
+    }
+
+    #[test]
+    fn extracts_rip_relative_memory_reference() {
+        let insns = disassemble_slice(
+            Arch::X64,
+            0x1000,
+            &[0x48, 0x8D, 0x05, 0x10, 0, 0, 0],
+            0,
+        );
+        assert_eq!(insns[0].mnemonic, "lea");
+        assert_eq!(insns[0].flow, InsnFlow::Next);
+        assert_eq!(insns[0].memory_refs, vec![0x1017]);
+    }
+
+    #[test]
+    fn extracts_immediate_operands() {
+        let insns = disassemble_slice(Arch::X64, 0x1000, &[0xB8, 0x78, 0x56, 0x34, 0x12], 0);
+        assert_eq!(insns[0].mnemonic, "mov");
+        assert_eq!(insns[0].immediates, vec![0x12345678]);
+    }
+
+    #[test]
+    fn x86_and_x64_decode_same_bytes_differently() {
+        let bytes = [0x48, 0x89, 0xC8];
+        let x64 = disassemble_slice(Arch::X64, 0x1000, &bytes, 0);
+        let x86 = disassemble_slice(Arch::X86, 0x1000, &bytes, 0);
+        assert_eq!(x64.len(), 1);
+        assert_eq!(x64[0].mnemonic, "mov");
+        assert_eq!(x86.len(), 2);
+        assert_eq!(x86[0].mnemonic, "dec");
+    }
+
+    #[test]
+    fn x86_branch_target_is_32_bit_address() {
+        let insns = disassemble_slice(Arch::X86, 0x1000, &[0xE8, 0x05, 0, 0, 0], 0);
+        assert_eq!(insns[0].flow, InsnFlow::Call);
+        assert_eq!(insns[0].branch_target, Some(0x100A));
+    }
+
+    #[test]
+    fn disassemble_from_reads_source_bytes() {
+        let blob = Blob::new(0x2000, &[0x59, 0xC3, 0x90]);
+        let insns = disassemble_from(&blob, Arch::X64, 0x2000, 2, 10).unwrap();
+        assert_eq!(insns.len(), 2);
+        assert_eq!(insns[0].mnemonic, "pop");
+        assert_eq!(insns[1].flow, InsnFlow::Return);
+    }
+
+    #[test]
+    fn disassemble_from_errors_on_unreadable_address() {
+        let blob = Blob::new(0x2000, &[0x90]);
+        let err = disassemble_from(&blob, Arch::X64, 0x3000, 4, 10).unwrap_err();
+        assert!(matches!(err, RdbgError::InvalidAddress(0x3000)));
+    }
+
+    #[test]
+    fn disassemble_from_propagates_source_error() {
+        assert!(disassemble_from(&FailingSource, Arch::X64, 0x1000, 4, 10).is_err());
+    }
+
+    #[test]
+    fn disassemble_around_aligns_after_return_boundary() {
+        let blob = Blob::new(0x1000, &[0x31, 0xC0, 0xC3, 0x59, 0xC3]);
+        let insns = disassemble_around(&blob, Arch::X64, 0x1000, 5, 0x1003, 3, 3, 1, 3).unwrap();
+        assert_eq!(insns.len(), 3);
+        assert_eq!(insns[0].address, 0x1002);
+        assert_eq!(insns[0].flow, InsnFlow::Return);
+        assert_eq!(insns[1].address, 0x1003);
+        assert_eq!(insns[1].mnemonic, "pop");
+        assert_eq!(insns[2].flow, InsnFlow::Return);
+    }
+
+    #[test]
+    fn disassemble_around_starts_after_int3_padding() {
+        let blob = Blob::new(0x1000, &[0xC3, 0xCC, 0x31, 0xC0, 0xC3]);
+        let insns = disassemble_around(&blob, Arch::X64, 0x1000, 5, 0x1004, 3, 1, 3, 2).unwrap();
+        assert_eq!(insns.len(), 3);
+        assert_eq!(insns[0].address, 0x1001);
+        assert_eq!(insns[0].flow, InsnFlow::Interrupt);
+        assert_eq!(insns[1].mnemonic, "xor");
+        assert_eq!(insns[2].address, 0x1004);
+        assert_eq!(insns[2].flow, InsnFlow::Return);
+    }
+
+    #[test]
+    fn disassemble_around_stays_inside_section_bounds() {
+        let blob = Blob::new(0x1000, &[0x90, 0x90, 0x90, 0xC3]);
+        let insns = disassemble_around(&blob, Arch::X64, 0x1000, 4, 0x1001, 10, 100, 100, 100).unwrap();
+        assert_eq!(insns.len(), 4);
+        assert!(insns.iter().all(|i| i.address >= 0x1000 && i.address < 0x1004));
+        assert_eq!(insns.last().map(|i| i.flow), Some(InsnFlow::Return));
+    }
+
+    #[test]
+    fn disassemble_around_anchor_at_section_base() {
+        let blob = Blob::new(0x1000, &[0x90, 0xC3, 0x90]);
+        let insns = disassemble_around(&blob, Arch::X64, 0x1000, 3, 0x1000, 4, 2, 4, 2).unwrap();
+        assert_eq!(insns[0].address, 0x1000);
+        assert_eq!(insns[0].mnemonic, "nop");
+        assert_eq!(insns[1].flow, InsnFlow::Return);
+    }
+
+    #[test]
+    fn disassemble_around_falls_back_when_anchor_before_section() {
+        let blob = Blob::new(0x0FFE, &[0x90, 0x90, 0x90, 0xC3]);
+        let insns = disassemble_around(&blob, Arch::X64, 0x1000, 2, 0x0FFE, 4, 2, 4, 1).unwrap();
+        assert_eq!(insns.len(), 1);
+        assert_eq!(insns[0].address, 0x0FFE);
+    }
+}

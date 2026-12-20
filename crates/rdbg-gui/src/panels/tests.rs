@@ -1,0 +1,308 @@
+    use super::*;
+
+    fn system_exe(name: &str) -> String {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        format!(r"{dir}\System32\{name}")
+    }
+
+    fn loaded_state(name: &str) -> GuiState {
+        let mut state = GuiState::default();
+        state.target_path = system_exe(name);
+        crate::load_static_pe(&mut state);
+        state
+    }
+
+    fn run_cmd(state: &mut GuiState, cmd: &str) -> String {
+        state.console_log.clear();
+        execute_console_cmd(state, cmd);
+        state.console_log.join("\n")
+    }
+
+    fn assert_ok(state: &mut GuiState, cmd: &str, expected: &str) {
+        let out = run_cmd(state, cmd);
+        assert!(
+            out.contains(expected),
+            "command `{cmd}` expected `{expected}`, got:\n{out}"
+        );
+        if !expected.starts_with("(unknown") {
+            assert!(!out.contains("unknown command"), "command `{cmd}` was unknown");
+        }
+    }
+
+    #[test]
+    fn console_static_commands_work() {
+        let mut state = loaded_state("notepad.exe");
+        let entry = state.cursor_addr;
+        assert_ne!(entry, 0);
+        let entry_hex = format!("0x{entry:x}");
+        assert_ok(&mut state, "help", "info | sections");
+        assert_ok(&mut state, "info", "Arch:");
+        assert_ok(&mut state, "sections", "entropy=");
+        assert_ok(&mut state, "imports", "!");
+        assert_ok(&mut state, "exports", "(no exports)");
+        assert_ok(&mut state, "strings", "0x");
+        assert_ok(&mut state, "iocs", "> iocs");
+        assert_ok(&mut state, "symbols", "import");
+        assert_ok(&mut state, "functions", "size=0x");
+        assert_ok(&mut state, &format!("disasm {entry_hex} 8"), "instructions disassembled");
+        assert_ok(&mut state, &format!("decompile {entry_hex}"), "decompiled");
+        assert_ok(&mut state, &format!("cfg {entry_hex}"), "CFG at");
+        let refs_out = run_cmd(&mut state, &format!("refs {entry_hex}"));
+        assert!(refs_out.contains("references collected"), "refs output:\n{refs_out}");
+        let target_ref = refs_out
+            .lines()
+            .filter_map(|l| l.split_once("-> "))
+            .filter_map(|(_, rhs)| rhs.split_whitespace().next())
+            .next()
+            .map(str::to_string);
+        if let Some(target) = target_ref {
+            let out = run_cmd(&mut state, &format!("search coderefs {target}"));
+            assert!(out.contains("results collected (CodeRefs)"), "coderefs:\n{out}");
+        }
+        assert_ok(&mut state, "search ascii This", "results collected (Ascii)");
+        assert_ok(&mut state, "search wide This", "results collected (Wide)");
+        assert_ok(&mut state, "search hex 4D 5A", "results collected (Hex)");
+        assert_ok(&mut state, "search asm ret", "results collected (Assembly)");
+        assert_ok(&mut state, "search rop", "results collected (RopGadgets)");
+        assert_ok(&mut state, "search value 0x5a4d", "results collected (Value)");
+        assert_ok(&mut state, "search magic", "results collected (Magic)");
+        assert_ok(&mut state, &format!("goto {entry_hex}"), "goto 0x");
+        assert_ok(&mut state, "tab functions", "tab -> functions");
+        assert_ok(&mut state, "tab bogus", "unknown tab");
+        assert_ok(&mut state, "bottom console", "bottom -> console");
+        assert_ok(&mut state, "bottom bogus", "unknown panel");
+        assert_ok(&mut state, &format!("hex {entry_hex} 32"), "bytes read at");
+        assert_ok(&mut state, "write 90 90", "write: runtime only");
+        assert_ok(&mut state, "goto", "usage: goto");
+        assert_ok(&mut state, "search bogus", "results collected");
+        for cmd in [
+            "regs", "bt", "stack", "bl", "bc", "bd", "be", "bph", "bpm", "refresh",
+            "watch list", "coverage list", "trace list", "seh", "maps", "modules", "threads",
+            "detach", "stop", "guards", "guards-revert", "patch list",
+        ] {
+            assert_ok(&mut state, cmd, ": runtime only");
+        }
+        assert_ok(&mut state, "bp", "bp: runtime only");
+        assert_ok(&mut state, "runtocursor", "runtocursor: runtime only");
+        assert_ok(&mut state, "watch add rax", "watch: runtime only");
+        assert_ok(&mut state, "nope", "(unknown command; type help)");
+    }
+
+    #[test]
+    fn console_clear_and_stale_disasm_do_not_spam() {
+        let mut state = loaded_state("notepad.exe");
+        let entry = state.cursor_addr;
+        execute_console_cmd(&mut state, "clear");
+        assert!(state.console_log.is_empty());
+        state.console_log.push("line".into());
+        execute_console_cmd(&mut state, "cls");
+        assert!(state.console_log.is_empty());
+        state.cursor_addr = 0x7ff9f7615246;
+        build_disasm_lines(&mut state);
+        let lines_after_first = state.console_log.len();
+        build_disasm_lines(&mut state);
+        build_disasm_lines(&mut state);
+        assert_eq!(state.console_log.len(), lines_after_first);
+        state.last_live_rip = 0x1234;
+        reset_view_after_live_session(&mut state);
+        assert_eq!(state.cursor_addr, entry);
+        assert_eq!(state.last_live_rip, 0);
+    }
+
+    #[test]
+    fn plugin_scripts_work() {
+        let mut state = loaded_state("notepad.exe");
+        let entry = state.cursor_addr;
+        let script = format!(
+            "log plugin-log\ncmd info\ntab hex\nbottom maps\ngoto 0x{entry:x}\nsearch ascii This\ndecompile\nmcp pe_info {{}}\nmcp nope {{}}\nopen {}\nhelp\n",
+            system_exe("notepad.exe")
+        );
+        run_plugin_script(&mut state, &script);
+        let log = state.console_log.join("\n");
+        assert!(log.contains("plugin-log"), "{log}");
+        assert!(log.contains("Arch:"), "{log}");
+        assert!(log.contains("[plugin] decompiled 0x"), "{log}");
+        assert!(log.contains("[plugin] mcp pe_info: ok"), "{log}");
+        assert!(log.contains("[plugin] mcp nope: error"), "{log}");
+        assert!(log.contains("plugin commands:"), "{log}");
+        assert!(log.contains("Loaded PE:"), "{log}");
+        assert_eq!(state.center_tab, CenterTab::Decompiler);
+    }
+
+    fn launch_session(state: &mut GuiState) {
+        let exe = system_exe("cmd.exe");
+        let result = {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            rdbg_mcp::call_tool(
+                &mut guard,
+                "debug_launch",
+                &serde_json::json!({ "exe_path": exe, "args": "/c exit" }),
+            )
+        };
+        let text = result.pointer("/content/0/text").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(text.contains("Launched"), "launch failed: {text}");
+    }
+
+    fn session_rip(state: &GuiState) -> Address {
+        let mcp = mcp_arc(state);
+        let guard = lock_mcp(&mcp);
+        guard.session.as_ref().expect("session").registers().expect("regs").rip
+    }
+
+    #[test]
+    fn console_live_commands_work() {
+        let mut state = loaded_state("cmd.exe");
+        state.mode = GuiMode::Runtime;
+        launch_session(&mut state);
+        let rip = session_rip(&state);
+        let rip_hex = format!("0x{rip:x}");
+        assert_ok(&mut state, "regs", "RIP=0x");
+        assert_ok(&mut state, "bt", "#0");
+        assert_ok(&mut state, "stack", "0x");
+        assert_ok(&mut state, &format!("bp {rip_hex}"), "Breakpoint #");
+        assert_ok(&mut state, "bpc 1 rax == 0", "breakpoint #1 condition updated");
+        assert_ok(&mut state, "bl", "if rax == 0");
+        assert_ok(&mut state, "bd 1", "breakpoint #1 disabled");
+        assert_ok(&mut state, "be 1", "breakpoint #1 enabled");
+        assert_ok(&mut state, "patch list", "(no live patches)");
+        assert_ok(&mut state, "guards", "anti-BSOD guards:");
+        assert_ok(&mut state, "guards-revert", "anti-BSOD guards reverted");
+        assert_ok(&mut state, &format!("runtocursor {rip_hex}"), "SingleStep");
+        assert_ok(&mut state, &format!("bph {rip_hex} 1 1"), "hardware slot 1 size 1");
+        assert_ok(&mut state, &format!("bpm {rip_hex} 0x1000"), "memory size 0x1000");
+        assert_ok(&mut state, "bl", "Memory");
+        assert_ok(&mut state, "bc", "breakpoint #");
+        assert_ok(&mut state, "refresh", "state refreshed in");
+        assert_ok(&mut state, "watch add rax", "watch added: rax");
+        assert_ok(&mut state, "watch add [rsp+8]", "watch added");
+        assert_ok(&mut state, "watch", "rax = 0x");
+        assert_ok(&mut state, "watch list", "rax = 0x");
+        assert_ok(&mut state, "watch remove 0", "watch removed: rax");
+        assert_ok(&mut state, "watch clear", "watches cleared");
+        assert_ok(&mut state, "watch remove 99", "usage: watch remove");
+        assert_ok(&mut state, "watch add", "usage: watch add");
+        assert_ok(&mut state, "coverage start", "coverage recording started");
+        assert_ok(&mut state, "coverage on", "coverage recording started");
+        assert_ok(&mut state, "coverage list", "coverage addresses");
+        assert_ok(&mut state, "coverage stop", "coverage recording stopped");
+        assert_ok(&mut state, "coverage off", "coverage recording stopped");
+        assert_ok(&mut state, "coverage clear", "coverage cleared");
+        assert_ok(&mut state, "trace on", "trace enabled");
+        assert_ok(&mut state, "trace list", "trace entries");
+        assert_ok(&mut state, "trace off", "trace disabled");
+        assert_ok(&mut state, "trace clear", "trace cleared");
+        assert_ok(&mut state, "e dbg.trace=true", "trace enabled");
+        assert_ok(&mut state, "e dbg.trace=false", "trace disabled");
+        assert_ok(&mut state, "e dbg.trace=true", "trace enabled");
+        assert_ok(&mut state, "si", "SingleStep");
+        assert_ok(&mut state, "so", "SingleStep");
+        assert_ok(&mut state, "sout", "SingleStep");
+        assert_ok(&mut state, "sb", "rip:");
+        assert_ok(&mut state, "trace list", "[");
+        assert_ok(&mut state, "untilret", "SingleStep");
+        let rip_now = session_rip(&state);
+        assert_ok(&mut state, &format!("runtocursor 0x{rip_now:x}"), "SingleStep");
+        assert_ok(&mut state, "restart", "restarted");
+        assert_ok(&mut state, "detach", "detached");
+        launch_session(&mut state);
+        assert_ok(&mut state, "c", "ProcessExit");
+        assert_ok(&mut state, "c", "(no active debug session)");
+        assert_ok(&mut state, "regs", "(no active debug session)");
+        launch_session(&mut state);
+        assert_ok(&mut state, "stop", "stopped");
+    }
+
+    #[test]
+    fn console_tab_keys_cover_all_tabs() {
+        assert_eq!(center_tab_key(CenterTab::Disassembly), "tab.disassembly");
+        assert_eq!(center_tab_key(CenterTab::FileInfo), "tab.fileinfo");
+        assert_eq!(center_tab_key(CenterTab::Security), "tab.security");
+        assert_eq!(bottom_tab_key(BottomTab::Console), "btab.console");
+        assert_eq!(bottom_tab_key(BottomTab::Threads), "btab.threads");
+    }
+
+    #[test]
+    fn extract_arg_reads_key_value_tokens() {
+        assert_eq!(extract_arg("id=1, addr=0x1000", "addr"), "0x1000");
+        assert_eq!(extract_arg("addr=0x1000, size=4", "addr"), "0x1000");
+        assert_eq!(extract_arg("size=4", "addr"), "");
+        assert_eq!(extract_arg("addr= 0x20 ", "addr"), "0x20");
+    }
+
+    #[test]
+    fn parse_search_mode_maps_tokens_and_defaults_to_ascii() {
+        assert_eq!(parse_search_mode("wide"), SearchMode::Wide);
+        assert_eq!(parse_search_mode("HEX"), SearchMode::Hex);
+        assert_eq!(parse_search_mode("asm"), SearchMode::Assembly);
+        assert_eq!(parse_search_mode("assembly"), SearchMode::Assembly);
+        assert_eq!(parse_search_mode("rop"), SearchMode::RopGadgets);
+        assert_eq!(parse_search_mode("value"), SearchMode::Value);
+        assert_eq!(parse_search_mode("coderefs"), SearchMode::CodeRefs);
+        assert_eq!(parse_search_mode("magic"), SearchMode::Magic);
+        assert_eq!(parse_search_mode("unknown"), SearchMode::Ascii);
+    }
+
+    #[test]
+    fn decode_hex_bytes_parses_and_rejects_bad_input() {
+        assert_eq!(decode_hex_bytes("90 90 cc"), Some(vec![0x90, 0x90, 0xcc]));
+        assert_eq!(decode_hex_bytes(""), Some(Vec::new()));
+        assert_eq!(decode_hex_bytes("9"), None);
+        assert_eq!(decode_hex_bytes("zz"), None);
+    }
+
+    #[test]
+    fn runtime_console_command_classification() {
+        for cmd in ["c", "continue", "si", "regs", "bp", "bph", "bpm", "watch", "coverage", "trace", "patch", "guards"] {
+            assert!(is_runtime_console_cmd(cmd), "{cmd} should be runtime");
+        }
+        for cmd in ["help", "info", "sections", "search", "goto", "tab", "decompile", "hex"] {
+            assert!(!is_runtime_console_cmd(cmd), "{cmd} should be static");
+        }
+    }
+
+    #[test]
+    fn gui_mode_state_visibility_rules() {
+        let static_state = GuiState::for_mode(GuiMode::Static);
+        assert_eq!(static_state.mode, GuiMode::Static);
+        assert_eq!(static_state.bottom_tab, BottomTab::Console);
+        assert!(!CenterTab::Security.visible_in(GuiMode::Static));
+        assert!(!CenterTab::Seh.visible_in(GuiMode::Static));
+        assert!(CenterTab::Disassembly.visible_in(GuiMode::Static));
+        assert!(!CenterTab::Imports.visible_in(GuiMode::Runtime));
+        assert!(!CenterTab::Iocs.visible_in(GuiMode::Runtime));
+        assert!(CenterTab::Security.visible_in(GuiMode::Runtime));
+        assert!(BottomTab::Console.visible_in(GuiMode::Static));
+        assert!(!BottomTab::Watch.visible_in(GuiMode::Static));
+        assert!(BottomTab::Watch.visible_in(GuiMode::Runtime));
+    }
+
+    #[test]
+    fn pdb_prompt_resolves_relative_pdb_next_to_pe() {
+        let dir = std::env::temp_dir().join(format!("rdbg_gui_pdb_prompt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let pe = dir.join("app.exe");
+        let pdb = dir.join("app.pdb");
+        std::fs::write(&pdb, b"pdb").expect("write pdb");
+        let prompt = pdb_prompt_for(pe.to_string_lossy().as_ref(), r"C:\build\app.pdb")
+            .expect("prompt");
+        assert_eq!(prompt.display_name, "app.pdb");
+        assert_eq!(prompt.pdb_path, pdb.to_string_lossy());
+        assert!(prompt.load_types && prompt.load_names);
+        assert!(pdb_prompt_for(pe.to_string_lossy().as_ref(), "missing.pdb").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdb_prompt_accepts_absolute_existing_pdb() {
+        let dir = std::env::temp_dir().join(format!("rdbg_gui_pdb_abs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let pdb = dir.join("symbols.pdb");
+        std::fs::write(&pdb, b"pdb").expect("write pdb");
+        let prompt = pdb_prompt_for("missing.exe", pdb.to_string_lossy().as_ref()).expect("prompt");
+        assert_eq!(prompt.display_name, "symbols.pdb");
+        assert_eq!(prompt.pdb_path, pdb.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }

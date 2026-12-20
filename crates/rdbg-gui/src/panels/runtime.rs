@@ -1,0 +1,861 @@
+use super::*;
+
+pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
+    let started = std::time::Instant::now();
+    let (mut regs, frames, stack, has_session, is_32bit) = {
+        let mcp = mcp_arc(state);
+        let guard = lock_mcp(&mcp);
+        let is_32bit = guard.pe.as_ref().map(|p| !p.info.is_64bit).unwrap_or(false);
+        match &guard.session {
+            Some(sess) => (
+                sess.registers().unwrap_or_default(),
+                sess.callstack(12).unwrap_or_default(),
+                sess.read_stack(12).unwrap_or_default(),
+                true,
+                is_32bit,
+            ),
+            None => (
+                rdbg_core::RegisterState::default(),
+                Vec::new(),
+                Vec::new(),
+                false,
+                is_32bit,
+            ),
+        }
+    };
+    if has_session {
+        let source = source_key(state);
+        log_once(
+            state,
+            "registers",
+            format!("{source}|{:x}|{}|{}", regs.rip, frames.len(), stack.len()),
+            format!(
+                "got registers, {} callstack frames, {} stack rows in {:.3} ms",
+                frames.len(),
+                stack.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        );
+    }
+
+    let heading_resp = ui.heading(if is_32bit {
+        "Registers (32-bit)"
+    } else {
+        "Registers (64-bit)"
+    });
+    state
+        .action_targets
+        .insert("panel.registers", heading_resp.rect);
+    ui.horizontal_wrapped(|ui| {
+        const FLAGS: &[(&str, u64)] = &[
+            ("CF", 0),
+            ("PF", 2),
+            ("AF", 4),
+            ("ZF", 6),
+            ("SF", 7),
+            ("TF", 8),
+            ("IF", 9),
+            ("DF", 10),
+            ("OF", 11),
+        ];
+        for &(name, bit) in FLAGS {
+            let active = (regs.rflags & (1 << bit)) != 0;
+            let color = if active { theme::ORANGE } else { theme::MUTED };
+            let text = egui::RichText::new(name).monospace().strong().color(color);
+            let resp = if active {
+                ui.selectable_label(true, text)
+            } else {
+                ui.selectable_label(false, text)
+            };
+            if resp.clicked() && has_session {
+                regs.rflags ^= 1 << bit;
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                if let Some(sess) = &guard.session {
+                    let _ = sess.set_registers(&regs);
+                }
+            }
+        }
+    });
+    ui.separator();
+
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let rows_64: [(&str, &str, u64); 19] = [
+                ("R0", "rax", regs.rax),
+                ("A0", "rcx", regs.rcx),
+                ("A1", "rdx", regs.rdx),
+                ("SP", "rsp", regs.rsp),
+                ("BP", "rbp", regs.rbp),
+                ("A2", "r8", regs.r8),
+                ("A3", "r9", regs.r9),
+                ("PC", "rip", regs.rip),
+                ("", "rflags", regs.rflags),
+                ("", "mxcsr", regs.mxcsr as u64),
+                ("", "rbx", regs.rbx),
+                ("", "rsi", regs.rsi),
+                ("", "rdi", regs.rdi),
+                ("", "r10", regs.r10),
+                ("", "r11", regs.r11),
+                ("", "r12", regs.r12),
+                ("", "r13", regs.r13),
+                ("", "r14", regs.r14),
+                ("", "r15", regs.r15),
+            ];
+            let rows_32: [(&str, &str, u64); 11] = [
+                ("R0", "eax", regs.rax & 0xFFFF_FFFF),
+                ("A0", "ecx", regs.rcx & 0xFFFF_FFFF),
+                ("A1", "edx", regs.rdx & 0xFFFF_FFFF),
+                ("SP", "esp", regs.rsp & 0xFFFF_FFFF),
+                ("BP", "ebp", regs.rbp & 0xFFFF_FFFF),
+                ("PC", "eip", regs.rip & 0xFFFF_FFFF),
+                ("", "eflags", regs.rflags & 0xFFFF_FFFF),
+                ("", "mxcsr", regs.mxcsr as u64),
+                ("", "ebx", regs.rbx & 0xFFFF_FFFF),
+                ("", "esi", regs.rsi & 0xFFFF_FFFF),
+                ("", "edi", regs.rdi & 0xFFFF_FFFF),
+            ];
+            let rows: &[(&str, &str, u64)] = if is_32bit { &rows_32 } else { &rows_64 };
+            egui::Grid::new("regs_grid")
+                .striped(true)
+                .spacing([10.0, 3.0])
+                .show(ui, |ui| {
+                for &(tag, name, val) in rows {
+                    ui.label(egui::RichText::new(tag).monospace().color(theme::MUTED));
+                    ui.label(
+                        egui::RichText::new(name)
+                            .monospace()
+                            .strong()
+                            .color(egui::Color32::from_rgb(236, 132, 132)),
+                    );
+                    let is_editing = state
+                        .editing_reg
+                        .as_ref()
+                        .map(|(n, _)| n == name)
+                        .unwrap_or(false);
+                    if is_editing {
+                        let mut cancel = false;
+                        let mut commit: Option<u64> = None;
+                        if let Some((_, ref mut buf)) = state.editing_reg {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(buf)
+                                    .desired_width(130.0)
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                if let Some(parsed) = parse_hex(buf) {
+                                    commit = Some(parsed);
+                                } else {
+                                    cancel = true;
+                                }
+                            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                cancel = true;
+                            }
+                        }
+                        if let Some(new_val) = commit {
+                            apply_reg_edit(&mut regs, name, new_val);
+                            if has_session {
+                                let mcp = mcp_arc(state);
+                                let guard = lock_mcp(&mcp);
+                                if let Some(sess) = &guard.session {
+                                    let _ = sess.set_registers(&regs);
+                                }
+                            }
+                            state.editing_reg = None;
+                        } else if cancel {
+                            state.editing_reg = None;
+                        }
+                    } else {
+                        let formatted = if is_32bit || name == "mxcsr" {
+                            format!("0x{val:08x}")
+                        } else {
+                            format!("0x{val:016x}")
+                        };
+                        let resp = ui.link(
+                            egui::RichText::new(formatted)
+                                .monospace()
+                                .color(theme::CYAN),
+                        );
+                        if resp.double_clicked() && has_session {
+                            state.editing_reg = Some((name.to_string(), format!("0x{val:x}")));
+                        } else if resp.clicked() {
+                            state.cursor_addr = val;
+                            state.hex_addr_input = format!("0x{val:x}");
+                        }
+                        if has_session {
+                            resp.context_menu(|ui| {
+                                if ui.button("Edit value").clicked() {
+                                    state.editing_reg = Some((name.to_string(), format!("0x{val:x}")));
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+
+            ui.separator();
+            ui.heading("Callstack");
+            if has_session {
+                for f in frames {
+                    if ui
+                        .link(
+                            egui::RichText::new(format!(
+                                "#{}  0x{:x}  sp 0x{:x}  {}",
+                                f.index, f.address, f.sp, f.symbol
+                            ))
+                            .monospace(),
+                        )
+                        .clicked()
+                    {
+                        state.cursor_addr = f.address;
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.heading("Stack");
+            if has_session {
+                for (sp, val) in stack {
+                    if ui
+                        .link(egui::RichText::new(format!("0x{sp:x}: 0x{val:x}")).monospace())
+                        .clicked()
+                    {
+                        state.cursor_addr = val;
+                        state.hex_addr_input = format!("0x{val:x}");
+                    }
+                }
+            }
+        });
+}
+
+pub(crate) fn apply_reg_edit(regs: &mut rdbg_core::RegisterState, name: &str, val: u64) {
+    match name {
+        "rax" | "eax" => regs.rax = val,
+        "rbx" | "ebx" => regs.rbx = val,
+        "rcx" | "ecx" => regs.rcx = val,
+        "rdx" | "edx" => regs.rdx = val,
+        "rsi" | "esi" => regs.rsi = val,
+        "rdi" | "edi" => regs.rdi = val,
+        "rbp" | "ebp" => regs.rbp = val,
+        "rsp" | "esp" => regs.rsp = val,
+        "r8" => regs.r8 = val,
+        "r9" => regs.r9 = val,
+        "r10" => regs.r10 = val,
+        "r11" => regs.r11 = val,
+        "r12" => regs.r12 = val,
+        "r13" => regs.r13 = val,
+        "r14" => regs.r14 = val,
+        "r15" => regs.r15 = val,
+        "rip" | "eip" => regs.rip = val,
+        "rflags" | "eflags" => regs.rflags = val,
+        "mxcsr" => regs.mxcsr = val as u32,
+        _ => {}
+    }
+}
+
+pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
+    let mode = state.mode;
+    ui.horizontal_wrapped(|ui| {
+        let tabs = [
+            (CenterTab::Disassembly, "Disassembly"),
+            (CenterTab::Functions, "Functions"),
+            (CenterTab::Decompiler, "Decompiler"),
+            (CenterTab::Cfg, "Control Flow"),
+            (CenterTab::CallGraph, "Call Graph"),
+            (CenterTab::References, "References"),
+            (CenterTab::Seh, "SEH"),
+            (CenterTab::Symbols, "Symbols"),
+            (CenterTab::Script, "Script"),
+            (CenterTab::Plugins, "Plugins"),
+            (CenterTab::Searchers, "Searchers"),
+            (CenterTab::Hex, "Hex"),
+            (CenterTab::Strings, "Strings"),
+            (CenterTab::Imports, "Imports"),
+            (CenterTab::Exports, "Exports"),
+            (CenterTab::Sections, "Sections"),
+            (CenterTab::FileInfo, "File Info & Flags"),
+            (CenterTab::Iocs, "IOCs"),
+            (CenterTab::Security, "Security & Monitors"),
+        ]
+        .into_iter()
+        .filter(|(tab, _)| tab.visible_in(mode));
+        for (tab, label) in tabs {
+            let resp = ui.selectable_value(&mut state.center_tab, tab, label);
+            state.action_targets.insert(center_tab_key(tab), resp.rect);
+            resp.context_menu(|ui| {
+                if ui.button("☆ Add tab to Favorites").clicked() {
+                    add_favorite(
+                        state,
+                        Favorite {
+                            label: format!("Tab: {label}"),
+                            action: FavoriteAction::CenterTab(tab),
+                        },
+                    );
+                    ui.close_menu();
+                }
+            });
+        }
+    });
+    if !state.center_tab.visible_in(state.mode) {
+        state.center_tab = CenterTab::Disassembly;
+    }
+    ui.separator();
+
+    match state.center_tab {
+        CenterTab::Disassembly => render_disasm_tab(ui, state),
+        CenterTab::Functions => render_functions_tab(ui, state),
+        CenterTab::Decompiler => render_decompiler_tab(ui, state),
+        CenterTab::Cfg => render_cfg_tab(ui, state),
+        CenterTab::CallGraph => render_callgraph_tab(ui, state),
+        CenterTab::References => render_refs_tab(ui, state),
+        CenterTab::Seh => render_seh_tab(ui, state),
+        CenterTab::Symbols => render_symbols_tab(ui, state),
+        CenterTab::Script => render_script_tab(ui, state),
+        CenterTab::Plugins => render_plugins_tab(ui, state),
+        CenterTab::Searchers => render_searchers_tab(ui, state),
+        CenterTab::Hex => render_hex_tab(ui, state),
+        CenterTab::Strings => render_strings_tab(ui, state),
+        CenterTab::Imports => render_imports_tab(ui, state),
+        CenterTab::Exports => render_exports_tab(ui, state),
+        CenterTab::Sections => render_sections_tab(ui, state),
+        CenterTab::FileInfo => render_file_info_tab(ui, state),
+        CenterTab::Iocs => render_iocs_tab(ui, state),
+        CenterTab::Security => render_security_tab(ui, state),
+    }
+}
+
+pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
+    let mode = state.mode;
+    ui.horizontal_wrapped(|ui| {
+        let tabs = [
+            (BottomTab::Breakpoints, "Breakpoints"),
+            (BottomTab::Watch, "Watch"),
+            (BottomTab::Coverage, "Coverage"),
+            (BottomTab::Trace, "Trace"),
+            (BottomTab::Maps, "Maps"),
+            (BottomTab::Modules, "Modules"),
+            (BottomTab::Threads, "Threads"),
+            (BottomTab::Console, "Console"),
+        ]
+        .into_iter()
+        .filter(|(tab, _)| tab.visible_in(mode));
+        for (tab, label) in tabs {
+            let resp = ui.selectable_value(&mut state.bottom_tab, tab, label);
+            state.action_targets.insert(bottom_tab_key(tab), resp.rect);
+            resp.context_menu(|ui| {
+                if ui.button("☆ Add tab to Favorites").clicked() {
+                    add_favorite(
+                        state,
+                        Favorite {
+                            label: format!("Panel: {label}"),
+                            action: FavoriteAction::BottomTab(tab),
+                        },
+                    );
+                    ui.close_menu();
+                }
+            });
+        }
+    });
+    if !state.bottom_tab.visible_in(state.mode) {
+        state.bottom_tab = BottomTab::Console;
+    }
+    ui.separator();
+
+    match state.bottom_tab {
+        BottomTab::Breakpoints => {
+            let started = std::time::Instant::now();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.bp_addr_input)
+                        .hint_text("address (e.g. 0x1400019c0)"),
+                );
+                let add_bp_resp = ui.button("Add SW Breakpoint");
+                state.action_targets.insert("btn.add_bp", add_bp_resp.rect);
+                if add_bp_resp.clicked() {
+                    if let Some(addr) = parse_hex(&state.bp_addr_input) {
+                        let started = std::time::Instant::now();
+                        let result = {
+                            let mcp = mcp_arc(state);
+                            let mut guard = lock_mcp(&mcp);
+                            guard.session.as_mut().map(|sess| {
+                                sess.breakpoints
+                                    .add_software(sess.process_handle(), addr)
+                            })
+                        };
+                        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                        let outcome = match result {
+                            Some(Ok(id)) => format!("breakpoint #{id:?} at 0x{addr:x}"),
+                            Some(Err(e)) => format!("0x{addr:x} failed: {e}"),
+                            None => format!("0x{addr:x} (no active session)"),
+                        };
+                        push_log(
+                            state,
+                            format!("add breakpoint {outcome} in {elapsed:.3} ms"),
+                        );
+                        state.bp_addr_input.clear();
+                    }
+                }
+            });
+            let breakpoints = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|sess| {
+                        sess.breakpoints
+                            .list()
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
+            let source = source_key(state);
+            log_once(
+                state,
+                "breakpoints",
+                format!("{source}|{}", breakpoints.len()),
+                format!(
+                    "got {} breakpoints in {:.3} ms",
+                    breakpoints.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for bp in breakpoints {
+                        let cond = bp
+                            .condition
+                            .as_deref()
+                            .map(|c| format!("  if {c}"))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "#{}  0x{:x}  {:?}  enabled={}  hits={}{}",
+                                bp.id, bp.address, bp.kind, bp.enabled, bp.hit_count, cond
+                            ))
+                            .monospace(),
+                        );
+                    }
+                });
+        }
+        BottomTab::Watch => {
+            let started = std::time::Instant::now();
+            let watches: Vec<(String, std::result::Result<u64, String>)> = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|sess| {
+                        sess.evaluate_watches()
+                            .into_iter()
+                            .map(|w| (w.expression, w.value))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let source = source_key(state);
+            log_once(
+                state,
+                "watch",
+                format!("{source}|{}", watches.len()),
+                format!(
+                    "evaluated {} watch expressions in {:.3} ms",
+                    watches.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.watch_input)
+                        .hint_text("expression (rax, [rsp+8], 0x401000)"),
+                );
+                if ui.button("Add").clicked() && !state.watch_input.trim().is_empty() {
+                    let text = state.watch_input.trim().to_string();
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    if let Some(sess) = guard.session.as_mut() {
+                        sess.watches.push(text.clone());
+                    }
+                    drop(guard);
+                    state.watch_input.clear();
+                    push_log(state, format!("watch added: {text}"));
+                }
+            });
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (expression, value) in watches {
+                        let val = match value {
+                            Ok(v) => format!("0x{v:x}"),
+                            Err(e) => e,
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{expression} = {val}")).monospace(),
+                        );
+                    }
+                });
+        }
+        BottomTab::Coverage => {
+            let started = std::time::Instant::now();
+            let snapshot = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| {
+                    (
+                        sess.coverage.recording,
+                        sess.coverage
+                            .hits()
+                            .iter()
+                            .take(200)
+                            .map(|(a, c)| (*a, *c))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            };
+            if let Some((recording, hits)) = snapshot {
+                let source = source_key(state);
+                log_once(
+                    state,
+                    "coverage",
+                    format!("{source}|{recording}|{}", hits.len()),
+                    format!(
+                        "got {} coverage addresses in {:.3} ms",
+                        hits.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    let label = if recording {
+                        "Stop recording"
+                    } else {
+                        "Start recording"
+                    };
+                    if ui.button(label).clicked() {
+                        let mcp = mcp_arc(state);
+                        let mut guard = lock_mcp(&mcp);
+                        if let Some(sess) = guard.session.as_mut() {
+                            sess.coverage.recording = !sess.coverage.recording;
+                        }
+                    }
+                    ui.label(format!("{} addresses observed", hits.len()));
+                });
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (addr, count) in hits {
+                            ui.label(
+                                egui::RichText::new(format!("0x{addr:x}: {count} hits")).monospace(),
+                            );
+                        }
+                    });
+            }
+        }
+        BottomTab::Trace => {
+            let started = std::time::Instant::now();
+            let snapshot = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| {
+                    (
+                        sess.trace.enabled,
+                        sess.trace
+                            .entries()
+                            .iter()
+                            .rev()
+                            .take(200)
+                            .map(|e| (e.index, e.address, e.instruction.clone()))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            };
+            if let Some((enabled, entries)) = snapshot {
+                let source = source_key(state);
+                log_once(
+                    state,
+                    "trace",
+                    format!("{source}|{enabled}|{}", entries.len()),
+                    format!(
+                        "got {} trace entries (trace {}) in {:.3} ms",
+                        entries.len(),
+                        if enabled { "on" } else { "off" },
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Enable trace").clicked() {
+                        let mcp = mcp_arc(state);
+                        let mut guard = lock_mcp(&mcp);
+                        if let Some(sess) = guard.session.as_mut() {
+                            sess.trace.enabled = true;
+                        }
+                    }
+                    if ui.button("Disable").clicked() {
+                        let mcp = mcp_arc(state);
+                        let mut guard = lock_mcp(&mcp);
+                        if let Some(sess) = guard.session.as_mut() {
+                            sess.trace.enabled = false;
+                        }
+                    }
+                    let state_label = if enabled { "on" } else { "off" };
+                    ui.label(format!("{} traced ({state_label})", entries.len()));
+                });
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (index, address, instruction) in entries {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "[{index}] 0x{address:x}  {instruction}"
+                                ))
+                                .monospace(),
+                            );
+                        }
+                    });
+            }
+        }
+        BottomTab::Maps => {
+            let started = std::time::Instant::now();
+            ui.add(egui::TextEdit::singleline(&mut state.filter_text).hint_text("Filter..."));
+            let regions = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| sess.regions.clone())
+            };
+            if let Some(regions) = regions {
+                let source = source_key(state);
+                log_once(
+                    state,
+                    "maps",
+                    format!("{source}|{}", regions.len()),
+                    format!(
+                        "got {} memory regions in {:.3} ms",
+                        regions.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ),
+                );
+                let q = state.filter_text.to_ascii_lowercase();
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for r in &regions {
+                            let line = format!(
+                                "0x{:016x}  size=0x{:x}  {}{}{}  priv={}",
+                                r.base,
+                                r.size,
+                                if r.protection.read { 'R' } else { '-' },
+                                if r.protection.write { 'W' } else { '-' },
+                                if r.protection.execute { 'X' } else { '-' },
+                                r.is_private
+                            );
+                            if q.is_empty() || line.to_ascii_lowercase().contains(&q) {
+                                ui.label(egui::RichText::new(line).monospace());
+                            }
+                        }
+                    });
+            }
+        }
+        BottomTab::Modules => {
+            let started = std::time::Instant::now();
+            ui.add(egui::TextEdit::singleline(&mut state.filter_text).hint_text("Filter..."));
+            let modules = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| sess.modules.clone())
+            };
+            if let Some(modules) = modules {
+                let source = source_key(state);
+                log_once(
+                    state,
+                    "modules",
+                    format!("{source}|{}", modules.len()),
+                    format!(
+                        "got {} modules in {:.3} ms",
+                        modules.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ),
+                );
+                let q = state.filter_text.to_ascii_lowercase();
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for m in &modules {
+                            if q.is_empty()
+                                || m.name.to_ascii_lowercase().contains(&q)
+                                || m.path.to_ascii_lowercase().contains(&q)
+                            {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "0x{:x}  0x{:x}  {:<24}  {}",
+                                        m.base,
+                                        m.base + m.size,
+                                        m.name,
+                                        m.path
+                                    ))
+                                    .monospace(),
+                                );
+                            }
+                        }
+                    });
+            }
+        }
+        BottomTab::Threads => {
+            let started = std::time::Instant::now();
+            let snapshot = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| {
+                    (
+                        sess.threads.clone(),
+                        sess.active_tid,
+                        sess.modules.clone(),
+                    )
+                })
+            };
+            if let Some((threads, active_tid, modules)) = snapshot {
+                let source = source_key(state);
+                log_once(
+                    state,
+                    "threads",
+                    format!("{source}|{}", threads.len()),
+                    format!(
+                        "got {} threads in {:.3} ms",
+                        threads.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ),
+                );
+                egui::ScrollArea::both()
+                    .id_salt("threads_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("threads_grid")
+                            .striped(true)
+                            .num_columns(7)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                for h in [
+                                    "TID",
+                                    "CURRENT",
+                                    "START",
+                                    "IP",
+                                    "TEB",
+                                    "SUSPENDED",
+                                    "MODULE",
+                                ] {
+                                    ui.label(egui::RichText::new(h).weak().small());
+                                }
+                                ui.end_row();
+                                let mut clicked: Option<Address> = None;
+                                for t in &threads {
+                                    let current = t.tid == active_tid;
+                                    ui.label(
+                                        egui::RichText::new(format!("{}", t.tid))
+                                            .monospace()
+                                            .strong()
+                                            .color(if current {
+                                                theme::ORANGE
+                                            } else {
+                                                theme::TEXT
+                                            }),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(if current { "*" } else { "" })
+                                            .monospace()
+                                            .color(theme::GREEN),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("0x{:x}", t.start_address))
+                                            .monospace()
+                                            .color(theme::MUTED),
+                                    );
+                                    if ui
+                                        .link(
+                                            egui::RichText::new(format!(
+                                                "0x{:x}",
+                                                t.instruction_pointer
+                                            ))
+                                            .monospace()
+                                            .color(theme::CYAN),
+                                        )
+                                        .clicked()
+                                    {
+                                        clicked = Some(t.instruction_pointer);
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!("0x{:x}", t.teb_address))
+                                            .monospace()
+                                            .color(theme::MUTED),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(if t.suspended { "yes" } else { "no" })
+                                            .monospace()
+                                            .color(if t.suspended {
+                                                theme::YELLOW
+                                            } else {
+                                                theme::GREEN
+                                            }),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(module_label(
+                                            &modules,
+                                            t.instruction_pointer,
+                                        ))
+                                        .monospace()
+                                        .color(theme::YELLOW),
+                                    );
+                                    ui.end_row();
+                                }
+                                if let Some(addr) = clicked {
+                                    navigate_to(state, addr);
+                                    state.center_tab = CenterTab::Disassembly;
+                                }
+                            });
+                    });
+            }
+        }
+        BottomTab::Console => {
+            ui.horizontal(|ui| {
+                if ui.button("Clear Console").clicked() {
+                    state.console_log.clear();
+                }
+                ui.label(
+                    egui::RichText::new(format!("{} lines", state.console_log.len()))
+                        .weak()
+                        .small(),
+                );
+            });
+            egui::ScrollArea::both()
+                .id_salt("console_log_scroll")
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    for line in &state.console_log {
+                        ui.label(egui::RichText::new(line).monospace());
+                    }
+                });
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.console_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("debug command (regs, si, so, c, stack, bt, e dbg.trace=true)..."),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let cmd = state.console_input.trim().to_string();
+                    if !cmd.is_empty() {
+                        execute_console_cmd(state, &cmd);
+                    }
+                    state.console_input.clear();
+                }
+            });
+        }
+    }
+}
+
+

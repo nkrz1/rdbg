@@ -136,3 +136,158 @@ fn patch_target_api(process: HANDLE, address: Address, stub: &[u8]) -> Result<Ve
     ffi::write_memory_forced(process, address, stub)?;
     Ok(orig)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_file(bytes: &[u8]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "rdbg_guard_test_{}_{}.dll",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn module(name: &str, path: &PathBuf) -> ModuleInfo {
+        ModuleInfo {
+            name: name.into(),
+            path: path.to_string_lossy().into_owned(),
+            base: 0x14000_0000,
+            size: 0x1000,
+            entry_point: 0x14000_1000,
+        }
+    }
+
+    fn status(
+        api: &str,
+        address: Option<Address>,
+        applied: bool,
+        size: usize,
+        reason: &str,
+    ) -> ApiGuardStatus {
+        ApiGuardStatus {
+            api: api.into(),
+            address,
+            applied,
+            size,
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn format_guard_report_lines_contains_summary_and_applied_line() {
+        let report = ApiGuardReport {
+            ok: true,
+            target_pid: 1234,
+            scope: "selected engine target only".into(),
+            applied: 1,
+            patches: vec![status("NtShutdownSystem", Some(0x140001000), true, 6, "ok")],
+        };
+        let lines = format_guard_report_lines(&report);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("1/1 applied"));
+        assert!(lines[0].contains("pid 1234"));
+        assert!(lines[0].contains("selected engine target only"));
+        assert_eq!(lines[1], "  NtShutdownSystem @ 0x140001000: applied (6 bytes)");
+    }
+
+    #[test]
+    fn format_guard_report_lines_formats_not_applied_with_address() {
+        let report = ApiGuardReport {
+            ok: true,
+            target_pid: 7,
+            scope: "scope".into(),
+            applied: 0,
+            patches: vec![status("NtRaiseHardError", Some(0x1000), false, 0, "patch failed")],
+        };
+        let lines = format_guard_report_lines(&report);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("0/1 applied"));
+        assert_eq!(lines[1], "  NtRaiseHardError @ 0x1000: not applied (patch failed)");
+    }
+
+    #[test]
+    fn format_guard_report_lines_formats_not_applied_without_address() {
+        let report = ApiGuardReport {
+            ok: false,
+            target_pid: 9,
+            scope: "scope".into(),
+            applied: 0,
+            patches: vec![status("ExitWindowsEx", None, false, 0, "module or export unavailable")],
+        };
+        let lines = format_guard_report_lines(&report);
+        assert_eq!(
+            lines[1],
+            "  ExitWindowsEx: not applied (module or export unavailable)"
+        );
+    }
+
+    #[test]
+    fn format_guard_report_lines_handles_empty_patches() {
+        let report = ApiGuardReport {
+            ok: true,
+            target_pid: 1,
+            scope: "scope".into(),
+            applied: 0,
+            patches: Vec::new(),
+        };
+        let lines = format_guard_report_lines(&report);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("anti-BSOD guards: 0/0 applied"));
+    }
+
+    #[test]
+    fn resolve_module_export_returns_none_for_unknown_module() {
+        let modules = Vec::new();
+        assert_eq!(resolve_module_export(&modules, "ntdll.dll", "NtClose"), None);
+    }
+
+    #[test]
+    fn resolve_module_export_returns_none_when_path_unreadable() {
+        let modules = vec![ModuleInfo {
+            name: "ntdll.dll".into(),
+            path: "Z:\\rdbg_missing_module_12345.dll".into(),
+            base: 0x1000,
+            size: 0x100,
+            entry_point: 0x1000,
+        }];
+        assert_eq!(resolve_module_export(&modules, "ntdll.dll", "NtClose"), None);
+    }
+
+    #[test]
+    fn resolve_module_export_returns_none_for_invalid_pe_file() {
+        let path = temp_file(b"not a portable executable");
+        let modules = vec![module("ntdll.dll", &path)];
+        assert_eq!(resolve_module_export(&modules, "ntdll.dll", "NtClose"), None);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn resolve_module_export_matches_module_name_case_insensitively() {
+        let path = temp_file(b"not a portable executable");
+        let modules = vec![module("NTDLL.DLL", &path)];
+        assert_eq!(resolve_module_export(&modules, "ntdll.dll", "NtClose"), None);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn api_guard_report_and_status_are_comparable_cloneable() {
+        let report = ApiGuardReport {
+            ok: true,
+            target_pid: 42,
+            scope: "s".into(),
+            applied: 0,
+            patches: vec![status("a", Some(1), true, 3, "r")],
+        };
+        let clone = report.clone();
+        assert_eq!(report, clone);
+        assert_ne!(report.patches[0].api, "b");
+    }
+}

@@ -1,0 +1,195 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use rdbg_core::{parse_hex_u64 as parse_hex, Address, Arch, MemorySource, ModuleInfo};
+use rdbg_decompiler::decompile_pseudocode;
+use rdbg_disasm::{
+    build_call_graph, build_cfg, collect_xrefs, disassemble_from, search_ascii, search_assembly,
+    search_code_refs_in_source, search_hex, search_magic, search_rop_gadgets, search_value,
+    search_wide, InsnFlow,
+};
+use rdbg_pe::{extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer};
+use rdbg_pe::export_1337;
+use rdbg_win32::{
+    apply_anti_bsod_guards, apply_reversible_threat_patch, build_sslkeylogfile_env,
+    format_guard_report_lines, inspect_input_state, parse_coverage_action, parse_patch_action,
+    parse_trace_action, revert_anti_bsod_guards, revert_threat_patch, scan_live_injection,
+    scan_memory_threats, AppliedGuard, AppliedThreatPatch, CoverageAction, DebugSession,
+    PatchAction, TraceAction,
+};
+use serde_json::{json, Value};
+
+use crate::activity::{summarize_text, ActivityFeed};
+use crate::protocol::{mcp_tool_result, McpToolDef};
+mod dispatch;
+mod dispatch_analysis;
+mod dispatch_debug;
+mod dispatch_patch;
+mod dispatch_pe;
+mod dispatch_runtime;
+mod schema;
+mod state;
+
+pub use dispatch::call_tool;
+pub use schema::list_tools;
+pub use state::{
+    address_translation, apply_address_translation, discover_pe_functions, pe_static_address,
+    resolve_function_name, FunctionInfo, McpEngineState,
+};
+
+pub(crate) use dispatch_analysis::*;
+pub(crate) use dispatch_debug::*;
+pub(crate) use dispatch_patch::*;
+pub(crate) use dispatch_pe::*;
+pub(crate) use dispatch_runtime::*;
+pub(crate) use state::*;
+
+pub(crate) fn load_pe(state: &mut McpEngineState, path: &str) -> std::result::Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let pe = PeImage::parse(bytes).map_err(|e| e.to_string())?;
+    state.pe = Some(pe);
+    state.pe_path = Some(path.to_string());
+    Ok(())
+}
+
+fn ensure_pe_from_args(state: &mut McpEngineState, args: &Value) -> std::result::Result<(), String> {
+    if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+        if state.pe_path.as_deref() != Some(path) {
+            load_pe(state, path)?;
+        }
+    }
+    Ok(())
+}
+
+fn active_source<'a>(
+    state: &'a McpEngineState,
+) -> std::result::Result<(Box<dyn MemorySource + 'a>, Arch, Address), String> {
+    if let Some(sess) = &state.session {
+        let rip = sess.registers().map(|r| r.rip).unwrap_or(0);
+        return Ok((Box::new(sess.memory()), Arch::X64, rip));
+    }
+    if let Some(pe) = &state.pe {
+        let ep = pe.info.image_base + pe.info.entry_point_rva as u64;
+        return Ok((Box::new(pe.clone()), pe.info.arch, ep));
+    }
+    Err("no PE or debug session loaded".into())
+}
+
+fn req_str<'a>(args: &'a Value, key: &str) -> std::result::Result<&'a str, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("missing string parameter '{key}'"))
+}
+
+fn resolve_breakpoint_ids(
+    sess: &DebugSession,
+    args: &Value,
+) -> std::result::Result<Vec<u32>, String> {
+    if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
+        return Ok(vec![id as u32]);
+    }
+    if let Some(addr) = args.get("address").and_then(|v| v.as_str()).and_then(parse_hex) {
+        let ids = sess.breakpoints.ids_for_address(addr);
+        if ids.is_empty() {
+            return Err(format!("no breakpoint at 0x{addr:x}"));
+        }
+        return Ok(ids);
+    }
+    Err("missing id or address".into())
+}
+
+fn parse_hex_bytes(s: &str) -> std::result::Result<Vec<u8>, String> {
+    let clean: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .collect();
+    if clean.len() % 2 != 0 {
+        return Err("odd number of hex digits".into());
+    }
+    (0..clean.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| format!("invalid hex byte: {e}"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hex_bytes_accepts_plain_hex() {
+        assert_eq!(parse_hex_bytes("90cc").unwrap(), vec![0x90, 0xCC]);
+    }
+
+    #[test]
+    fn parse_hex_bytes_ignores_spaces_and_commas() {
+        assert_eq!(parse_hex_bytes("90 CC, 0f").unwrap(), vec![0x90, 0xCC, 0x0F]);
+    }
+
+    #[test]
+    fn parse_hex_bytes_empty_input_is_empty() {
+        assert_eq!(parse_hex_bytes("  ").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn parse_hex_bytes_rejects_odd_length() {
+        assert_eq!(parse_hex_bytes("abc").unwrap_err(), "odd number of hex digits");
+    }
+
+    #[test]
+    fn parse_hex_bytes_rejects_invalid_characters() {
+        let err = parse_hex_bytes("zz").unwrap_err();
+        assert!(err.starts_with("invalid hex byte:"));
+    }
+
+    #[test]
+    fn req_str_returns_string_argument() {
+        let args = json!({"path":"file.exe"});
+        assert_eq!(req_str(&args, "path").unwrap(), "file.exe");
+    }
+
+    #[test]
+    fn req_str_errors_on_missing_or_non_string() {
+        let args = json!({"limit":3});
+        assert_eq!(req_str(&args, "path").unwrap_err(), "missing string parameter 'path'");
+        assert_eq!(req_str(&args, "limit").unwrap_err(), "missing string parameter 'limit'");
+    }
+
+    #[test]
+    fn ensure_pe_from_args_without_path_is_noop() {
+        let mut state = McpEngineState::default();
+        assert!(ensure_pe_from_args(&mut state, &json!({})).is_ok());
+        assert!(state.pe.is_none());
+    }
+
+    #[test]
+    fn ensure_pe_from_args_reports_unreadable_file() {
+        let mut state = McpEngineState::default();
+        let missing = std::env::temp_dir().join("rdbg_mcp_missing_pe_file.exe");
+        let err = ensure_pe_from_args(&mut state, &json!({"path": missing.to_string_lossy()}))
+            .unwrap_err();
+        assert!(!err.is_empty());
+        assert!(state.pe.is_none());
+    }
+
+    #[test]
+    fn load_pe_rejects_invalid_file() {
+        let mut state = McpEngineState::default();
+        let path = std::env::temp_dir().join(format!("rdbg_mcp_bad_{}.bin", std::process::id()));
+        fs::write(&path, b"not a pe").unwrap();
+        let result = load_pe(&mut state, &path.to_string_lossy());
+        let _ = fs::remove_file(&path);
+        assert!(result.is_err());
+        assert!(state.pe.is_none());
+    }
+
+    #[test]
+    fn active_source_without_pe_or_session_fails() {
+        let state = McpEngineState::default();
+        let err = active_source(&state).err().unwrap();
+        assert_eq!(err, "no PE or debug session loaded");
+    }
+}

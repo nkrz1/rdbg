@@ -14,8 +14,8 @@
 
 ### `rdbg-core`
 - Canonical `Address` (`u64`), `Arch` (`X86`, `X64`), `RegisterState`, `ThreadInfo`, `ModuleInfo`, `MemoryRegion`.
-- `DebugEvent` and `StopReason` enums.
-- `Breakpoint` models (Software, Hardware, Memory, Exception, DLL Load).
+- `StopReason` enum (events, exceptions, DLL load/unload, thread create/exit, debug strings).
+- `Breakpoint` models (Software, Hardware, Memory).
 - `PatchRecord` and `.1337` patch representation.
 - Unified `Result<T>` and `RdbgError`.
 
@@ -32,9 +32,9 @@
 - Search engine: byte/wildcard hex, ASCII/wide strings, assembly patterns, immediate values, magic constants, and instruction sequences.
 
 ### `rdbg-decompiler`
-- Lifts decoded x86/x64 instructions into a typed Three-Address Code (TAC) / SSA-friendly Intermediate Representation (IR).
-- Performs dead-code elimination, copy propagation, and flag simplification.
-- Recovers high-level control flow (`if/else`, `while`, `for`, `switch`) and emits C-like pseudocode.
+- Drives the native x86/x64 decompiler engine (`decompiler/rdbg_decomp.exe`) through a persistent text-protocol process, with embedded Sleigh languages and no Java or Ghidra installation.
+- Builds a flat memory image from `MemorySource` so decompilation works on static PE files and live process memory.
+- Parses PDB 7.00 files internally (MSF/DBI/TPI) to load symbols and types.
 
 ### `rdbg-win32`
 - Dedicated debug loop thread driving `CreateProcessW` / `DebugActiveProcess` and `WaitForDebugEventEx`.
@@ -45,6 +45,6 @@
 - `.1337` patch importer/exporter.
 - Per-target API safety guards (Anti-BSOD), Live Injection Monitor, Memory Threats inspector, MessageBox tracer, Input/Focus tracer, and `SSLKEYLOGFILE` session setup.
 
-### `rdbg-cli` (and future `rdbg-gui`)
+### `rdbg-cli` and `rdbg-gui`
 - Interactive REPL/console and command dispatcher over the engine.
 - Future `egui`/`eframe` desktop workbench with docked panels (Disassembly, Decompiler, CFG, Hex, Registers, Stack, Breakpoints, Threads, Modules, Maps, Watch, Coverage, Trace, Console).

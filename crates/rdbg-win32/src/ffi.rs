@@ -34,8 +34,8 @@ use windows_sys::Win32::Security::{
     TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread, ResumeThread,
-    SuspendThread, TerminateProcess, CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS,
+    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread, TerminateProcess,
+    CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS,
     PROCESS_ALL_ACCESS, PROCESS_INFORMATION, STARTUPINFOW, THREAD_ALL_ACCESS,
 };
 
@@ -394,32 +394,6 @@ pub fn set_thread_registers(tid: u32, regs: &RegisterState) -> Result<()> {
     let mut ctx = get_thread_context(tid)?;
     apply_registers_to_context(regs, &mut ctx);
     set_thread_context(tid, &ctx)
-}
-
-pub fn suspend_thread(tid: u32) -> Result<u32> {
-    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
-    if th.is_null() {
-        return Err(last_os_error("OpenThread"));
-    }
-    let prev = unsafe { SuspendThread(th) };
-    close_handle(th);
-    if prev == u32::MAX {
-        return Err(last_os_error("SuspendThread"));
-    }
-    Ok(prev)
-}
-
-pub fn resume_thread(tid: u32) -> Result<u32> {
-    let th = unsafe { OpenThread(THREAD_ALL_ACCESS, FALSE, tid) };
-    if th.is_null() {
-        return Err(last_os_error("OpenThread"));
-    }
-    let prev = unsafe { ResumeThread(th) };
-    close_handle(th);
-    if prev == u32::MAX {
-        return Err(last_os_error("ResumeThread"));
-    }
-    Ok(prev)
 }
 
 pub fn write_minidump(process: HANDLE, pid: u32, out_path: &Path, full_memory: bool) -> Result<()> {

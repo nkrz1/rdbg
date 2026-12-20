@@ -549,3 +549,128 @@ fn render_interface_tab(ui: &mut egui::Ui, draft: &mut Settings) {
         ui.checkbox(value, label);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_disasm_settings() -> Settings {
+        let mut settings = Settings::default();
+        settings.disassembler.argument_spaces = false;
+        settings.disassembler.tab_between_mnemonic_and_args = false;
+        settings
+    }
+
+    #[test]
+    fn default_settings_match_documented_values() {
+        let settings = Settings::default();
+        assert!(settings.events.user_dll_load);
+        assert!(!settings.events.thread_create);
+        assert!(!settings.engine.undecorate_symbols);
+        assert!(settings.engine.activate_debug_privileges);
+        assert_eq!(settings.engine.max_trace_count, 50_000);
+        assert!(settings.exceptions.filters.is_empty());
+        assert_eq!(settings.exceptions.break_mode, ExceptionBreakMode::FirstChance);
+        assert_eq!(settings.exceptions.handled_by, ExceptionHandler::Debugger);
+        assert!(settings.disassembler.argument_spaces);
+        assert!(settings.disassembler.tab_between_mnemonic_and_args);
+        assert!(!settings.disassembler.hide_pointer_sizes);
+        assert_eq!(settings.disassembler.max_module_name_size, -1);
+        assert_eq!(settings.interface, InterfaceSettings::default());
+    }
+
+    #[test]
+    fn settings_tab_default_is_events() {
+        assert_eq!(SettingsTab::default(), SettingsTab::Events);
+    }
+
+    #[test]
+    fn settings_serialize_deserialize_roundtrip() {
+        let mut settings = Settings::default();
+        settings.events.debug_strings = true;
+        settings.engine.max_trace_count = 1234;
+        settings.exceptions.filters = vec![String::from("0xC0000005"), String::from("First-chance ignored")];
+        settings.exceptions.break_mode = ExceptionBreakMode::SecondChance;
+        settings.exceptions.handled_by = ExceptionHandler::Debuggee;
+        settings.disassembler.hex_notation = HexNotation::Uppercase;
+        settings.interface.disable_icons = true;
+        let text = serde_json::to_string(&settings).expect("serialize");
+        let decoded: Settings = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded, settings);
+    }
+
+    #[test]
+    fn settings_partial_json_fills_missing_fields_from_defaults() {
+        let decoded: Settings = serde_json::from_str("{\"engine\":{\"max_trace_count\":99}}").expect("partial");
+        assert_eq!(decoded.engine.max_trace_count, 99);
+        assert!(decoded.engine.activate_debug_privileges);
+        assert!(decoded.events.user_dll_load);
+        assert_eq!(decoded.disassembler.hex_notation, HexNotation::None);
+    }
+
+    #[test]
+    fn parse_exception_filters_handles_marker_and_ranges() {
+        let filters = vec![
+            String::from("First-chance ignored"),
+            String::from("0xC0000005"),
+            String::from("0x1000-0x2000"),
+            String::from("0x3000-0x2500"),
+            String::from(""),
+            String::from("invalid"),
+        ];
+        let (ignore_first, ranges) = parse_exception_filters(&filters);
+        assert!(ignore_first);
+        assert_eq!(ranges, vec![(0xC000_0005, 0xC000_0005), (0x1000, 0x2000), (0x2500, 0x3000)]);
+    }
+
+    #[test]
+    fn parse_exception_filters_without_marker() {
+        let (ignore_first, ranges) = parse_exception_filters(&[String::from("0x80000001")]);
+        assert!(!ignore_first);
+        assert_eq!(ranges, vec![(0x8000_0001, 0x8000_0001)]);
+    }
+
+    #[test]
+    fn format_disasm_text_removes_pointer_sizes() {
+        let mut settings = plain_disasm_settings();
+        settings.disassembler.hide_pointer_sizes = true;
+        let out = format_disasm_text("mov rax, qword ptr [rcx]", &settings);
+        assert_eq!(out, "mov rax,[rcx]");
+    }
+
+    #[test]
+    fn format_disasm_text_argument_spacing_toggle() {
+        let mut spaced = plain_disasm_settings();
+        spaced.disassembler.argument_spaces = true;
+        assert_eq!(format_disasm_text("mov rax,rcx", &spaced), "mov rax, rcx");
+        let tight = plain_disasm_settings();
+        assert_eq!(format_disasm_text("mov rax, rcx", &tight), "mov rax,rcx");
+    }
+
+    #[test]
+    fn format_disasm_text_tab_between_mnemonic_and_args() {
+        let mut settings = plain_disasm_settings();
+        settings.disassembler.tab_between_mnemonic_and_args = true;
+        assert_eq!(format_disasm_text("push rbp", &settings), "push    rbp");
+    }
+
+    #[test]
+    fn format_disasm_text_memory_spaces() {
+        let mut settings = plain_disasm_settings();
+        settings.disassembler.memory_spaces = true;
+        assert_eq!(format_disasm_text("mov rax,fs:[0x30]", &settings), "mov rax,fs : [0x30]");
+    }
+
+    #[test]
+    fn format_disasm_text_uppercase_and_hex_notation() {
+        let mut settings = plain_disasm_settings();
+        settings.disassembler.uppercase = true;
+        assert_eq!(format_disasm_text("mov rax, rcx", &settings), "MOV RAX,RCX");
+        let mut lower = plain_disasm_settings();
+        lower.disassembler.hex_notation = HexNotation::Lowercase;
+        assert_eq!(format_disasm_text("MOV EAX, 0XFF", &lower), "mov eax,0xff");
+        let mut upper = plain_disasm_settings();
+        upper.disassembler.hex_notation = HexNotation::Uppercase;
+        assert_eq!(format_disasm_text("mov eax, 0xff", &upper), "MOV EAX,0XFF");
+    }
+}

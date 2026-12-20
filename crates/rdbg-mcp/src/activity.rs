@@ -131,3 +131,126 @@ fn format_value(value: &Value) -> String {
         other => other.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn begin_starts_running_entry_with_formatted_args() {
+        let feed = ActivityFeed::default();
+        let seq = feed.begin("pe_info", &json!({"path":"a.exe","limit":5}));
+        assert_eq!(seq, 1);
+        assert!(feed.is_running());
+        let entries = feed.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].tool, "pe_info");
+        assert_eq!(entries[0].status, ActivityStatus::Running);
+        assert!(entries[0].finished_at.is_none());
+        assert!(entries[0].args_text.contains("path=a.exe"));
+        assert!(entries[0].args_text.contains("limit=5"));
+    }
+
+    #[test]
+    fn begin_handles_null_and_scalar_args() {
+        let feed = ActivityFeed::default();
+        feed.begin("a", &Value::Null);
+        feed.begin("b", &json!("plain"));
+        feed.begin("c", &json!([1, 2]));
+        let entries = feed.entries();
+        assert_eq!(entries[0].args_text, "");
+        assert_eq!(entries[1].args_text, "plain");
+        assert_eq!(entries[2].args_text, "[1,2]");
+    }
+
+    #[test]
+    fn finish_marks_done_with_summary() {
+        let feed = ActivityFeed::default();
+        let seq = feed.begin("disassemble", &json!({}));
+        feed.finish(seq, false, "ok".into());
+        let entries = feed.entries();
+        assert_eq!(entries[0].status, ActivityStatus::Done);
+        assert_eq!(entries[0].summary, "ok");
+        assert!(entries[0].finished_at.is_some());
+        assert!(!feed.is_running());
+    }
+
+    #[test]
+    fn finish_marks_error() {
+        let feed = ActivityFeed::default();
+        let seq = feed.begin("cfg", &json!({}));
+        feed.finish(seq, true, "failed".into());
+        let entries = feed.entries();
+        assert_eq!(entries[0].status, ActivityStatus::Error);
+        assert_eq!(entries[0].summary, "failed");
+        assert!(!feed.is_running());
+    }
+
+    #[test]
+    fn finish_unknown_sequence_changes_nothing() {
+        let feed = ActivityFeed::default();
+        feed.begin("x", &json!({}));
+        feed.finish(999, false, "nope".into());
+        let entries = feed.entries();
+        assert_eq!(entries[0].status, ActivityStatus::Running);
+        assert!(entries[0].summary.is_empty());
+    }
+
+    #[test]
+    fn sequence_increments_and_last_sequence_tracks_it() {
+        let feed = ActivityFeed::default();
+        assert_eq!(feed.last_sequence(), 0);
+        assert_eq!(feed.begin("a", &json!({})), 1);
+        assert_eq!(feed.begin("b", &json!({})), 2);
+        assert_eq!(feed.last_sequence(), 2);
+    }
+
+    #[test]
+    fn remove_after_keeps_older_entries() {
+        let feed = ActivityFeed::default();
+        let s1 = feed.begin("a", &json!({}));
+        feed.begin("b", &json!({}));
+        feed.begin("c", &json!({}));
+        feed.remove_after(s1);
+        let entries = feed.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].sequence, s1);
+        assert_eq!(feed.last_sequence(), 3);
+    }
+
+    #[test]
+    fn feed_caps_entries_at_max_limit() {
+        let feed = ActivityFeed::default();
+        for i in 0..(MAX_ENTRIES + 5) {
+            feed.begin("tool", &json!({"i": i}));
+        }
+        let entries = feed.entries();
+        assert_eq!(entries.len(), MAX_ENTRIES);
+        assert_eq!(entries[0].sequence, 6);
+        assert_eq!(entries[MAX_ENTRIES - 1].sequence, MAX_ENTRIES as u64 + 5);
+    }
+
+    #[test]
+    fn summarize_joins_non_empty_trimmed_lines() {
+        let summary = summarize_text("  line1 \n\n  line2\n", 100);
+        assert_eq!(summary, "line1 | line2");
+    }
+
+    #[test]
+    fn summarize_truncates_and_appends_ellipsis() {
+        let summary = summarize_text("abcdef", 3);
+        assert_eq!(summary, "abc...");
+    }
+
+    #[test]
+    fn summarize_exact_limit_has_no_ellipsis() {
+        let summary = summarize_text("abc", 3);
+        assert_eq!(summary, "abc");
+    }
+
+    #[test]
+    fn summarize_empty_input_returns_empty() {
+        assert_eq!(summarize_text("\n  \n", 10), "");
+    }
+}

@@ -194,3 +194,132 @@ pub fn create_plugin_file(name: &str) -> io::Result<PathBuf> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static CWD_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TempCwd {
+        original: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl TempCwd {
+        fn enter(name: &str) -> Self {
+            let original = std::env::current_dir().expect("cwd");
+            let dir = std::env::temp_dir().join(format!("rdbg_gui_{name}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("temp dir");
+            std::env::set_current_dir(&dir).expect("enter temp dir");
+            Self { original, dir }
+        }
+    }
+
+    impl Drop for TempCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.original);
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn parse_plugin_reads_metadata_and_default_script() {
+        let source = String::from(
+            "@name Demo\n@version 2.5\n@description Sample plugin\n@disabled false\n// comment\n# other\n@script\nlog ready\nlog done\n",
+        );
+        let plugin = parse_plugin(PathBuf::from("demo.rdbg"), source.clone());
+        assert_eq!(plugin.name, "Demo");
+        assert_eq!(plugin.version, "2.5");
+        assert_eq!(plugin.description, "Sample plugin");
+        assert!(!plugin.disabled);
+        assert_eq!(plugin.default_script, "log ready\nlog done");
+        assert!(plugin.actions.is_empty());
+        assert_eq!(plugin.source, source);
+    }
+
+    #[test]
+    fn parse_plugin_collects_actions_and_default_tail() {
+        let source = String::from(
+            "@name Demo\n@action First\ntab hex\nsearch ascii \"x\"\n@action Second\ndecompile\n@script\nlog loaded\n",
+        );
+        let plugin = parse_plugin(PathBuf::from("demo.rdbg"), source);
+        assert_eq!(plugin.actions.len(), 2);
+        assert_eq!(plugin.actions[0].label, "First");
+        assert_eq!(plugin.actions[0].script, "tab hex\nsearch ascii \"x\"");
+        assert_eq!(plugin.actions[1].label, "Second");
+        assert_eq!(plugin.actions[1].script, "decompile");
+        assert_eq!(plugin.default_script, "log loaded");
+    }
+
+    #[test]
+    fn parse_plugin_uses_file_stem_and_defaults() {
+        let plugin = parse_plugin(PathBuf::from("dir/tools.rdbg"), String::from("log hi\n"));
+        assert_eq!(plugin.name, "tools");
+        assert_eq!(plugin.version, "1.0");
+        assert!(plugin.description.is_empty());
+        assert!(!plugin.disabled);
+        assert_eq!(plugin.default_script, "log hi");
+    }
+
+    #[test]
+    fn parse_plugin_disabled_flag_is_case_insensitive() {
+        let enabled = parse_plugin(PathBuf::from("a.rdbg"), String::from("@disabled false\n"));
+        let disabled = parse_plugin(PathBuf::from("a.rdbg"), String::from("@disabled TRUE\n"));
+        assert!(!enabled.disabled);
+        assert!(disabled.disabled);
+    }
+
+    #[test]
+    fn source_with_disabled_replaces_existing_line() {
+        let source = "@name Demo\n@disabled false\n@script\nlog hi\n";
+        let updated = source_with_disabled(source, true);
+        assert!(updated.contains("@disabled true"));
+        assert!(!updated.contains("@disabled false"));
+        assert!(updated.ends_with('\n'));
+    }
+
+    #[test]
+    fn source_with_disabled_appends_when_missing() {
+        let source = "@name Demo\n@script\nlog hi";
+        let updated = source_with_disabled(source, false);
+        assert_eq!(updated, "@name Demo\n@script\nlog hi\n@disabled false\n");
+    }
+
+    #[test]
+    fn save_plugin_writes_source_to_disk() {
+        let dir = std::env::temp_dir().join(format!("rdbg_gui_save_plugin_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("nested").join("demo.rdbg");
+        let plugin = Plugin {
+            name: String::from("Demo"),
+            version: String::from("1.0"),
+            description: String::new(),
+            disabled: false,
+            path: path.clone(),
+            source: String::from("@name Demo\n"),
+            default_script: String::new(),
+            actions: Vec::new(),
+        };
+        save_plugin(&plugin).expect("save plugin");
+        assert_eq!(fs::read_to_string(&path).expect("read plugin"), "@name Demo\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_plugin_file_allocates_unique_names() {
+        let _lock = CWD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _cwd = TempCwd::enter("create_plugin");
+        let first = create_plugin_file("alpha").expect("first plugin");
+        let second = create_plugin_file("alpha").expect("second plugin");
+        assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("alpha.rdbg"));
+        assert_eq!(second.file_name().and_then(|n| n.to_str()), Some("alpha_2.rdbg"));
+        let source = fs::read_to_string(&second).expect("read created plugin");
+        let plugin = parse_plugin(second, source);
+        assert_eq!(plugin.name, "alpha");
+        assert_eq!(plugin.actions.len(), 1);
+        assert_eq!(plugin.actions[0].label, "Status");
+    }
+}

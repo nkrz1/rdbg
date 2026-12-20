@@ -19,3 +19,16 @@ impl GuiMode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_mode_labels_and_titles_match_mode() {
+        assert_eq!(GuiMode::Static.label(), "static");
+        assert_eq!(GuiMode::Runtime.label(), "runtime");
+        assert!(GuiMode::Static.window_title().contains("Static"));
+        assert!(GuiMode::Runtime.window_title().contains("Runtime"));
+    }
+}

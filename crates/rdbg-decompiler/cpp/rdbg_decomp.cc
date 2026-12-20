@@ -98,11 +98,6 @@ static std::vector<uint8_t> read_file_bytes(const std::string &path) {
   return buf;
 }
 
-static bool dir_has_ldefs(const std::string &dir) {
-  std::ifstream probe(dir + "/x86.ldefs", std::ios::binary);
-  return probe.good();
-}
-
 static std::string extract_embedded_languages() {
   const char *tmp = std::getenv("TEMP");
   if (tmp == nullptr || tmp[0] == '\0') tmp = std::getenv("TMP");
@@ -126,16 +121,9 @@ static std::string extract_embedded_languages() {
   return dir;
 }
 
-static std::string resolve_languages_dir(int argc, char **argv) {
-  if (argc >= 2 && argv[1] != nullptr && argv[1][0] != '\0' && dir_has_ldefs(argv[1])) {
-    return std::string(argv[1]);
-  }
-  return extract_embedded_languages();
-}
-
-int main(int argc, char **argv) {
+int main() {
   std::vector<std::string> paths;
-  paths.push_back(resolve_languages_dir(argc, argv));
+  paths.push_back(extract_embedded_languages());
   startDecompilerLibrary(paths);
 
   Architecture *conf = nullptr;
@@ -171,19 +159,6 @@ int main(int argc, char **argv) {
         conf->init(store);
         conf->print->setMarkup(false);
         conf->print->setOutputStream(&std::cout);
-        std::cout << "<<<RDBG_OK>>>\n<<<RDBG_END>>>\n" << std::flush;
-      } else if (cmd == "SYM") {
-        if (conf == nullptr) {
-          throw LowlevelError("no architecture loaded");
-        }
-        std::string addr_str, name;
-        iss >> addr_str >> name;
-        uintb addr_val = parse_hex_u64(addr_str);
-        Address addr(conf->getDefaultCodeSpace(), addr_val);
-        Scope *global = conf->symboltab->getGlobalScope();
-        if (global->queryFunction(addr) == nullptr) {
-          global->addFunction(addr, name);
-        }
         std::cout << "<<<RDBG_OK>>>\n<<<RDBG_END>>>\n" << std::flush;
       } else if (cmd == "DECOMPILE") {
         if (conf == nullptr) {

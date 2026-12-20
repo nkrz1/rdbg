@@ -1,0 +1,311 @@
+use super::*;
+
+pub fn list_tools() -> Vec<McpToolDef> {
+    vec![
+        tool("pe_open", "Load a static PE32/PE32+ file", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        })),
+        tool("pe_info", "Get PE file metadata, flags, and sections", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        })),
+        tool("pe_imports", "List PE imported DLLs and functions", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        })),
+        tool("pe_exports", "List PE exported functions", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "limit": { "type": "integer" } }
+        })),
+        tool("pe_strings", "Extract ASCII and UTF-16LE strings", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "min_len": { "type": "integer" }, "limit": { "type": "integer" } }
+        })),
+        tool("pe_iocs", "Extract IOCs (URLs, IPs, domains, paths, registry)", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        })),
+        tool("disassemble", "Disassemble x86/x64 instructions (static PE or live process)", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" }, "count": { "type": "integer" } }
+        })),
+        tool("decompile", "Decompile function at address to C-like pseudocode", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" }, "name": { "type": "string" } }
+        })),
+        tool("cfg", "Build Control Flow Graph blocks and edges", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" } }
+        })),
+        tool("search", "Search static PE or live memory (ascii, wide, hex, asm, rop, value, magic, coderefs)", json!({
+            "type": "object",
+            "properties": { "mode": { "type": "string" }, "query": { "type": "string" } },
+            "required": ["mode"]
+        })),
+        tool("patch_apply_1337", "Apply a .1337 patch to a static PE and write output", json!({
+            "type": "object",
+            "properties": {
+                "pe_path": { "type": "string" },
+                "patch_path": { "type": "string" },
+                "out_path": { "type": "string" }
+            },
+            "required": ["pe_path", "patch_path", "out_path"]
+        })),
+        tool("debug_launch", "Launch an executable under the native Win32 debugger", json!({
+            "type": "object",
+            "properties": {
+                "exe_path": { "type": "string" },
+                "args": { "type": "string" },
+                "tls_keylog": { "type": "boolean" }
+            },
+            "required": ["exe_path"]
+        })),
+        tool("debug_attach", "Attach the debugger to a running PID", json!({
+            "type": "object",
+            "properties": { "pid": { "type": "integer" } },
+            "required": ["pid"]
+        })),
+        tool("debug_control", "Control execution: continue, step_into, step_over, step_out, step_back, until_return, until_syscall, run_to_user_code, run_to_cursor, refresh, restart, detach, stop", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" }, "address": { "type": "string" } },
+            "required": ["action"]
+        })),
+        tool("debug_state", "Inspect live registers, callstack, stack, modules, threads, maps, or breakpoints", json!({
+            "type": "object",
+            "properties": { "view": { "type": "string" } },
+            "required": ["view"]
+        })),
+        tool("debug_bp_add", "Set a breakpoint at hex address (kind: software, hardware, memory)", json!({
+            "type": "object",
+            "properties": {
+                "address": { "type": "string" },
+                "kind": { "type": "string" },
+                "slot": { "type": "integer" },
+                "size": { "type": "integer" },
+                "condition": { "type": "string" }
+            },
+            "required": ["address"]
+        })),
+        tool("debug_bp_list", "List breakpoints with kind, enabled state, hit count and condition", json!({
+            "type": "object",
+            "properties": {}
+        })),
+        tool("debug_bp_remove", "Remove a breakpoint by id or hex address", json!({
+            "type": "object",
+            "properties": { "id": { "type": "integer" }, "address": { "type": "string" } }
+        })),
+        tool("debug_bp_toggle", "Enable, disable, toggle or set condition on a breakpoint by id or hex address", json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "integer" },
+                "address": { "type": "string" },
+                "enabled": { "type": "boolean" },
+                "condition": { "type": "string" }
+            }
+        })),
+        tool("debug_eval", "Evaluate expression (rax, [rsp+8], 0x401000) in live target", json!({
+            "type": "object",
+            "properties": { "expr": { "type": "string" } },
+            "required": ["expr"]
+        })),
+        tool("debug_security", "Run guards/monitors: anti_bsod, revert_anti_bsod, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "address": { "type": "string" },
+                "data": { "type": "string" },
+                "index": { "type": "integer" }
+            },
+            "required": ["action"]
+        })),
+        tool("debug_minidump", "Save a Windows minidump (.dmp) of the target process", json!({
+            "type": "object",
+            "properties": { "out_path": { "type": "string" }, "full_memory": { "type": "boolean" } },
+            "required": ["out_path"]
+        })),
+        tool("functions", "Discover functions (entry, exports, call targets) in the static PE", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        })),
+        tool("callgraph", "Build a call graph from disassembly at an address", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" } }
+        })),
+        tool("references", "Collect cross-references from disassembly at an address", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" }, "count": { "type": "integer" } }
+        })),
+        tool("seh", "Scan the live stack for SEH handler candidates", json!({
+            "type": "object",
+            "properties": {}
+        })),
+        tool("symbols", "List symbols from static imports/exports and live modules", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        })),
+        tool("memory_read", "Read memory as a hex dump from static PE or live process", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" }, "size": { "type": "integer" } },
+            "required": ["address"]
+        })),
+        tool("memory_write", "Write hex bytes to live process memory", json!({
+            "type": "object",
+            "properties": { "address": { "type": "string" }, "data": { "type": "string" } },
+            "required": ["address", "data"]
+        })),
+        tool("debug_watch", "Manage watches: list, add, remove, clear", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" }, "expr": { "type": "string" }, "index": { "type": "integer" } },
+            "required": ["action"]
+        })),
+        tool("debug_coverage", "Control coverage tracking: start, stop, clear, list", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" } },
+            "required": ["action"]
+        })),
+        tool("debug_trace", "Control instruction trace: enable, disable, clear, list", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" } },
+            "required": ["action"]
+        })),
+        tool("debug_patch", "Inspect, import, export or revert live patches: list, import, export, revert", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "path": { "type": "string" },
+                "out_path": { "type": "string" },
+                "index": { "type": "integer" }
+            },
+            "required": ["action"]
+        })),
+    ]
+}
+
+
+pub(crate) fn tool(name: &'static str, description: &'static str, input_schema: Value) -> McpToolDef {
+    McpToolDef {
+        name,
+        description,
+        input_schema,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const EXPECTED_TOOLS: &[&str] = &[
+        "pe_open",
+        "pe_info",
+        "pe_imports",
+        "pe_exports",
+        "pe_strings",
+        "pe_iocs",
+        "disassemble",
+        "decompile",
+        "cfg",
+        "search",
+        "patch_apply_1337",
+        "debug_launch",
+        "debug_attach",
+        "debug_control",
+        "debug_state",
+        "debug_bp_add",
+        "debug_bp_list",
+        "debug_bp_remove",
+        "debug_bp_toggle",
+        "debug_eval",
+        "debug_security",
+        "debug_minidump",
+        "functions",
+        "callgraph",
+        "references",
+        "seh",
+        "symbols",
+        "memory_read",
+        "memory_write",
+        "debug_watch",
+        "debug_coverage",
+        "debug_trace",
+        "debug_patch",
+    ];
+
+    #[test]
+    fn list_tools_exposes_expected_tool_names_in_order() {
+        let names: Vec<&str> = list_tools().iter().map(|t| t.name).collect();
+        assert_eq!(names, EXPECTED_TOOLS);
+    }
+
+    #[test]
+    fn list_tools_has_unique_names() {
+        let tools = list_tools();
+        let unique: BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
+        assert_eq!(unique.len(), tools.len());
+    }
+
+    #[test]
+    fn every_tool_has_non_empty_description() {
+        for tool in list_tools() {
+            assert!(!tool.description.trim().is_empty(), "empty description for {}", tool.name);
+        }
+    }
+
+    #[test]
+    fn every_tool_schema_is_object() {
+        for tool in list_tools() {
+            assert_eq!(
+                tool.input_schema.get("type").and_then(|v| v.as_str()),
+                Some("object"),
+                "bad schema type for {}",
+                tool.name
+            );
+            assert!(
+                tool.input_schema.get("properties").is_some(),
+                "missing properties for {}",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn required_fields_are_declared_in_properties() {
+        for tool in list_tools() {
+            let Some(required) = tool.input_schema.get("required").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let props = tool.input_schema["properties"].as_object().unwrap();
+            for key in required {
+                let name = key.as_str().unwrap();
+                assert!(props.contains_key(name), "{} misses property {name}", tool.name);
+            }
+        }
+    }
+
+    #[test]
+    fn key_tools_mark_required_arguments() {
+        let tools = list_tools();
+        let required = |name: &str| -> Vec<String> {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(required("pe_open"), vec!["path"]);
+        assert_eq!(required("search"), vec!["mode"]);
+        assert_eq!(required("debug_patch"), vec!["action"]);
+    }
+
+    #[test]
+    fn tool_helper_builds_definition() {
+        let def = tool("sample", "Sample tool", json!({"type":"object"}));
+        assert_eq!(def.name, "sample");
+        assert_eq!(def.description, "Sample tool");
+        assert_eq!(def.input_schema["type"], "object");
+    }
+}

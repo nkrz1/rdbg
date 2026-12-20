@@ -1,0 +1,267 @@
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CenterTab {
+    Disassembly,
+    Functions,
+    Decompiler,
+    Cfg,
+    CallGraph,
+    References,
+    Seh,
+    Symbols,
+    Script,
+    Plugins,
+    Searchers,
+    Hex,
+    Strings,
+    Imports,
+    Exports,
+    Sections,
+    FileInfo,
+    Iocs,
+    Security,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomTab {
+    Breakpoints,
+    Watch,
+    Coverage,
+    Trace,
+    Maps,
+    Modules,
+    Threads,
+    Console,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Ascii,
+    Wide,
+    Hex,
+    Assembly,
+    RopGadgets,
+    Value,
+    CodeRefs,
+    Magic,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionEntry {
+    pub address: Address,
+    pub name: String,
+    pub size: u64,
+    pub kind: &'static str,
+}
+
+pub struct PdbPrompt {
+    pub display_name: String,
+    pub pdb_path: String,
+    pub load_types: bool,
+    pub load_names: bool,
+}
+
+pub struct DisasmLine {
+    pub(crate) address: Address,
+    pub(crate) hex: String,
+    pub(crate) text: String,
+    pub(crate) target: Option<Address>,
+    pub(crate) is_call: bool,
+    pub(crate) flow: InsnFlow,
+}
+
+pub struct GuiState {
+    pub mode: GuiMode,
+    pub target_path: String,
+    pub mcp: Arc<Mutex<McpEngineState>>,
+    pub activity: ActivityFeed,
+    pub ai_seen_sequence: u64,
+    pub action_targets: std::collections::HashMap<&'static str, egui::Rect>,
+    pub pending_ai_decompile: bool,
+    pub center_tab: CenterTab,
+    pub bottom_tab: BottomTab,
+    pub cursor_addr: Address,
+    pub cursor_input: String,
+    pub decompiled_text: String,
+    pub hex_addr_input: String,
+    pub hex_search_input: String,
+    pub hex_write_input: String,
+    pub bp_addr_input: String,
+    pub watch_input: String,
+    pub filter_text: String,
+    pub search_mode: SearchMode,
+    pub search_query: String,
+    pub search_items: Vec<(Address, String)>,
+    pub search_loaded_mode: Option<SearchMode>,
+    pub search_loaded_source: String,
+    pub functions: Vec<FunctionEntry>,
+    pub functions_loaded: bool,
+    pub function_filter: String,
+    pub selected_function: Option<Address>,
+    pub refs_filter: String,
+    pub script_text: String,
+    pub symbols_filter: String,
+    pub pdb_prompt: Option<PdbPrompt>,
+    pub pdb_loading: bool,
+    pub pdb_loaded_name: Option<String>,
+    pub pdb_symbols: Vec<rdbg_decompiler::pdb::PdbSymbol>,
+    pub pdb_types: Vec<String>,
+    pub pdb_request_types: bool,
+    pub pdb_request_names: bool,
+    pub pdb_rx: Option<Receiver<std::result::Result<rdbg_decompiler::pdb::PdbInfo, String>>>,
+
+    pub plugins: Vec<Plugin>,
+    pub plugins_loaded: bool,
+    pub selected_plugin: Option<usize>,
+    pub plugin_editor_text: String,
+    pub favorites: Vec<Favorite>,
+    pub favorites_open: bool,
+    pub favorites_button_rect: Option<egui::Rect>,
+    pub favorites_popup_rect: Option<egui::Rect>,
+    pub favorite_command_input: String,
+    pub settings: settings::Settings,
+    pub settings_open: bool,
+    pub settings_draft: Option<settings::Settings>,
+    pub settings_tab: settings::SettingsTab,
+    pub settings_exception_input: String,
+    pub settings_exception_selected: Option<usize>,
+    pub cfg_node_pos: std::collections::HashMap<Address, egui::Pos2>,
+    pub callgraph_node_pos: std::collections::HashMap<Address, egui::Pos2>,
+    pub nav_back: Vec<Address>,
+    pub nav_forward: Vec<Address>,
+    pub scroll_to_cursor: bool,
+    pub disasm_lines: Vec<DisasmLine>,
+    pub disasm_key: String,
+    pub last_live_rip: Address,
+    pub console_input: String,
+    pub console_log: Vec<String>,
+    pub log_sigs: std::collections::HashMap<&'static str, String>,
+    pub tls_keylog_enabled: bool,
+    pub patch_1337_path: String,
+    pub graph_pan: egui::Vec2,
+    pub graph_zoom: f32,
+    pub editing_reg: Option<(String, String)>,
+}
+
+impl Default for GuiState {
+    fn default() -> Self {
+        Self {
+            mode: GuiMode::Static,
+            target_path: String::from(r"C:\Windows\System32\notepad.exe"),
+            mcp: Arc::new(Mutex::new(McpEngineState::default())),
+            activity: ActivityFeed::default(),
+            ai_seen_sequence: 0,
+            action_targets: std::collections::HashMap::new(),
+            pending_ai_decompile: false,
+            center_tab: CenterTab::Disassembly,
+            bottom_tab: BottomTab::Console,
+            cursor_addr: 0,
+            cursor_input: String::new(),
+            decompiled_text: String::new(),
+            hex_addr_input: String::from("rip"),
+            hex_search_input: String::new(),
+            hex_write_input: String::new(),
+            bp_addr_input: String::new(),
+            watch_input: String::new(),
+            editing_reg: None,
+            filter_text: String::new(),
+            search_mode: SearchMode::Ascii,
+            search_query: String::new(),
+            search_items: Vec::new(),
+            search_loaded_mode: None,
+            search_loaded_source: String::new(),
+            functions: Vec::new(),
+            functions_loaded: false,
+            function_filter: String::new(),
+            selected_function: None,
+            refs_filter: String::new(),
+            script_text: String::from("regs\nbl\nrefresh\n"),
+            symbols_filter: String::new(),
+            pdb_prompt: None,
+            pdb_loading: false,
+            pdb_loaded_name: None,
+            pdb_symbols: Vec::new(),
+            pdb_types: Vec::new(),
+            pdb_request_types: false,
+            pdb_request_names: false,
+            pdb_rx: None,
+            plugins: Vec::new(),
+            plugins_loaded: false,
+            selected_plugin: None,
+            plugin_editor_text: String::new(),
+            favorites: Vec::new(),
+            favorites_open: false,
+            favorites_button_rect: None,
+            favorites_popup_rect: None,
+            favorite_command_input: String::new(),
+            settings: settings::Settings::default(),
+            settings_open: false,
+            settings_draft: None,
+            settings_tab: settings::SettingsTab::default(),
+            settings_exception_input: String::new(),
+            settings_exception_selected: None,
+            cfg_node_pos: std::collections::HashMap::new(),
+            callgraph_node_pos: std::collections::HashMap::new(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            scroll_to_cursor: false,
+            disasm_lines: Vec::new(),
+            disasm_key: String::new(),
+            last_live_rip: 0,
+            console_input: String::new(),
+            console_log: vec!["rdbg workbench ready.".into()],
+            log_sigs: std::collections::HashMap::new(),
+            tls_keylog_enabled: false,
+            patch_1337_path: String::from("patch.1337"),
+            graph_pan: egui::Vec2::ZERO,
+            graph_zoom: 1.0,
+        }
+    }
+}
+
+impl GuiState {
+    pub fn for_mode(mode: GuiMode) -> Self {
+        let mut state = Self::default();
+        state.mode = mode;
+        if mode == GuiMode::Static {
+            state.bottom_tab = BottomTab::Console;
+        }
+        state
+    }
+}
+
+impl CenterTab {
+    pub fn visible_in(self, mode: GuiMode) -> bool {
+        match mode {
+            GuiMode::Static => !matches!(self, CenterTab::Security | CenterTab::Seh),
+            GuiMode::Runtime => !matches!(
+                self,
+                CenterTab::Imports
+                    | CenterTab::Exports
+                    | CenterTab::Sections
+                    | CenterTab::FileInfo
+                    | CenterTab::Iocs
+            ),
+        }
+    }
+}
+
+impl BottomTab {
+    pub fn visible_in(self, mode: GuiMode) -> bool {
+        match mode {
+            GuiMode::Static => matches!(self, BottomTab::Console),
+            GuiMode::Runtime => true,
+        }
+    }
+}
+
+pub(crate) fn mcp_arc(state: &GuiState) -> Arc<Mutex<McpEngineState>> {
+    Arc::clone(&state.mcp)
+}
+
+pub(crate) fn lock_mcp(mcp: &Arc<Mutex<McpEngineState>>) -> std::sync::MutexGuard<'_, McpEngineState> {
+    mcp.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+

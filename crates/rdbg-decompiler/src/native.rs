@@ -46,7 +46,7 @@ fn arch_id(arch: Arch) -> &'static str {
     }
 }
 
-fn find_native_engine() -> Option<(PathBuf, Option<PathBuf>)> {
+fn find_native_engine() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         "rdbg_decomp.exe"
     } else {
@@ -64,9 +64,7 @@ fn find_native_engine() -> Option<(PathBuf, Option<PathBuf>)> {
             for dir in [ancestor.join("decompiler"), ancestor.to_path_buf()] {
                 let exe = dir.join(exe_name);
                 if exe.is_file() {
-                    let langs = dir.join("languages");
-                    let found = langs.join("x86.ldefs").is_file().then_some(langs);
-                    return Some((exe, found));
+                    return Some(exe);
                 }
             }
         }
@@ -240,7 +238,7 @@ pub fn decompile_with_native(
     entry: Address,
     name: Option<&str>,
 ) -> Result<String> {
-    let (exe, langs) = find_native_engine().ok_or_else(|| {
+    let exe = find_native_engine().ok_or_else(|| {
         RdbgError::Unsupported("native decompiler rdbg_decomp not found".into())
     })?;
     let (base, bytes) = build_image(source, entry)?;
@@ -263,7 +261,7 @@ pub fn decompile_with_native(
         ));
         fs::write(&image_path, &bytes)?;
         let session =
-            spawn_session_with_image(&exe, langs.as_deref(), base, arch, signature, image_path)?;
+            spawn_session_with_image(&exe, base, arch, signature, image_path)?;
         *guard = Some(session);
     }
     let session = guard
@@ -282,16 +280,12 @@ pub fn decompile_with_native(
 
 fn spawn_session_with_image(
     exe: &Path,
-    langs: Option<&Path>,
     base: Address,
     arch: Arch,
     signature: u64,
     image_path: PathBuf,
 ) -> Result<NativeSession> {
     let mut command = Command::new(exe);
-    if let Some(dir) = langs {
-        command.arg(dir);
-    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -325,4 +319,242 @@ fn spawn_session_with_image(
         return Err(err);
     }
     Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdbg_core::MemoryProtection;
+
+    fn region(base: Address, size: u64, execute: bool, guard: bool) -> MemoryRegion {
+        MemoryRegion {
+            base,
+            size,
+            protection: MemoryProtection {
+                read: true,
+                write: false,
+                execute,
+                guard,
+            },
+            is_private: false,
+            label: None,
+        }
+    }
+
+    struct FakeMemory {
+        regions: Vec<MemoryRegion>,
+        data: Vec<u8>,
+    }
+
+    impl FakeMemory {
+        fn new(regions: Vec<MemoryRegion>, data: Vec<u8>) -> Self {
+            Self { regions, data }
+        }
+
+        fn from_regions(regions: Vec<MemoryRegion>) -> Self {
+            let base = regions.iter().map(|r| r.base).min().unwrap_or(0);
+            let end = regions
+                .iter()
+                .map(|r| r.base.saturating_add(r.size))
+                .max()
+                .unwrap_or(0);
+            let size = end.saturating_sub(base) as usize;
+            let mut data = vec![0u8; size];
+            for (i, b) in data.iter_mut().enumerate() {
+                *b = ((base as usize + i) & 0xff) as u8;
+            }
+            Self { regions, data }
+        }
+
+        fn base(&self) -> Address {
+            self.regions.iter().map(|r| r.base).min().unwrap_or(0)
+        }
+    }
+
+    impl MemorySource for FakeMemory {
+        fn read_bytes(&self, address: Address, buf: &mut [u8]) -> Result<usize> {
+            let base = self.base();
+            if address >= base {
+                let off = (address - base) as usize;
+                if off < self.data.len() {
+                    let n = (self.data.len() - off).min(buf.len());
+                    buf[..n].copy_from_slice(&self.data[off..off + n]);
+                    return Ok(n);
+                }
+            }
+            let in_region = self
+                .regions
+                .iter()
+                .any(|r| address >= r.base && address < r.base + r.size);
+            if in_region {
+                for b in buf.iter_mut() {
+                    *b = 0;
+                }
+                Ok(buf.len())
+            } else {
+                Ok(0)
+            }
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(self.regions.clone())
+        }
+    }
+
+    struct FailingMemory {
+        regions: Vec<MemoryRegion>,
+    }
+
+    impl MemorySource for FailingMemory {
+        fn read_bytes(&self, _address: Address, _buf: &mut [u8]) -> Result<usize> {
+            Err(RdbgError::InvalidAddress(0))
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(self.regions.clone())
+        }
+    }
+
+    #[test]
+    fn arch_id_maps_both_architectures() {
+        assert_eq!(arch_id(Arch::X86), "x86:LE:32:default");
+        assert_eq!(arch_id(Arch::X64), "x86:LE:64:default");
+    }
+
+    #[test]
+    fn select_cluster_returns_empty_without_regions() {
+        assert!(select_cluster(&[], 0x1000).is_empty());
+        let guarded = vec![region(0x1000, 0x100, false, true)];
+        assert!(select_cluster(&guarded, 0x1000).is_empty());
+        let zero = vec![region(0x1000, 0, true, false)];
+        assert!(select_cluster(&zero, 0x1000).is_empty());
+    }
+
+    #[test]
+    fn select_cluster_merges_neighbors_within_gap_limit() {
+        let regions = vec![
+            region(0x1000, 0x100, false, false),
+            region(0x1100, 0x100, true, false),
+            region(0x2000, 0x100, false, false),
+        ];
+        let cluster = select_cluster(&regions, 0x1150);
+        assert_eq!(cluster.len(), 3);
+    }
+
+    #[test]
+    fn select_cluster_stops_at_large_gap() {
+        let gap = MAX_REGION_GAP + 1;
+        let regions = vec![
+            region(0x1000, 0x100, true, false),
+            region(0x1000 + 0x100 + gap, 0x100, true, false),
+        ];
+        let cluster = select_cluster(&regions, 0x1010);
+        assert_eq!(cluster.len(), 1);
+        assert_eq!(cluster[0].base, 0x1000);
+    }
+
+    #[test]
+    fn select_cluster_prefers_nearest_executable_region() {
+        let regions = vec![
+            region(0x1000, 0x100, false, false),
+            region(0x30_0000, 0x100, true, false),
+            region(0x60_0000, 0x100, true, false),
+        ];
+        let cluster = select_cluster(&regions, 0x5f_0000);
+        assert_eq!(cluster.len(), 1);
+        assert_eq!(cluster[0].base, 0x60_0000);
+    }
+
+    #[test]
+    fn select_cluster_respects_image_size_cap() {
+        let big = 200 * 1024 * 1024u64;
+        let regions = vec![
+            region(0x1000, big, true, false),
+            region(0x1000 + big + 0x10, 100 * 1024 * 1024, false, false),
+        ];
+        let cluster = select_cluster(&regions, 0x1010);
+        assert_eq!(cluster.len(), 1);
+    }
+
+    #[test]
+    fn build_image_copies_regions_and_zero_fills_gaps() {
+        let regions = vec![
+            region(0x1000, 0x10, true, false),
+            region(0x1020, 0x10, false, false),
+        ];
+        let mut data = vec![0u8; 0x30];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i as u8) + 1;
+        }
+        let mem = FakeMemory::new(regions, data.clone());
+        let (base, bytes) = build_image(&mem, 0x1000).unwrap();
+        assert_eq!(base, 0x1000);
+        assert_eq!(bytes.len(), 0x30);
+        assert_eq!(&bytes[0..0x10], &data[0..0x10]);
+        assert!(bytes[0x10..0x20].iter().all(|b| *b == 0));
+        assert_eq!(&bytes[0x20..0x30], &data[0x20..0x30]);
+    }
+
+    #[test]
+    fn build_image_rejects_empty_cluster() {
+        let mem = FailingMemory { regions: vec![] };
+        let err = build_image(&mem, 0x1000).unwrap_err();
+        assert!(matches!(err, RdbgError::InvalidAddress(0x1000)));
+    }
+
+    #[test]
+    fn build_image_handles_read_errors_with_zeros() {
+        let mem = FailingMemory {
+            regions: vec![region(0x2000, 0x10, true, false)],
+        };
+        let (base, bytes) = build_image(&mem, 0x2000).unwrap();
+        assert_eq!(base, 0x2000);
+        assert_eq!(bytes.len(), 0x10);
+        assert!(bytes.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn compute_signature_is_deterministic_and_sensitive_to_inputs() {
+        let regions = vec![region(0x1000, 0x100, true, false)];
+        let mem = FakeMemory::from_regions(regions.clone());
+        let a = compute_signature(&mem, 0x1000, 0x100, 0x1010);
+        let b = compute_signature(&mem, 0x1000, 0x100, 0x1010);
+        assert_eq!(a, b);
+        assert_ne!(a, compute_signature(&mem, 0x2000, 0x100, 0x1010));
+        assert_ne!(a, compute_signature(&mem, 0x1000, 0x80, 0x1010));
+        assert_ne!(a, compute_signature(&mem, 0x1000, 0x100, 0x1020));
+    }
+
+    #[test]
+    fn compute_signature_only_hashes_first_probe_bytes() {
+        let regions = vec![region(0x1000, 0x200, true, false)];
+        let mut low = vec![0u8; 0x200];
+        let mut high = vec![0u8; 0x200];
+        high[0x80] = 0xff;
+        let a = compute_signature(&FakeMemory::new(regions.clone(), low.clone()), 0x1000, 0x200, 0x1000);
+        let b = compute_signature(&FakeMemory::new(regions, high), 0x1000, 0x200, 0x1000);
+        assert_eq!(a, b);
+        low[0x10] = 1;
+        let c = compute_signature(&FakeMemory::new(vec![region(0x1000, 0x200, true, false)], low), 0x1000, 0x200, 0x1000);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn compute_signature_tolerates_unreadable_entry() {
+        let mem = FailingMemory {
+            regions: vec![region(0x1000, 0x10, true, false)],
+        };
+        let sig = compute_signature(&mem, 0x1000, 0x10, 0x1000);
+        let mem2 = FailingMemory {
+            regions: vec![region(0x1000, 0x10, true, false)],
+        };
+        assert_eq!(sig, compute_signature(&mem2, 0x1000, 0x10, 0x1000));
+    }
+
+    #[test]
+    fn marker_constants_match_protocol() {
+        assert_eq!(END_MARKER, "<<<RDBG_END>>>");
+        assert_eq!(OK_MARKER, "<<<RDBG_OK>>>");
+        assert_eq!(ERR_MARKER, "<<<RDBG_ERR>>>");
+    }
 }

@@ -17,7 +17,7 @@ A modular, native Windows x86/x64 debugger, static/dynamic binary analyzer, and 
 
 ### Static Analysis & Decompilation (Offline & Live-Memory Capable)
 - **Disassembly**: x86 / x86-64 disassembly with syntax highlighting, comments, labels, and bookmarks.
-- **Decompiler**: IR lifting and structured C-like pseudocode generation.
+- **Decompiler**: native x86/x64 decompiler engine (`decompiler/rdbg_decomp.exe`) with embedded Sleigh languages, no Java or Ghidra install.
 - **Graphs & Cross-References**: Control Flow Graph (CFG), Call Graph, and code/data cross-references (Xrefs).
 - **Binary Inspection**: PE/PE+ headers, File Information, Sections, Imports, Exports, ASCII/UTF-16 Strings, and Flags.
 - **Searchers**: ASCII/Wide strings, hex byte patterns (with wildcards), assembly instructions, instruction-sequence/gadget search, immediate values, code references, and magic constants.
@@ -53,7 +53,7 @@ rdbg/
     ├── rdbg-core/              # Core types, addresses, registers, events, errors
     ├── rdbg-pe/                # PE32/PE32+ parser, strings, IOCs, file metadata
     ├── rdbg-disasm/            # Disassembler, CFG, call graph, xrefs, searchers
-    ├── rdbg-decompiler/        # IR lifting and C-like pseudocode emitter
+    ├── rdbg-decompiler/        # Native decompiler bridge and PDB parser
     ├── rdbg-win32/             # Native Windows debug engine, patches, guards, tracers
     ├── rdbg-mcp/               # MCP JSON-RPC 2.0 server (stdio + TCP, headless & auto-start)
     ├── rdbg-cli/               # CLI / interactive debug shell & headless MCP stdio

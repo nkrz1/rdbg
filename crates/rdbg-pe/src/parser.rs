@@ -254,13 +254,6 @@ impl PeImage {
         }
         self.rva_to_offset(rva as u32)
     }
-
-    pub fn section_for_rva(&self, rva: u32) -> Option<&PeSection> {
-        self.sections.iter().find(|s| {
-            let span = s.virtual_size.max(s.raw_size);
-            rva >= s.virtual_address && rva < s.virtual_address.saturating_add(span)
-        })
-    }
 }
 
 impl MemorySource for PeImage {
@@ -606,4 +599,361 @@ fn read_cstr(b: &[u8], off: usize) -> Option<String> {
     let tail = b.get(off..)?;
     let end = tail.iter().position(|&c| c == 0)?;
     Some(String::from_utf8_lossy(&tail[..end]).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_u16(buf: &mut [u8], off: usize, value: u16) {
+        buf[off..off + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(buf: &mut [u8], off: usize, value: u32) {
+        buf[off..off + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u64(buf: &mut [u8], off: usize, value: u64) {
+        buf[off..off + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn section(
+        name: &str,
+        virtual_address: u32,
+        virtual_size: u32,
+        raw_address: u32,
+        raw_size: u32,
+    ) -> PeSection {
+        PeSection {
+            name: name.into(),
+            virtual_address,
+            virtual_size,
+            raw_address,
+            raw_size,
+            characteristics: 0,
+            entropy: 0.0,
+            protection: MemoryProtection {
+                read: true,
+                write: false,
+                execute: false,
+                guard: false,
+            },
+        }
+    }
+
+    fn build_pe64_with_tables() -> Vec<u8> {
+        let mut buf = vec![0u8; 0xC00];
+        buf[0..2].copy_from_slice(b"MZ");
+        put_u32(&mut buf, 0x3C, 0x80);
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put_u16(&mut buf, 0x84, 0x8664);
+        put_u16(&mut buf, 0x86, 2);
+        put_u16(&mut buf, 0x94, 0xF0);
+        put_u16(&mut buf, 0x96, 0x0022);
+        let opt = 0x98;
+        put_u16(&mut buf, opt, 0x020B);
+        put_u32(&mut buf, opt + 16, 0x1000);
+        put_u64(&mut buf, opt + 24, 0x14000_0000);
+        put_u32(&mut buf, opt + 56, 0x3000);
+        put_u32(&mut buf, opt + 60, 0x400);
+        put_u32(&mut buf, opt + 64, 0x1234);
+        put_u16(&mut buf, opt + 68, 3);
+        put_u16(&mut buf, opt + 70, 0x0140);
+        put_u32(&mut buf, opt + 108, 16);
+        put_u32(&mut buf, opt + 112, 0x2000);
+        put_u32(&mut buf, opt + 116, 0x200);
+        put_u32(&mut buf, opt + 120, 0x2100);
+        put_u32(&mut buf, opt + 124, 0x100);
+
+        let sec = opt + 0xF0;
+        buf[sec..sec + 5].copy_from_slice(b".text");
+        put_u32(&mut buf, sec + 8, 0x100);
+        put_u32(&mut buf, sec + 12, 0x1000);
+        put_u32(&mut buf, sec + 16, 0x200);
+        put_u32(&mut buf, sec + 20, 0x400);
+        put_u32(&mut buf, sec + 36, 0x6000_0020);
+        let sec2 = sec + 40;
+        buf[sec2..sec2 + 6].copy_from_slice(b".rdata");
+        put_u32(&mut buf, sec2 + 8, 0x400);
+        put_u32(&mut buf, sec2 + 12, 0x2000);
+        put_u32(&mut buf, sec2 + 16, 0x400);
+        put_u32(&mut buf, sec2 + 20, 0x800);
+        put_u32(&mut buf, sec2 + 36, 0x4000_0040);
+
+        buf[0x400..0x404].copy_from_slice(&[0x90, 0xC3, 0xCC, 0xCC]);
+
+        put_u32(&mut buf, 0x810, 1);
+        put_u32(&mut buf, 0x814, 1);
+        put_u32(&mut buf, 0x818, 1);
+        put_u32(&mut buf, 0x81C, 0x2040);
+        put_u32(&mut buf, 0x820, 0x2050);
+        put_u32(&mut buf, 0x824, 0x2060);
+        put_u32(&mut buf, 0x840, 0x1010);
+        put_u32(&mut buf, 0x850, 0x2070);
+        put_u16(&mut buf, 0x860, 0);
+        buf[0x870..0x87B].copy_from_slice(b"TestExport\0");
+
+        put_u32(&mut buf, 0x900, 0x21C0);
+        put_u32(&mut buf, 0x90C, 0x2180);
+        put_u32(&mut buf, 0x910, 0x2200);
+        buf[0x980..0x98D].copy_from_slice(b"KERNEL32.dll\0");
+        put_u64(&mut buf, 0x9C0, 0x2240);
+        put_u64(&mut buf, 0xA00, 0x2240);
+        buf[0xA42..0xA4E].copy_from_slice(b"ExitProcess\0");
+        buf
+    }
+
+    fn build_pe32() -> Vec<u8> {
+        let mut buf = vec![0u8; 0x400];
+        buf[0..2].copy_from_slice(b"MZ");
+        put_u32(&mut buf, 0x3C, 0x80);
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put_u16(&mut buf, 0x84, 0x014C);
+        put_u16(&mut buf, 0x86, 1);
+        put_u16(&mut buf, 0x94, 0xE0);
+        let opt = 0x98;
+        put_u16(&mut buf, opt, 0x010B);
+        put_u32(&mut buf, opt + 16, 0x1000);
+        put_u32(&mut buf, opt + 28, 0x0040_0000);
+        put_u32(&mut buf, opt + 56, 0x2000);
+        put_u32(&mut buf, opt + 60, 0x200);
+        put_u32(&mut buf, opt + 92, 16);
+        let sec = opt + 0xE0;
+        buf[sec..sec + 5].copy_from_slice(b".text");
+        put_u32(&mut buf, sec + 8, 0x200);
+        put_u32(&mut buf, sec + 12, 0x1000);
+        put_u32(&mut buf, sec + 16, 0x200);
+        put_u32(&mut buf, sec + 20, 0x200);
+        put_u32(&mut buf, sec + 36, 0x6000_0020);
+        buf[0x200..0x203].copy_from_slice(&[0x55, 0x8B, 0xEC]);
+        buf
+    }
+
+    #[test]
+    fn read_integers_decodes_little_endian() {
+        let bytes = [0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 0xEF, 0xCD];
+        assert_eq!(read_u16(&bytes, 0).unwrap(), 0x1234);
+        assert_eq!(read_u32(&bytes, 0).unwrap(), 0x5678_1234);
+        assert_eq!(read_u64(&bytes, 0).unwrap(), 0xCDEF_1234_5678_1234);
+    }
+
+    #[test]
+    fn read_integers_report_unexpected_eof() {
+        assert!(matches!(
+            read_u16(&[0x01], 0),
+            Err(RdbgError::InvalidFormat(_))
+        ));
+        assert!(matches!(
+            read_u32(&[0x01, 0x02, 0x03], 0),
+            Err(RdbgError::InvalidFormat(_))
+        ));
+        assert!(matches!(
+            read_u64(&[0u8; 7], 0),
+            Err(RdbgError::InvalidFormat(_))
+        ));
+    }
+
+    #[test]
+    fn read_cstr_returns_text_before_nul() {
+        assert_eq!(read_cstr(b"hello\0world", 0).as_deref(), Some("hello"));
+        assert_eq!(read_cstr(b"xxhello\0", 2).as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn read_cstr_returns_none_without_terminator_or_offset() {
+        assert_eq!(read_cstr(b"hello", 0), None);
+        assert_eq!(read_cstr(b"hello\0", 10), None);
+    }
+
+    #[test]
+    fn shannon_entropy_of_uniform_data_is_zero() {
+        assert_eq!(shannon_entropy(&[7u8; 32]), 0.0);
+        assert_eq!(shannon_entropy(&[]), 0.0);
+    }
+
+    #[test]
+    fn shannon_entropy_of_two_equal_symbols_is_one_bit() {
+        let data = [0u8, 1, 0, 1, 0, 1, 0, 1];
+        assert!((shannon_entropy(&data) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn file_characteristics_decode_known_bits() {
+        let flags = decode_file_characteristics(0x0023);
+        assert!(flags.contains(&"RELOCS_STRIPPED"));
+        assert!(flags.contains(&"EXECUTABLE_IMAGE"));
+        assert!(flags.contains(&"LARGE_ADDRESS_AWARE"));
+        assert!(!flags.contains(&"DLL"));
+        assert!(decode_file_characteristics(0).is_empty());
+    }
+
+    #[test]
+    fn dll_characteristics_decode_known_bits() {
+        let flags = decode_dll_characteristics(0x0160);
+        assert!(flags.contains(&"HIGH_ENTROPY_VA"));
+        assert!(flags.contains(&"DYNAMIC_BASE (ASLR)"));
+        assert!(flags.contains(&"NX_COMPAT (DEP)"));
+        assert!(!flags.contains(&"GUARD_CF"));
+        assert!(decode_dll_characteristics(0).is_empty());
+    }
+
+    #[test]
+    fn rva_to_offset_maps_headers_and_section_data() {
+        let sections = vec![section(".text", 0x1000, 0x100, 0x400, 0x200)];
+        assert_eq!(rva_to_offset_in(&sections, 0x400, 0x20), Some(0x20));
+        assert_eq!(rva_to_offset_in(&sections, 0x400, 0x1000), Some(0x400));
+        assert_eq!(rva_to_offset_in(&sections, 0x400, 0x1080), Some(0x480));
+    }
+
+    #[test]
+    fn rva_to_offset_rejects_unmapped_and_zero_fill_region() {
+        let sections = vec![section(".text", 0x1000, 0x100, 0x400, 0x80)];
+        assert_eq!(rva_to_offset_in(&sections, 0x400, 0x1090), None);
+        assert_eq!(rva_to_offset_in(&sections, 0x400, 0x2000), None);
+    }
+
+    #[test]
+    fn parse_rejects_truncated_dos_header() {
+        let err = PeImage::parse(vec![0u8; 16]).unwrap_err();
+        assert!(err.to_string().contains("too small"));
+    }
+
+    #[test]
+    fn parse_rejects_bad_dos_signature() {
+        let mut bytes = vec![0u8; 0x80];
+        bytes[0..2].copy_from_slice(b"ZZ");
+        let err = PeImage::parse(bytes).unwrap_err();
+        assert!(err.to_string().contains("MZ"));
+    }
+
+    #[test]
+    fn parse_rejects_bad_pe_signature() {
+        let mut bytes = vec![0u8; 0x100];
+        bytes[0..2].copy_from_slice(b"MZ");
+        put_u32(&mut bytes, 0x3C, 0x80);
+        bytes[0x80..0x84].copy_from_slice(b"NE\0\0");
+        let err = PeImage::parse(bytes).unwrap_err();
+        assert!(err.to_string().contains("PE"));
+    }
+
+    #[test]
+    fn parse_rejects_unknown_optional_header_magic() {
+        let mut bytes = vec![0u8; 0x200];
+        bytes[0..2].copy_from_slice(b"MZ");
+        put_u32(&mut bytes, 0x3C, 0x80);
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put_u16(&mut bytes, 0x94, 0xE0);
+        put_u16(&mut bytes, 0x98, 0x9999);
+        let err = PeImage::parse(bytes).unwrap_err();
+        assert!(err.to_string().contains("optional header magic"));
+    }
+
+    #[test]
+    fn parses_pe64_information_and_sections() {
+        let pe = PeImage::parse(build_pe64_with_tables()).unwrap();
+        assert_eq!(pe.info.arch, Arch::X64);
+        assert!(pe.info.is_64bit);
+        assert_eq!(pe.info.entry_point_rva, 0x1000);
+        assert_eq!(pe.info.image_base, 0x1_4000_0000);
+        assert_eq!(pe.info.size_of_image, 0x3000);
+        assert_eq!(pe.info.checksum, 0x1234);
+        assert_eq!(pe.info.subsystem, 3);
+        assert_eq!(pe.sections.len(), 2);
+        assert_eq!(pe.sections[0].name, ".text");
+        assert!(pe.sections[0].protection.execute);
+        assert!(!pe.sections[0].protection.write);
+        assert_eq!(pe.sections[1].name, ".rdata");
+        assert!(pe.sections[1].protection.read);
+        assert!(pe.sections[0].entropy >= 0.0 && pe.sections[0].entropy <= 8.0);
+    }
+
+    #[test]
+    fn pe64_maps_rvas_and_vas_to_offsets() {
+        let pe = PeImage::parse(build_pe64_with_tables()).unwrap();
+        assert_eq!(pe.rva_to_offset(0x20), Some(0x20));
+        assert_eq!(pe.rva_to_offset(0x1000), Some(0x400));
+        assert_eq!(pe.rva_to_offset(0x2100), Some(0x900));
+        assert_eq!(pe.rva_to_offset(0x3000), None);
+        assert_eq!(pe.va_to_offset(0x1_4000_1000), Some(0x400));
+        assert_eq!(pe.va_to_offset(0x1_3FFF_0000), None);
+        assert_eq!(pe.va_to_offset(0x1_4000_0000 + 0x1_0000_0000), None);
+    }
+
+    #[test]
+    fn pe64_parses_import_and_export_tables() {
+        let pe = PeImage::parse(build_pe64_with_tables()).unwrap();
+        assert_eq!(pe.imports.len(), 1);
+        assert_eq!(pe.imports[0].dll_name, "KERNEL32.dll");
+        assert_eq!(pe.imports[0].functions.len(), 1);
+        assert_eq!(pe.imports[0].functions[0].name.as_deref(), Some("ExitProcess"));
+        assert_eq!(pe.imports[0].functions[0].ordinal, None);
+        assert_eq!(pe.imports[0].functions[0].iat_rva, 0x2200);
+        assert_eq!(pe.exports.len(), 1);
+        assert_eq!(pe.exports[0].name.as_deref(), Some("TestExport"));
+        assert_eq!(pe.exports[0].ordinal, 1);
+        assert_eq!(pe.exports[0].rva, 0x1010);
+        assert_eq!(pe.exports[0].forwarder, None);
+    }
+
+    #[test]
+    fn pe64_memory_source_reads_bytes_and_reports_bad_address() {
+        let pe = PeImage::parse(build_pe64_with_tables()).unwrap();
+        let bytes = pe.read_exact(0x1_4000_1000, 2).unwrap();
+        assert_eq!(bytes, vec![0x90, 0xC3]);
+        let err = pe.read_bytes(0x100, &mut [0u8; 4]).unwrap_err();
+        assert!(matches!(err, RdbgError::InvalidAddress(0x100)));
+    }
+
+    #[test]
+    fn pe64_regions_reflect_sections() {
+        let pe = PeImage::parse(build_pe64_with_tables()).unwrap();
+        let regions = pe.regions().unwrap();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].base, 0x1_4000_1000);
+        assert_eq!(regions[0].size, 0x200);
+        assert_eq!(regions[0].label.as_deref(), Some(".text"));
+        assert_eq!(regions[1].base, 0x1_4000_2000);
+    }
+
+    #[test]
+    fn parses_pe32_image_base_and_arch() {
+        let pe = PeImage::parse(build_pe32()).unwrap();
+        assert_eq!(pe.info.arch, Arch::X86);
+        assert!(!pe.info.is_64bit);
+        assert_eq!(pe.info.image_base, 0x0040_0000);
+        assert_eq!(pe.rva_to_offset(0x1000), Some(0x200));
+        assert_eq!(pe.read_exact(0x0040_1000, 3).unwrap(), vec![0x55, 0x8B, 0xEC]);
+    }
+
+    #[test]
+    fn parse_pdb_path_reads_rsds_debug_entry() {
+        let mut bytes = vec![0u8; 0x400];
+        put_u32(&mut bytes, 0x100 + 12, 2);
+        put_u32(&mut bytes, 0x100 + 24, 0x180);
+        bytes[0x180..0x184].copy_from_slice(b"RSDS");
+        bytes[0x198..0x1A3].copy_from_slice(b"sample.pdb\0");
+        let sections = vec![section(".rdata", 0x2000, 0x400, 0x100, 0x200)];
+        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0x2000, 28)).as_deref(), Some("sample.pdb"));
+        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0, 0)), None);
+        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0x2000, 8)), None);
+    }
+
+    #[test]
+    fn parse_tls_callbacks_walks_pointer_array() {
+        let mut bytes = vec![0u8; 0x400];
+        put_u64(&mut bytes, 0x100 + 24, 0x1_4000_2030);
+        put_u64(&mut bytes, 0x130, 0x1_4000_1000);
+        put_u64(&mut bytes, 0x138, 0x1_4000_1100);
+        let sections = vec![section(".rdata", 0x2000, 0x400, 0x100, 0x200)];
+        let callbacks = parse_tls_callbacks(
+            &bytes,
+            &sections,
+            0x100,
+            (0x2000, 0),
+            true,
+            0x1_4000_0000,
+        );
+        assert_eq!(callbacks, vec![0x1_4000_1000, 0x1_4000_1100]);
+        assert!(parse_tls_callbacks(&bytes, &sections, 0x100, (0, 0), true, 0x1_4000_0000).is_empty());
+    }
 }

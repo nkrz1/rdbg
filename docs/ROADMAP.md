@@ -43,11 +43,11 @@
 
 ---
 
-## Phase 3 — Decompiler (`rdbg-decompiler`, Static + Live Memory)
-- [x] **IR Lifting**: Lift x86/x64 instructions to typed Three-Address Code (TAC) / SSA-friendly IR
-- [x] **IR Simplification**: Constant folding, identity elimination, flag/cmp fusion
-- [x] **Control Flow Structuring**: Recover `if / else` and sequential blocks
-- [x] **C-like Pseudocode Emitter**: IDA-style pseudocode output over `MemorySource` (static & live)
+## Phase 3 — Decompiler & PDB (`rdbg-decompiler`, Static + Live Memory)
+- [x] **Native Decompiler Engine**: `decompiler/rdbg_decomp.exe` with embedded Sleigh languages, no Java/Ghidra install
+- [x] **Memory Image Bridge**: Flat image built from `MemorySource` for static PE files and live memory
+- [x] **C-like Pseudocode**: Native engine output with function naming
+- [x] **Internal PDB Parser**: MSF/DBI/TPI parsing for symbol names and types
 
 ---
 

@@ -72,3 +72,117 @@ pub fn build_call_graph(
 
     graph
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insn(address: Address, flow: InsnFlow, branch_target: Option<Address>) -> DecodedInstruction {
+        DecodedInstruction {
+            address,
+            bytes: vec![0x90],
+            mnemonic: String::new(),
+            operands: String::new(),
+            text: String::new(),
+            flow,
+            branch_target,
+            memory_refs: Vec::new(),
+            immediates: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn seeds_create_named_nodes() {
+        let graph = build_call_graph(&[], &[(0x1000, "main".into()), (0x2000, "helper".into())]);
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.nodes.get(&0x1000).unwrap().name, "main");
+        assert_eq!(graph.nodes.get(&0x2000).unwrap().name, "helper");
+        assert!(graph.nodes.get(&0x1000).unwrap().callees.is_empty());
+    }
+
+    #[test]
+    fn call_creates_target_node_with_default_name() {
+        let insns = [insn(0x1000, InsnFlow::Call, Some(0x2000))];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        assert_eq!(graph.nodes.get(&0x2000).unwrap().name, "sub_2000");
+    }
+
+    #[test]
+    fn call_links_callee_and_caller() {
+        let insns = [insn(0x1000, InsnFlow::Call, Some(0x2000))];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        let main = graph.nodes.get(&0x1000).unwrap();
+        assert_eq!(main.callees, vec![0x2000]);
+        let callee = graph.nodes.get(&0x2000).unwrap();
+        assert_eq!(callee.callers, vec![0x1000]);
+    }
+
+    #[test]
+    fn multiple_calls_are_deduplicated() {
+        let insns = [
+            insn(0x1000, InsnFlow::Call, Some(0x2000)),
+            insn(0x1010, InsnFlow::Call, Some(0x2000)),
+        ];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        assert_eq!(graph.nodes.get(&0x1000).unwrap().callees, vec![0x2000]);
+        assert_eq!(graph.nodes.get(&0x2000).unwrap().callers, vec![0x1000]);
+    }
+
+    #[test]
+    fn caller_is_nearest_preceding_function_start() {
+        let insns = [
+            insn(0x1010, InsnFlow::Call, Some(0x3000)),
+            insn(0x2050, InsnFlow::Call, Some(0x3000)),
+        ];
+        let graph = build_call_graph(
+            &insns,
+            &[(0x1000, "first".into()), (0x2000, "second".into())],
+        );
+        assert_eq!(graph.nodes.get(&0x1000).unwrap().callees, vec![0x3000]);
+        assert_eq!(graph.nodes.get(&0x2000).unwrap().callees, vec![0x3000]);
+        assert_eq!(graph.nodes.get(&0x3000).unwrap().callers, vec![0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn call_before_first_function_is_ignored() {
+        let insns = [insn(0x0500, InsnFlow::Call, Some(0x3000))];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        assert!(graph.nodes.get(&0x1000).unwrap().callees.is_empty());
+        assert!(graph.nodes.get(&0x3000).unwrap().callers.is_empty());
+    }
+
+    #[test]
+    fn indirect_calls_are_ignored() {
+        let insns = [
+            insn(0x1000, InsnFlow::IndirectCall, Some(0x2000)),
+            insn(0x1010, InsnFlow::IndirectCall, None),
+        ];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        assert_eq!(graph.nodes.len(), 1);
+        assert!(graph.nodes.get(&0x1000).unwrap().callees.is_empty());
+    }
+
+    #[test]
+    fn call_without_target_creates_nothing() {
+        let insns = [insn(0x1000, InsnFlow::Call, None)];
+        let graph = build_call_graph(&insns, &[(0x1000, "main".into())]);
+        assert_eq!(graph.nodes.len(), 1);
+        assert!(graph.nodes.get(&0x1000).unwrap().callees.is_empty());
+    }
+
+    #[test]
+    fn seeded_target_keeps_its_name() {
+        let insns = [insn(0x1000, InsnFlow::Call, Some(0x2000))];
+        let graph = build_call_graph(
+            &insns,
+            &[(0x1000, "main".into()), (0x2000, "target".into())],
+        );
+        assert_eq!(graph.nodes.get(&0x2000).unwrap().name, "target");
+    }
+
+    #[test]
+    fn empty_inputs_produce_empty_graph() {
+        let graph = build_call_graph(&[], &[]);
+        assert!(graph.nodes.is_empty());
+    }
+}
