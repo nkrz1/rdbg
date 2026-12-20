@@ -1,6 +1,7 @@
 use rdbg_core::{Arch, RdbgError, Result};
 
 use iced_x86::code_asm::*;
+use iced_x86::{Decoder, DecoderOptions, Encoder, Register};
 
 #[derive(Clone, Copy)]
 enum Gpr {
@@ -743,6 +744,114 @@ fn encode_direct_branch(
     Ok(None)
 }
 
+fn encode_instruction(
+    bitness: u32,
+    mnemonic: &str,
+    operands: &[Operand],
+    addr: u64,
+) -> Result<Vec<u8>> {
+    let mut asm = CodeAssembler::new(bitness)
+        .map_err(|e| RdbgError::InvalidFormat(e.to_string()))?;
+    let outcome: std::result::Result<(), String> = match mnemonic {
+        "nop" => asm.nop().map_err(|e| e.to_string()),
+        "ret" | "retn" | "retq" => asm.ret().map_err(|e| e.to_string()),
+        "leave" => asm.leave().map_err(|e| e.to_string()),
+        "int3" => asm.int3().map_err(|e| e.to_string()),
+        "syscall" => asm.syscall().map_err(|e| e.to_string()),
+        "pause" => asm.pause().map_err(|e| e.to_string()),
+        "hlt" => asm.hlt().map_err(|e| e.to_string()),
+        "cqo" => asm.cqo().map_err(|e| e.to_string()),
+        "cdqe" => asm.cdqe().map_err(|e| e.to_string()),
+        "ud2" => asm.ud2().map_err(|e| e.to_string()),
+        "mov" | "add" | "sub" | "xor" | "and" | "or" | "cmp" | "test" | "adc" | "sbb" | "lea" => {
+            encode_two(&mut asm, mnemonic, operands)
+        }
+        "inc" | "dec" | "neg" | "not" => encode_unary(&mut asm, mnemonic, operands),
+        "push" | "pop" | "jmp" | "call" => encode_single(&mut asm, mnemonic, operands),
+        _ => Err(format!("unsupported instruction '{mnemonic}'")),
+    };
+    outcome.map_err(RdbgError::InvalidFormat)?;
+    asm.assemble(addr)
+        .map_err(|e| RdbgError::InvalidFormat(e.to_string()))
+}
+
+fn absolute_mem_target(operands: &[Operand]) -> Option<usize> {
+    operands.iter().position(|op| match op {
+        Operand::Mem {
+            base: None,
+            segment: None,
+            disp,
+            ..
+        } => *disp > i32::MAX as i64 || *disp < i32::MIN as i64,
+        _ => false,
+    })
+}
+
+fn encode_absolute_via_rip(
+    bitness: u32,
+    mnemonic: &str,
+    operands: &[Operand],
+    target_index: usize,
+    addr: u64,
+) -> Result<Vec<u8>> {
+    let absolute_count = operands
+        .iter()
+        .filter(|op| matches!(op, Operand::Mem { base: None, segment: None, disp, .. } if *disp > i32::MAX as i64 || *disp < i32::MIN as i64))
+        .count();
+    if absolute_count != 1 {
+        return Err(RdbgError::InvalidFormat(String::from(
+            "only one 64-bit absolute memory operand is supported per instruction",
+        )));
+    }
+    let target = match operands[target_index] {
+        Operand::Mem { disp, .. } => disp,
+        _ => return Err(RdbgError::InvalidFormat(String::from("invalid memory operand"))),
+    };
+    let placeholder: Vec<Operand> = operands
+        .iter()
+        .enumerate()
+        .map(|(idx, op)| match op {
+            Operand::Mem {
+                base: None,
+                segment: None,
+                width,
+                ..
+            } if idx == target_index => Operand::Mem {
+                segment: None,
+                base: None,
+                disp: 0x1000,
+                width: *width,
+            },
+            other => *other,
+        })
+        .collect();
+    let preliminary = encode_instruction(bitness, mnemonic, &placeholder, addr)?;
+    let mut decoder = Decoder::with_ip(bitness, &preliminary, addr, DecoderOptions::NONE);
+    let mut instruction = decoder.decode();
+    if instruction.len() != preliminary.len() {
+        return Err(RdbgError::InvalidFormat(String::from(
+            "failed to decode assembled instruction for absolute address rewrite",
+        )));
+    }
+    instruction.set_memory_base(Register::RIP);
+    instruction.set_memory_index(Register::None);
+    instruction.set_memory_displacement64(target as u64);
+    instruction.set_ip(addr);
+    let mut encoder = Encoder::new(bitness);
+    let encoded_len = encoder.encode(&instruction, addr).map_err(|e| {
+        RdbgError::InvalidFormat(format!(
+            "absolute address 0x{target:x} is out of RIP-relative range from 0x{addr:x} ({e}); load the address in a register first"
+        ))
+    })?;
+    let bytes = encoder.take_buffer();
+    if bytes.len() != encoded_len {
+        return Err(RdbgError::InvalidFormat(String::from(
+            "RIP-relative encoding produced an invalid length",
+        )));
+    }
+    Ok(bytes)
+}
+
 pub fn assemble_instruction(arch: Arch, addr: u64, text: &str) -> Result<Vec<u8>> {
     let bitness = match arch {
         Arch::X86 => 32,
@@ -764,29 +873,12 @@ pub fn assemble_instruction(arch: Arch, addr: u64, text: &str) -> Result<Vec<u8>
     if let Some(bytes) = encode_direct_branch(&mnemonic, addr, &operands)? {
         return Ok(bytes);
     }
-    let mut asm = CodeAssembler::new(bitness)
-        .map_err(|e| RdbgError::InvalidFormat(e.to_string()))?;
-    let outcome: std::result::Result<(), String> = match mnemonic.as_str() {
-        "nop" => asm.nop().map_err(|e| e.to_string()),
-        "ret" | "retn" | "retq" => asm.ret().map_err(|e| e.to_string()),
-        "leave" => asm.leave().map_err(|e| e.to_string()),
-        "int3" => asm.int3().map_err(|e| e.to_string()),
-        "syscall" => asm.syscall().map_err(|e| e.to_string()),
-        "pause" => asm.pause().map_err(|e| e.to_string()),
-        "hlt" => asm.hlt().map_err(|e| e.to_string()),
-        "cqo" => asm.cqo().map_err(|e| e.to_string()),
-        "cdqe" => asm.cdqe().map_err(|e| e.to_string()),
-        "ud2" => asm.ud2().map_err(|e| e.to_string()),
-        "mov" | "add" | "sub" | "xor" | "and" | "or" | "cmp" | "test" | "adc" | "sbb" | "lea" => {
-            encode_two(&mut asm, &mnemonic, &operands)
+    if bitness == 64 {
+        if let Some(target_index) = absolute_mem_target(&operands) {
+            return encode_absolute_via_rip(bitness, &mnemonic, &operands, target_index, addr);
         }
-        "inc" | "dec" | "neg" | "not" => encode_unary(&mut asm, &mnemonic, &operands),
-        "push" | "pop" | "jmp" | "call" => encode_single(&mut asm, &mnemonic, &operands),
-        _ => Err(format!("unsupported instruction '{mnemonic}'")),
-    };
-    outcome.map_err(RdbgError::InvalidFormat)?;
-    asm.assemble(addr)
-        .map_err(|e| RdbgError::InvalidFormat(e.to_string()))
+    }
+    encode_instruction(bitness, &mnemonic, &operands, addr)
 }
 
 pub fn assemble_instruction_keep_size(
@@ -833,6 +925,31 @@ mod tests {
         assert_eq!(abs, vec![0x48, 0x8B, 0x0C, 0x25, 0x60, 0x00, 0x00, 0x00]);
         let fs_mov = assemble_instruction(Arch::X64, 0x14000_1000, "mov eax, fs:[0x30]").unwrap();
         assert_eq!(fs_mov, vec![0x64, 0xA1, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn assembles_high_absolute_address_as_rip_relative() {
+        let addr = 0x7ff8_83ae_af2d;
+        let target = 0x7ff8_83bc_20b0;
+        let bytes = assemble_instruction(
+            Arch::X64,
+            addr,
+            "mov dword ptr [0x7ff883bc20b0], 2",
+        )
+        .unwrap();
+        let mut decoder = Decoder::with_ip(64, &bytes, addr, DecoderOptions::NONE);
+        let insn = decoder.decode();
+        assert_eq!(insn.memory_base(), Register::RIP);
+        assert_eq!(insn.ip_rel_memory_address(), target);
+        assert_eq!(insn.len(), bytes.len());
+    }
+
+    #[test]
+    fn rejects_out_of_range_absolute_address() {
+        let err = assemble_instruction(Arch::X64, 0x1000, "mov dword ptr [0x7ff883bc20b0], 2");
+        assert!(err.is_err());
+        let message = err.unwrap_err().to_string();
+        assert!(message.contains("RIP-relative range"), "{message}");
     }
 
     #[test]
