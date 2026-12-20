@@ -91,6 +91,7 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         let mut nav: Option<Address> = None;
         let mut goto_disasm: Option<Address> = None;
         let mut hex_edit_req: Option<(Address, String)> = None;
+        let mut bp_action: Option<RowMenuAction> = None;
         egui::ScrollArea::both()
             .id_salt("hex_main")
             .auto_shrink([false, false])
@@ -174,6 +175,20 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             ui.close_menu();
                                         }
                                         ui.separator();
+                                        if ui.button("Set RIP here").clicked() {
+                                            bp_action = Some(RowMenuAction::SetRip(row_addr));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Edit bytes...").clicked() {
+                                            hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
+                                            ui.close_menu();
+                                        }
+                                        ui.menu_button("Breakpoints", |ui| {
+                                            if let Some(chosen) = breakpoint_menu_items(ui, row_addr) {
+                                                bp_action = Some(chosen);
+                                            }
+                                        });
+                                        ui.separator();
                                         if ui.button("Go to Disassembly").clicked() {
                                             goto_disasm = Some(row_addr);
                                             ui.close_menu();
@@ -217,6 +232,9 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         if let Some(req) = hex_edit_req {
             state.hex_edit = Some(req);
+        }
+        if let Some(action) = bp_action {
+            apply_row_action(state, action);
         }
     }
     ui.horizontal(|ui| {

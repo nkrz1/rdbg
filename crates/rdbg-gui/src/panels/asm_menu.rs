@@ -10,6 +10,11 @@ pub(crate) enum RowMenuAction {
     Hex(Address),
     Decompile(Address),
     ToggleBreakpoint(Address),
+    ConditionalBreakpoint(Address),
+    ToggleBreakpointEnabled(Address),
+    HardwareBreakpoint(Address),
+    MemoryBreakpoint(Address),
+    RemoveBreakpointsAt(Address),
     SetRip(Address),
 }
 
@@ -123,6 +128,114 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
             decompile_shortcut(state);
         }
         RowMenuAction::ToggleBreakpoint(addr) => toggle_breakpoint_at(state, addr),
+        RowMenuAction::ConditionalBreakpoint(addr) => {
+            let outcome = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => {
+                        let mut ids = sess.breakpoints.ids_for_address(addr);
+                        let mut error = None;
+                        if ids.is_empty() {
+                            match add_software_breakpoint(sess, addr) {
+                                Ok(id) => ids.push(id),
+                                Err(e) => error = Some(format!("breakpoint at 0x{addr:x} failed: {e}")),
+                            }
+                        }
+                        match (ids.first().copied(), error) {
+                            (Some(id), _) => {
+                                let cond = sess
+                                    .breakpoints
+                                    .find_by_id(id)
+                                    .and_then(|bp| bp.condition.clone())
+                                    .unwrap_or_default();
+                                Ok((id, cond))
+                            }
+                            (None, Some(err)) => Err(err),
+                            (None, None) => Err(String::from("breakpoint: no active debug session")),
+                        }
+                    }
+                    None => Err(String::from("breakpoint: no active debug session")),
+                }
+            };
+            match outcome {
+                Ok((id, cond)) => state.bp_condition_edit = Some((id, cond)),
+                Err(e) => push_log(state, e),
+            }
+        }
+        RowMenuAction::ToggleBreakpointEnabled(addr) => {
+            let messages = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => {
+                        let ids = sess.breakpoints.ids_for_address(addr);
+                        if ids.is_empty() {
+                            vec![format!("no breakpoint at 0x{addr:x}")]
+                        } else {
+                            let any_enabled = sess
+                                .breakpoints
+                                .list()
+                                .iter()
+                                .any(|bp| bp.address == addr && bp.enabled);
+                            set_breakpoints_enabled(sess, &ids, !any_enabled)
+                        }
+                    }
+                    None => vec![String::from("breakpoint: no active debug session")],
+                }
+            };
+            for line in messages {
+                push_log(state, line);
+            }
+        }
+        RowMenuAction::HardwareBreakpoint(addr) => {
+            let message = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match add_hardware_breakpoint(sess, addr, 0, 1) {
+                        Ok(id) => format!("Breakpoint #{id} (hardware slot 0 size 1) set at 0x{addr:x}"),
+                        Err(e) => format!("bph at 0x{addr:x} failed: {e}"),
+                    },
+                    None => String::from("breakpoint: no active debug session"),
+                }
+            };
+            push_log(state, message);
+        }
+        RowMenuAction::MemoryBreakpoint(addr) => {
+            let message = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match add_memory_breakpoint(sess, addr, 0x1000) {
+                        Ok(id) => format!("Breakpoint #{id} (memory size 0x1000) set at 0x{addr:x}"),
+                        Err(e) => format!("bpm at 0x{addr:x} failed: {e}"),
+                    },
+                    None => String::from("breakpoint: no active debug session"),
+                }
+            };
+            push_log(state, message);
+        }
+        RowMenuAction::RemoveBreakpointsAt(addr) => {
+            let messages = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => {
+                        let ids = sess.breakpoints.ids_for_address(addr);
+                        if ids.is_empty() {
+                            vec![format!("no breakpoint at 0x{addr:x}")]
+                        } else {
+                            remove_breakpoints(sess, &ids)
+                        }
+                    }
+                    None => vec![String::from("breakpoint: no active debug session")],
+                }
+            };
+            for line in messages {
+                push_log(state, line);
+            }
+        }
         RowMenuAction::SetRip(addr) => {
             navigate_to(state, addr);
             let message = {
@@ -194,6 +307,39 @@ impl RowCopyContext {
     }
 }
 
+pub(crate) fn breakpoint_menu_items(
+    ui: &mut egui::Ui,
+    address: Address,
+) -> Option<RowMenuAction> {
+    let mut action = None;
+    if ui.button("Toggle breakpoint (F2)").clicked() {
+        action = Some(RowMenuAction::ToggleBreakpoint(address));
+        ui.close_menu();
+    }
+    if ui.button("Conditional breakpoint...").clicked() {
+        action = Some(RowMenuAction::ConditionalBreakpoint(address));
+        ui.close_menu();
+    }
+    if ui.button("Disable / Enable breakpoint").clicked() {
+        action = Some(RowMenuAction::ToggleBreakpointEnabled(address));
+        ui.close_menu();
+    }
+    ui.separator();
+    if ui.button("Hardware breakpoint (DR0)").clicked() {
+        action = Some(RowMenuAction::HardwareBreakpoint(address));
+        ui.close_menu();
+    }
+    if ui.button("Memory breakpoint (0x1000)").clicked() {
+        action = Some(RowMenuAction::MemoryBreakpoint(address));
+        ui.close_menu();
+    }
+    if ui.button("Remove all breakpoints here").clicked() {
+        action = Some(RowMenuAction::RemoveBreakpointsAt(address));
+        ui.close_menu();
+    }
+    action
+}
+
 pub(crate) fn disasm_row_context_menu(
     ui: &mut egui::Ui,
     line: &DisasmLine,
@@ -248,10 +394,11 @@ pub(crate) fn disasm_row_context_menu(
         action = Some(RowMenuAction::Label(line.address));
         ui.close_menu();
     }
-    if ui.button("Toggle breakpoint (F2)").clicked() {
-        action = Some(RowMenuAction::ToggleBreakpoint(line.address));
-        ui.close_menu();
-    }
+    ui.menu_button("Breakpoints", |ui| {
+        if let Some(chosen) = breakpoint_menu_items(ui, line.address) {
+            action = Some(chosen);
+        }
+    });
     if ui.button("Set RIP here").clicked() {
         action = Some(RowMenuAction::SetRip(line.address));
         ui.close_menu();
