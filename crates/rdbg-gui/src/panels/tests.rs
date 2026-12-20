@@ -199,6 +199,7 @@
         let state = GuiState::default();
         assert_eq!(state.dock_side, DockSide::Bottom);
         assert_eq!(state.dock_tab, Some(CenterTab::Cfg));
+        assert!(state.main_open);
     }
 
     #[test]

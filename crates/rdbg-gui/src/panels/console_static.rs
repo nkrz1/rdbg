@@ -16,6 +16,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
         "tab" => match favorites::center_tab_from_key(rest) {
             Some(tab) => {
                 state.center_tab = tab;
+                state.main_open = true;
                 push_log(state, format!("tab -> {rest}"));
             }
             None => push_log(state, format!("unknown tab: {rest}")),

@@ -480,7 +480,10 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
             None => state.console_log.push("[plugin] usage: goto 0xADDR".into()),
         },
         "tab" => match favorites::center_tab_from_key(rest) {
-            Some(tab) if tab.visible_in(state.mode) => state.center_tab = tab,
+            Some(tab) if tab.visible_in(state.mode) => {
+                state.center_tab = tab;
+                state.main_open = true;
+            }
             Some(_) => state
                 .console_log
                 .push(format!("[plugin] tab not available in {} mode: {rest}", state.mode.label())),
@@ -756,7 +759,10 @@ pub fn run_script_action(state: &mut GuiState, script_name: &str, action_label: 
 
 pub fn execute_favorite(state: &mut GuiState, fav: &Favorite) {
     match &fav.action {
-        FavoriteAction::CenterTab(tab) if tab.visible_in(state.mode) => state.center_tab = *tab,
+        FavoriteAction::CenterTab(tab) if tab.visible_in(state.mode) => {
+            state.center_tab = *tab;
+            state.main_open = true;
+        }
         FavoriteAction::BottomTab(tab) if tab.visible_in(state.mode) => state.bottom_tab = *tab,
         FavoriteAction::CenterTab(_) | FavoriteAction::BottomTab(_) => {
             push_log(state, format!("Not available in {} mode", state.mode.label()));
