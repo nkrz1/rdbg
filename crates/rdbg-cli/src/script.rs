@@ -228,6 +228,7 @@ impl<'a> HeadlessRunner<'a> {
                 Err(_) => self.push(format!("error: invalid pid: {rest}")),
             },
             "goto" => self.goto(rest),
+            "clear" | "cls" => self.push("[headless] console cleared"),
             "tab" | "bottom" | "settings" | "reload" | "favorite" => {
                 self.push(format!("[headless] ignored: {head} {rest}").trim().to_string());
             }
@@ -365,6 +366,7 @@ impl<'a> HeadlessRunner<'a> {
             "disasm" | "disassemble" => self.disasm_command(&parts),
             "decompile" => self.address_tool("decompile", &parts, json!({})),
             "cfg" => self.address_tool("cfg", &parts, json!({})),
+            "callgraph" => self.address_tool("callgraph", &parts, json!({})),
             "refs" | "references" => self.address_tool("references", &parts, json!({})),
             "search" => self.search_command(rest),
             "hex" | "mem" => self.hex_command(&parts),

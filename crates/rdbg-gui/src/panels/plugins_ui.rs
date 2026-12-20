@@ -637,7 +637,7 @@ fn resolve_target_action(
     matched.unwrap_or_else(|| (rest.to_string(), String::new()))
 }
 
-fn run_mcp_call(state: &mut GuiState, tool: &str, args: &serde_json::Value) -> (bool, String) {
+pub(crate) fn run_mcp_call(state: &mut GuiState, tool: &str, args: &serde_json::Value) -> (bool, String) {
     let result = {
         let mcp = mcp_arc(state);
         let mut guard = lock_mcp(&mcp);

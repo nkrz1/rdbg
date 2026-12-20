@@ -5,6 +5,182 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
         "clear" | "cls" => {
             state.console_log.clear();
         }
+        "mcp" => {
+            let (tool, args_text) = rest
+                .split_once(char::is_whitespace)
+                .unwrap_or((rest.trim(), "{}"));
+            let tool = tool.trim();
+            if tool.is_empty() {
+                push_log(state, "usage: mcp <tool> [json args]".into());
+                return true;
+            }
+            let args: serde_json::Value = if args_text.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                match serde_json::from_str(args_text.trim()) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        push_log(state, format!("bad mcp args: {e}"));
+                        return true;
+                    }
+                }
+            };
+            let (is_err, text) = run_mcp_call(state, tool, &args);
+            push_log(
+                state,
+                format!("mcp {tool}: {}", if is_err { "error" } else { "ok" }),
+            );
+            for line in text.lines().take(120) {
+                push_log(state, line.to_string());
+            }
+            if tool == "pe_open" && !is_err {
+                let entry = {
+                    let mcp = mcp_arc(state);
+                    let guard = lock_mcp(&mcp);
+                    guard
+                        .pe
+                        .as_ref()
+                        .map(|pe| pe.info.image_base + pe.info.entry_point_rva as u64)
+                };
+                if let Some(addr) = entry {
+                    state.cursor_addr = addr;
+                    state.cursor_input = format!("0x{addr:x}");
+                }
+                state.functions.clear();
+                state.functions_loaded = false;
+                state.search_items.clear();
+                state.search_loaded_mode = None;
+                state.search_saved.clear();
+                state.disasm_lines.clear();
+                state.disasm_key.clear();
+                state.last_live_rip = 0;
+            }
+        }
+        "open" => {
+            let path = rest.trim().trim_matches('"');
+            if path.is_empty() {
+                push_log(state, "usage: open <path>".into());
+            } else {
+                state.target_path = path.to_string();
+                crate::load_static_pe(state);
+            }
+        }
+        "launch" => {
+            let path = rest.trim().trim_matches('"');
+            if path.is_empty() {
+                push_log(state, "usage: launch <exe> [args...]".into());
+            } else {
+                state.target_path = path.to_string();
+                crate::app::launch_debug(state);
+            }
+        }
+        "attach" => match rest.trim().parse::<u32>() {
+            Ok(pid) => {
+                let (is_err, text) = run_mcp_call(state, "debug_attach", &serde_json::json!({ "pid": pid }));
+                push_log(
+                    state,
+                    if is_err {
+                        format!("attach failed: {text}")
+                    } else {
+                        text
+                    },
+                );
+            }
+            Err(_) => push_log(state, "usage: attach <pid>".into()),
+        },
+        "eval" | "e" => {
+            let expr = rest.trim();
+            if let Some(value) = expr.strip_prefix("dbg.trace=") {
+                let action = if value.eq_ignore_ascii_case("true") { "enable" } else { "disable" };
+                let (_, text) = run_mcp_call(state, "debug_trace", &serde_json::json!({ "action": action }));
+                for line in text.lines().take(40) {
+                    push_log(state, line.to_string());
+                }
+            } else {
+                let (is_err, text) = run_mcp_call(state, "debug_eval", &serde_json::json!({ "expr": expr }));
+                for line in text.lines().take(40) {
+                    push_log(state, if is_err { format!("eval failed: {line}") } else { line.to_string() });
+                }
+            }
+        }
+        "callgraph" => {
+            let Some((_, _, default_addr)) = active_source(state) else {
+                push_log(state, "no PE or session loaded".into());
+                return true;
+            };
+            let addr = parts
+                .get(1)
+                .and_then(|s| parse_hex(s))
+                .unwrap_or(if state.cursor_addr != 0 { state.cursor_addr } else { default_addr });
+            let (is_err, text) = run_mcp_call(state, "callgraph", &serde_json::json!({ "address": format!("0x{addr:x}") }));
+            for line in text.lines().take(120) {
+                push_log(state, if is_err { format!("callgraph failed: {line}") } else { line.to_string() });
+            }
+        }
+        "iocs-live" => {
+            let (_, text) = run_mcp_call(state, "debug_security", &serde_json::json!({ "action": "live_injection" }));
+            for line in text.lines().take(80) {
+                push_log(state, line.to_string());
+            }
+        }
+        "threats" => {
+            let sub = parts.get(1).copied().unwrap_or("list");
+            let payload = match sub {
+                "apply" => {
+                    let addr = parts.get(2).copied().unwrap_or("");
+                    let data = parts.get(3..).map(|s| s.join(" ")).unwrap_or_default();
+                    serde_json::json!({ "action": "threats_apply", "address": addr, "data": data })
+                }
+                "revert" => {
+                    let mut payload = serde_json::json!({ "action": "threats_revert" });
+                    if let Some(index) = parts.get(2).and_then(|s| s.parse::<u64>().ok()) {
+                        payload["index"] = serde_json::json!(index);
+                    }
+                    payload
+                }
+                _ => serde_json::json!({ "action": "threats_list" }),
+            };
+            let (_, text) = run_mcp_call(state, "debug_security", &payload);
+            for line in text.lines().take(120) {
+                push_log(state, line.to_string());
+            }
+        }
+        "input" => {
+            let (_, text) = run_mcp_call(state, "debug_security", &serde_json::json!({ "action": "input_tracer" }));
+            for line in text.lines().take(120) {
+                push_log(state, line.to_string());
+            }
+        }
+        "patch1337" => {
+            if parts.len() < 4 {
+                push_log(state, "usage: patch1337 <pe_path> <patch.1337> <out_path>".into());
+                return true;
+            }
+            let args = serde_json::json!({
+                "pe_path": parts[1],
+                "patch_path": parts[2],
+                "out_path": parts[3],
+            });
+            let (is_err, text) = run_mcp_call(state, "patch_apply_1337", &args);
+            for line in text.lines().take(40) {
+                push_log(state, if is_err { format!("patch1337 failed: {line}") } else { line.to_string() });
+            }
+        }
+        "dump" | "minidump" => {
+            let out_path = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default().trim_matches('"').to_string();
+            if out_path.is_empty() {
+                push_log(state, "usage: dump <out.dmp>".into());
+                return true;
+            }
+            let (is_err, text) = run_mcp_call(
+                state,
+                "debug_minidump",
+                &serde_json::json!({ "out_path": out_path, "full_memory": false }),
+            );
+            for line in text.lines().take(40) {
+                push_log(state, if is_err { format!("dump failed: {line}") } else { line.to_string() });
+            }
+        }
         "goto" => match parse_hex(rest) {
             Some(addr) => {
                 navigate_to(state, addr);
@@ -692,11 +868,14 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "search <ascii|wide|hex|asm|rop|value|coderefs|magic> <query>",
                     "hex [addr] [len]",
                     "info | sections | imports | exports | strings | iocs | symbols",
+                    "open <path> | launch <exe> | attach <pid> | mcp <tool> [json args]",
+                    "callgraph [addr] | iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input",
+                    "patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             } else {
                 &[
                     "clear | cls | goto <addr> | tab <name> | bottom <panel>",
-                    "disasm [addr] [count] | functions | decompile [addr] | cfg [addr] | refs [addr]",
+                    "disasm [addr] [count] | functions | decompile [addr] | cfg [addr] | refs [addr] | callgraph [addr]",
                     "search <ascii|wide|hex|asm|rop|value|coderefs|magic> <query>",
                     "hex [addr] [len] | write <hexbytes>",
                     "info | sections | imports | exports | strings | iocs | symbols",
@@ -706,7 +885,10 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>",
                     "regs | bt | stack | bp <addr> | bph <addr> [slot] [size] | bpm <addr> [size] | bl",
                     "bc [id|addr] | bd <id|addr> | be <id|addr> | refresh | restart | detach | stop",
-                    "e dbg.trace=true|false",
+                    "e <expr> | eval <expr> | e dbg.trace=true|false",
+                    "open <path> | launch <exe> | attach <pid> | dump <out.dmp> | minidump <out.dmp>",
+                    "iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input | mcp <tool> [json args]",
+                    "patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             };
             for line in lines {

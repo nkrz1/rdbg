@@ -105,15 +105,7 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
     let mut confirm = false;
     let mut cancel = false;
     let arch = current_arch(state);
-    let encoded = assemble_instruction_keep_size(
-        arch,
-        dialog.address,
-        &dialog.input,
-        dialog.original_len,
-        dialog.keep_size,
-        dialog.fill_nops,
-    );
-    let mut asmit = 0u8;
+    let mut encoded: Option<rdbg_core::Result<Vec<u8>>> = None;
     egui::Window::new(format!("Assemble at 0x{:016x}", dialog.address))
         .collapsible(false)
         .resizable(false)
@@ -131,16 +123,26 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
             ui.horizontal(|ui| {
                 ui.checkbox(&mut dialog.keep_size, "Keep size");
                 ui.checkbox(&mut dialog.fill_nops, "Fill with NOPs");
-                ui.radio_value(&mut asmit, 0, "asmit (iced-x86)");
             });
-            match &encoded {
+            let result = assemble_instruction_keep_size(
+                arch,
+                dialog.address,
+                &dialog.input,
+                dialog.original_len,
+                dialog.keep_size,
+                dialog.fill_nops,
+            );
+            match &result {
                 Ok(bytes) => {
                     ui.colored_label(
                         egui::Color32::from_rgb(130, 225, 150),
                         "Instruction encoded successfully!",
                     );
                     let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
-                    ui.label(format!("Bytes: {hex}"));
+                    ui.label(format!("Bytes ({}): {hex}", bytes.len()));
+                    if dialog.keep_size && dialog.original_len > 0 {
+                        ui.label(format!("Size kept: {} bytes", dialog.original_len));
+                    }
                 }
                 Err(e) => {
                     ui.colored_label(
@@ -157,8 +159,13 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                     cancel = true;
                 }
             });
+            encoded = Some(result);
         });
     if confirm {
+        let Some(encoded) = encoded else {
+            state.assemble_dialog = Some(dialog);
+            return;
+        };
         match &encoded {
             Ok(bytes) => {
                 let target = translate_address(state, dialog.address);
