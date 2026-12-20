@@ -122,7 +122,17 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
             }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut dialog.keep_size, "Keep size");
-                ui.checkbox(&mut dialog.fill_nops, "Fill with NOPs");
+                ui.checkbox(&mut dialog.fill_nops, "Fill with NOPs")
+                    .on_hover_text("Pads leftover bytes with 0x90 when the replacement is shorter");
+                if ui
+                    .button("NOP out")
+                    .on_hover_text("Replace the whole instruction with NOPs")
+                    .clicked()
+                {
+                    dialog.input = String::from("nop");
+                    dialog.keep_size = true;
+                    dialog.fill_nops = true;
+                }
             });
             let result = assemble_instruction_keep_size(
                 arch,
