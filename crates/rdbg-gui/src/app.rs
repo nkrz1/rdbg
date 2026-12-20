@@ -61,6 +61,7 @@ impl RdbgApp {
                 "--tab" if i + 1 < args.len() => {
                     state.center_tab = match args[i + 1].as_str() {
                         "functions" => CenterTab::Functions,
+                        "searchers" | "strings" => CenterTab::Searchers,
                         "seh" => CenterTab::Seh,
                         "symbols" => CenterTab::Symbols,
                         "script" => CenterTab::Script,
@@ -69,7 +70,6 @@ impl RdbgApp {
                         "callgraph" => CenterTab::CallGraph,
                         "decompiler" => CenterTab::Decompiler,
                         "references" => CenterTab::References,
-                        "searchers" => CenterTab::Searchers,
                         "sections" => CenterTab::Sections,
                         "hex" => CenterTab::Hex,
                         _ => CenterTab::Disassembly,
@@ -612,11 +612,12 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
         Ok(bytes) => match PeImage::parse(bytes) {
             Ok(pe) => {
                 let section_count = pe.sections.len();
+                                state.search_saved.clear();
                 let pdb_prompt = pe
-                    .info
-                    .pdb_path
-                    .as_deref()
-                    .and_then(|declared| panels::pdb_prompt_for(&state.target_path, declared));
+                        .info
+                        .pdb_path
+                        .as_deref()
+                        .and_then(|declared| panels::pdb_prompt_for(&state.target_path, declared));
                 state.cursor_addr = pe.info.image_base + pe.info.entry_point_rva as u64;
                 {
                     let mut guard = mcp_lock(state);

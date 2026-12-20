@@ -159,6 +159,49 @@
     }
 
     #[test]
+    fn search_results_persist_per_mode() {
+        let mut state = loaded_state("notepad.exe");
+        state.search_mode = SearchMode::Assembly;
+        state.search_query = String::from("jmp");
+        run_gui_search(&mut state);
+        let asm_items = state.search_items.clone();
+        let asm_count = state.search_loaded_mode;
+        assert_eq!(asm_count, Some(SearchMode::Assembly));
+        switch_search_mode(&mut state, SearchMode::Hex);
+        assert!(state.search_query.is_empty());
+        state.search_query = String::from("4d 5a");
+        run_gui_search(&mut state);
+        let hex_items = state.search_items.clone();
+        assert_eq!(state.search_loaded_mode, Some(SearchMode::Hex));
+        switch_search_mode(&mut state, SearchMode::Assembly);
+        assert_eq!(state.search_query, "jmp");
+        assert_eq!(state.search_items, asm_items);
+        assert_eq!(state.search_loaded_mode, Some(SearchMode::Assembly));
+        switch_search_mode(&mut state, SearchMode::Hex);
+        assert_eq!(state.search_query, "4d 5a");
+        assert_eq!(state.search_items, hex_items);
+    }
+
+    #[test]
+    fn coderefs_and_magic_searches_run() {
+        let mut state = loaded_state("notepad.exe");
+        let entry = state.cursor_addr;
+        switch_search_mode(&mut state, SearchMode::CodeRefs);
+        state.search_query.clear();
+        state.cursor_addr = entry;
+        run_gui_search(&mut state);
+        let log = state.console_log.join("\n");
+        assert!(log.contains("results collected (CodeRefs)"), "{log}");
+        switch_search_mode(&mut state, SearchMode::Magic);
+        state.search_query.clear();
+        run_gui_search(&mut state);
+        let log = state.console_log.join("\n");
+        assert!(log.contains("results collected (Magic)"), "{log}");
+        assert_eq!(state.search_loaded_mode, Some(SearchMode::Magic));
+        assert_eq!(state.search_query, "");
+    }
+
+    #[test]
     fn script_action_chain_plugins_and_scripts_by_name() {
         let mut state = loaded_state("notepad.exe");
         let script = plugins::parse_plugin(

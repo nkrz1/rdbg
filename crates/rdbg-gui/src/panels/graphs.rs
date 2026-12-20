@@ -42,11 +42,17 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                let mut job = highlight_cpp(text, 13.0);
+                job.wrap.max_width = wrap_width;
+                ui.fonts(|fonts| fonts.layout_job(job))
+            };
             ui.add(
                 egui::TextEdit::multiline(&mut state.decompiled_text)
                     .font(egui::TextStyle::Monospace)
                     .desired_width(f32::INFINITY)
-                    .desired_rows(28),
+                    .desired_rows(28)
+                    .layouter(&mut layouter),
             );
         });
 }

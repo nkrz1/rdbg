@@ -314,7 +314,6 @@ pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {
         CenterTab::Plugins => "tab.plugins",
         CenterTab::Searchers => "tab.searchers",
         CenterTab::Hex => "tab.hex",
-        CenterTab::Strings => "tab.strings",
         CenterTab::Imports => "tab.imports",
         CenterTab::Exports => "tab.exports",
         CenterTab::Sections => "tab.sections",

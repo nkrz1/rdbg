@@ -14,7 +14,6 @@ pub enum CenterTab {
     Plugins,
     Searchers,
     Hex,
-    Strings,
     Imports,
     Exports,
     Sections,
@@ -35,7 +34,7 @@ pub enum BottomTab {
     Console,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SearchMode {
     Ascii,
     Wide,
@@ -53,6 +52,14 @@ pub struct FunctionEntry {
     pub name: String,
     pub size: u64,
     pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SavedSearch {
+    pub query: String,
+    pub items: Vec<(Address, String)>,
+    pub loaded: bool,
+    pub source: String,
 }
 
 pub struct PdbPrompt {
@@ -95,6 +102,7 @@ pub struct GuiState {
     pub search_items: Vec<(Address, String)>,
     pub search_loaded_mode: Option<SearchMode>,
     pub search_loaded_source: String,
+    pub search_saved: std::collections::HashMap<SearchMode, SavedSearch>,
     pub functions: Vec<FunctionEntry>,
     pub functions_loaded: bool,
     pub function_filter: String,
@@ -174,6 +182,7 @@ impl Default for GuiState {
             search_items: Vec::new(),
             search_loaded_mode: None,
             search_loaded_source: String::new(),
+            search_saved: std::collections::HashMap::new(),
             functions: Vec::new(),
             functions_loaded: false,
             function_filter: String::new(),

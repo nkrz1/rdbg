@@ -47,6 +47,7 @@ mod runtime;
 mod searchers;
 mod source;
 mod symbols;
+mod syntax;
 mod tabs;
 mod types;
 
@@ -63,6 +64,7 @@ pub(crate) use runtime::*;
 pub(crate) use searchers::*;
 pub(crate) use source::*;
 pub(crate) use symbols::*;
+pub(crate) use syntax::*;
 pub(crate) use tabs::*;
 pub(crate) use types::*;
 

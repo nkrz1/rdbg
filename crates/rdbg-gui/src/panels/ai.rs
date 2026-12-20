@@ -33,7 +33,7 @@ pub fn apply_ai_click(state: &mut GuiState, entry: &AiActivity) {
                 state.search_query = query;
             }
             let mode = extract_arg(&entry.args_text, "mode");
-            state.search_mode = match mode.as_str() {
+            let target = match mode.as_str() {
                 "wide" => SearchMode::Wide,
                 "hex" => SearchMode::Hex,
                 "asm" => SearchMode::Assembly,
@@ -43,12 +43,16 @@ pub fn apply_ai_click(state: &mut GuiState, entry: &AiActivity) {
                 "magic" => SearchMode::Magic,
                 _ => SearchMode::Ascii,
             };
+            switch_search_mode(state, target);
             run_gui_search(state);
         }
         "pe_info" => state.center_tab = CenterTab::FileInfo,
         "pe_imports" => state.center_tab = CenterTab::Imports,
         "pe_exports" => state.center_tab = CenterTab::Exports,
-        "pe_strings" => state.center_tab = CenterTab::Strings,
+        "pe_strings" => {
+            state.center_tab = CenterTab::Searchers;
+            switch_search_mode(state, SearchMode::Ascii);
+        }
         "pe_iocs" => state.center_tab = CenterTab::Iocs,
         "debug_security" => state.center_tab = CenterTab::Security,
         "debug_bp_add" => {

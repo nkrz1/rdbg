@@ -206,36 +206,6 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     });
 }
 
-pub(crate) fn render_strings_tab(ui: &mut egui::Ui, state: &mut GuiState) {
-    let started = std::time::Instant::now();
-    let source = source_key(state);
-    let strings = {
-        let mcp = mcp_arc(state);
-        let guard = lock_mcp(&mcp);
-        guard
-            .pe
-            .as_ref()
-            .map(|pe| extract_strings(pe, 5))
-            .unwrap_or_default()
-    };
-    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-    log_once(
-        state,
-        "strings",
-        format!("{source}|{}", strings.len()),
-        format!("{} strings extracted in {:.3} ms", strings.len(), elapsed),
-    );
-    egui::ScrollArea::both()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for s in strings.iter().take(400) {
-                ui.label(
-                    egui::RichText::new(format!("0x{:08x}: {}", s.offset, s.value)).monospace(),
-                );
-            }
-        });
-}
-
 pub(crate) fn render_imports_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
     let source = source_key(state);

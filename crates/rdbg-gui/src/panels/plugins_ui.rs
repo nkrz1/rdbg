@@ -562,6 +562,7 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
                 state.functions_loaded = false;
                 state.search_items.clear();
                 state.search_loaded_mode = None;
+                state.search_saved.clear();
                 state.disasm_lines.clear();
                 state.disasm_key.clear();
                 state.last_live_rip = 0;
@@ -786,12 +787,15 @@ pub fn render_favorites_overlay(ctx: &egui::Context, state: &mut GuiState) {
         return;
     };
     let pointer = ctx.pointer_hover_pos();
-    let previous_popup = state.favorites_popup_rect.unwrap_or(btn_rect);
-    let zone = btn_rect.union(previous_popup).expand(10.0);
     if let Some(p) = pointer {
-        if btn_rect.expand(2.0).contains(p) {
+        let over_button = btn_rect.expand(2.0).contains(p);
+        let over_popup = state
+            .favorites_popup_rect
+            .map(|rect| rect.expand(2.0).contains(p))
+            .unwrap_or(false);
+        if over_button {
             state.favorites_open = true;
-        } else if state.favorites_open && !zone.contains(p) {
+        } else if state.favorites_open && !over_popup {
             state.favorites_open = false;
             state.favorites_popup_rect = None;
             return;

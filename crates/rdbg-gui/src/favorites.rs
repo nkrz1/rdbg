@@ -40,7 +40,6 @@ pub fn center_tab_key(tab: CenterTab) -> &'static str {
         CenterTab::Plugins => "plugins",
         CenterTab::Searchers => "searchers",
         CenterTab::Hex => "hex",
-        CenterTab::Strings => "strings",
         CenterTab::Imports => "imports",
         CenterTab::Exports => "exports",
         CenterTab::Sections => "sections",
@@ -64,7 +63,6 @@ pub fn center_tab_from_key(key: &str) -> Option<CenterTab> {
         "plugins" => CenterTab::Plugins,
         "searchers" | "search" => CenterTab::Searchers,
         "hex" => CenterTab::Hex,
-        "strings" => CenterTab::Strings,
         "imports" => CenterTab::Imports,
         "exports" => CenterTab::Exports,
         "sections" => CenterTab::Sections,
@@ -90,7 +88,6 @@ pub fn center_tab_label(tab: CenterTab) -> &'static str {
         CenterTab::Plugins => "Plugins",
         CenterTab::Searchers => "Searchers",
         CenterTab::Hex => "Hex",
-        CenterTab::Strings => "Strings",
         CenterTab::Imports => "Imports",
         CenterTab::Exports => "Exports",
         CenterTab::Sections => "Sections",
@@ -212,7 +209,7 @@ pub fn save_favorites(favorites: &[Favorite]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const CENTER_TABS: [CenterTab; 19] = [
+    const CENTER_TABS: [CenterTab; 18] = [
         CenterTab::Disassembly,
         CenterTab::Functions,
         CenterTab::Decompiler,
@@ -225,7 +222,6 @@ mod tests {
         CenterTab::Plugins,
         CenterTab::Searchers,
         CenterTab::Hex,
-        CenterTab::Strings,
         CenterTab::Imports,
         CenterTab::Exports,
         CenterTab::Sections,

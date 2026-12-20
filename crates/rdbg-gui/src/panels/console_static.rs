@@ -200,7 +200,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
         }
         "search" => {
             let (mode_token, query) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            state.search_mode = parse_search_mode(mode_token);
+            let target = parse_search_mode(mode_token);
+            switch_search_mode(state, target);
             state.search_query = query.trim().trim_matches('"').to_string();
             state.search_items.clear();
             state.search_loaded_mode = None;
