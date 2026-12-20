@@ -1,5 +1,32 @@
 use super::*;
 
+pub(crate) fn collect_module_exports(
+    modules: &[rdbg_core::ModuleInfo],
+) -> Vec<ModuleSymbolEntry> {
+    let mut rows = Vec::new();
+    for module in modules {
+        let Ok(bytes) = fs::read(&module.path) else {
+            continue;
+        };
+        let Ok(pe) = rdbg_pe::PeImage::parse(bytes) else {
+            continue;
+        };
+        for export in &pe.exports {
+            let name = export
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("ord_{}", export.ordinal));
+            rows.push(ModuleSymbolEntry {
+                address: module.base.wrapping_add(export.rva as u64),
+                module: module.name.clone(),
+                name,
+                kind: "export",
+            });
+        }
+    }
+    rows
+}
+
 pub(crate) fn render_symbols_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
     let (mut module_names, mut rows): (

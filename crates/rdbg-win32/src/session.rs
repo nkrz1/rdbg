@@ -171,6 +171,184 @@ impl DebugSession {
         ffi::set_thread_registers(self.active_tid, regs)
     }
 
+    pub fn select_thread(&mut self, tid: u32) -> Result<()> {
+        if !self.threads.iter().any(|t| t.tid == tid) {
+            return Err(RdbgError::InvalidAddress(tid as u64));
+        }
+        self.active_tid = tid;
+        Ok(())
+    }
+
+    pub fn suspend_thread(&mut self, tid: u32) -> Result<u32> {
+        let previous = ffi::suspend_thread(tid)?;
+        self.refresh_state()?;
+        Ok(previous)
+    }
+
+    pub fn resume_thread(&mut self, tid: u32) -> Result<u32> {
+        let previous = ffi::resume_thread(tid)?;
+        self.refresh_state()?;
+        Ok(previous)
+    }
+
+    pub fn terminate_thread(&mut self, tid: u32) -> Result<()> {
+        ffi::terminate_thread(tid, 1)?;
+        if self.active_tid == tid {
+            self.active_tid = 0;
+        }
+        self.refresh_state()
+    }
+
+    pub fn load_memory_module(&mut self, path: &str) -> Result<ModuleInfo> {
+        self.inject_export_call("LoadLibraryW", Some(path), 0, 8000)?;
+        self.refresh_state()?;
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path);
+        self.modules
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name) || m.path.eq_ignore_ascii_case(path))
+            .cloned()
+            .ok_or_else(|| RdbgError::Unsupported(format!("module not loaded: {path}")))
+    }
+
+    pub fn unload_memory_module(&mut self, query: &str) -> Result<String> {
+        let target = self.resolve_module(query)?;
+        let code = self.inject_export_call("FreeLibrary", None, target.base, 8000)?;
+        self.refresh_state()?;
+        if code == 0 {
+            return Err(RdbgError::Unsupported(format!(
+                "FreeLibrary failed for {}",
+                target.name
+            )));
+        }
+        Ok(target.name)
+    }
+
+    fn resolve_module(&self, query: &str) -> Result<ModuleInfo> {
+        let trimmed = query.trim();
+        let base_query = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        self.modules
+            .iter()
+            .find(|m| {
+                m.name.eq_ignore_ascii_case(trimmed)
+                    || m.path.eq_ignore_ascii_case(trimmed)
+                    || base_query == Some(m.base)
+            })
+            .cloned()
+            .ok_or_else(|| RdbgError::Unsupported(format!("module not found: {query}")))
+    }
+
+    fn inject_export_call(
+        &mut self,
+        export: &str,
+        wide_arg: Option<&str>,
+        raw_arg: u64,
+        timeout_ms: u32,
+    ) -> Result<u32> {
+        self.ensure_not_polling()?;
+        if self.exited.is_some() {
+            return Err(RdbgError::Unsupported("debuggee has exited".into()));
+        }
+        let start = ffi::kernel_export_address(export)?;
+        let (param, allocated) = match wide_arg {
+            Some(arg) => {
+                let bytes: Vec<u8> = ffi::to_wide_null(arg)
+                    .iter()
+                    .flat_map(|unit| unit.to_le_bytes())
+                    .collect();
+                let mem = ffi::remote_alloc(self.process, bytes.len())?;
+                if let Err(e) = ffi::write_memory_forced(self.process, mem, &bytes) {
+                    ffi::remote_free(self.process, mem);
+                    return Err(e);
+                }
+                (mem, Some(mem))
+            }
+            None => (raw_arg, None),
+        };
+        self.resume_pending()?;
+        let call_result = (|session: &mut Self| -> Result<u32> {
+            let thread = ffi::remote_create_thread(session.process, start, param)?;
+            let pump = session.pump_injection_thread(thread, timeout_ms);
+            let code = ffi::remote_thread_exit_code(thread);
+            ffi::close_handle(thread);
+            pump?;
+            code
+        })(self);
+        if let Some(mem) = allocated {
+            ffi::remote_free(self.process, mem);
+        }
+        let stop_result = self.stop_after_injection();
+        let code = call_result?;
+        stop_result?;
+        Ok(code)
+    }
+
+    fn pump_injection_thread(&mut self, thread: HANDLE, timeout_ms: u32) -> Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
+        while !ffi::wait_remote_thread(thread, 0) {
+            if std::time::Instant::now() >= deadline {
+                return Err(RdbgError::Unsupported("remote call timed out".into()));
+            }
+            let Some(ev) = ffi::wait_debug_event(10) else {
+                continue;
+            };
+            if ev.dwProcessId != self.pid {
+                let _ = ffi::continue_debug_event(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                continue;
+            }
+            if let Some(reason) = self.handle_debug_event(&ev)? {
+                if matches!(reason, StopReason::ProcessExit(_)) {
+                    self.pending_continue = None;
+                    return Err(RdbgError::Unsupported(
+                        "debuggee exited during remote call".into(),
+                    ));
+                }
+                self.resume_pending()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_after_injection(&mut self) -> Result<()> {
+        if self.exited.is_some() {
+            return Ok(());
+        }
+        ffi::debug_break_process(self.process)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
+        loop {
+            let Some(ev) = ffi::wait_debug_event(50) else {
+                if std::time::Instant::now() >= deadline {
+                    return Err(RdbgError::Unsupported(
+                        "could not stop debuggee after remote call".into(),
+                    ));
+                }
+                continue;
+            };
+            if ev.dwProcessId != self.pid {
+                let _ = ffi::continue_debug_event(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                continue;
+            }
+            if let Some(reason) = self.handle_debug_event(&ev)? {
+                if matches!(reason, StopReason::ProcessExit(_)) {
+                    return Err(RdbgError::Unsupported(
+                        "debuggee exited after remote call".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(RdbgError::Unsupported(
+                    "could not stop debuggee after remote call".into(),
+                ));
+            }
+        }
+    }
+
     pub fn eval(&self, expr: &str) -> Result<u64> {
         let regs = self.registers()?;
         let mem = self.memory();

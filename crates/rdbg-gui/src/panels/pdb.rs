@@ -24,6 +24,63 @@ pub(crate) fn pdb_prompt_for(pe_path: &str, declared: &str) -> Option<PdbPrompt>
     })
 }
 
+pub(crate) struct PdbDownloadRequest {
+    pub display_name: String,
+    pub guid: String,
+    pub age: u32,
+}
+
+pub(crate) fn pdb_download_for(pe: &rdbg_pe::PeImage, pe_path: &str) -> Option<PdbDownloadRequest> {
+    let declared = pe.info.pdb_path.as_deref()?;
+    if pdb_prompt_for(pe_path, declared).is_some() {
+        return None;
+    }
+    let guid = pe.info.pdb_guid.clone()?;
+    let age = pe.info.pdb_age?;
+    let display_name = std::path::Path::new(declared)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(declared)
+        .to_string();
+    Some(PdbDownloadRequest {
+        display_name,
+        guid,
+        age,
+    })
+}
+
+pub(crate) fn start_pdb_download(state: &mut GuiState, request: PdbDownloadRequest) {
+    let (image_base, section_rvas) = pdb_image_layout(state);
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.pdb_rx = Some(rx);
+    state.pdb_loading = true;
+    state.pdb_request_types = true;
+    state.pdb_request_names = true;
+    state.pdb_loaded_name = Some(request.display_name.clone());
+    state.pdb_symbols.clear();
+    state.pdb_types.clear();
+    push_log(
+        state,
+        format!(
+            "Downloading PDB {} from Microsoft symbol server...",
+            request.display_name
+        ),
+    );
+    std::thread::spawn(move || {
+        let result = rdbg_win32::symbol_server::download_pdb(
+            &request.display_name,
+            &request.guid,
+            request.age,
+        )
+        .and_then(|path| {
+            let path = path.to_string_lossy().to_string();
+            rdbg_decompiler::pdb::load_pdb_info(&path, image_base, &section_rvas)
+        })
+        .map_err(|e| e.to_string());
+        let _ = tx.send(result);
+    });
+}
+
 pub fn poll_pdb_load(state: &mut GuiState) {
     let Some(rx) = &state.pdb_rx else {
         return;

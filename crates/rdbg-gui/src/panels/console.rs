@@ -221,6 +221,58 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 format!("state refreshed in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0),
             );
         }
+        "suspend" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
+            Some(tid) => match sess.suspend_thread(tid) {
+                Ok(prev) => push_log(
+                    state,
+                    format!("thread {tid} suspended (count {})", prev.saturating_add(1)),
+                ),
+                Err(e) => push_log(state, format!("suspend {tid} failed: {e}")),
+            },
+            None => push_log(state, "usage: suspend <tid>".into()),
+        },
+        "resume" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
+            Some(tid) => match sess.resume_thread(tid) {
+                Ok(prev) => push_log(
+                    state,
+                    format!("thread {tid} resumed (count {})", prev.saturating_sub(1)),
+                ),
+                Err(e) => push_log(state, format!("resume {tid} failed: {e}")),
+            },
+            None => push_log(state, "usage: resume <tid>".into()),
+        },
+        "kill" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
+            Some(tid) => match sess.terminate_thread(tid) {
+                Ok(()) => push_log(state, format!("thread {tid} terminated")),
+                Err(e) => push_log(state, format!("kill {tid} failed: {e}")),
+            },
+            None => push_log(state, "usage: kill <tid>".into()),
+        },
+        "loadlib" => {
+            if rest.is_empty() {
+                push_log(state, "usage: loadlib <dll_path>".into());
+            } else {
+                match sess.load_memory_module(rest.trim_matches('"')) {
+                    Ok(module) => push_log(
+                        state,
+                        format!("loaded {} at 0x{:x}", module.name, module.base),
+                    ),
+                    Err(e) => push_log(state, format!("loadlib failed: {e}")),
+                }
+                invalidate_disasm_cache(state);
+            }
+        }
+        "freelib" => {
+            if rest.is_empty() {
+                push_log(state, "usage: freelib <module>".into());
+            } else {
+                match sess.unload_memory_module(rest.trim()) {
+                    Ok(name) => push_log(state, format!("unloaded {name}")),
+                    Err(e) => push_log(state, format!("freelib failed: {e}")),
+                }
+                invalidate_disasm_cache(state);
+            }
+        }
         "detach" => {
             drop(guard);
             if let Some(sess) = take_session_from_state(state) {
@@ -333,6 +385,7 @@ pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Trace => "btab.trace",
         BottomTab::Maps => "btab.maps",
         BottomTab::Modules => "btab.modules",
+        BottomTab::Symbols => "btab.symbols",
         BottomTab::Threads => "btab.threads",
         BottomTab::Console => "btab.console",
     }

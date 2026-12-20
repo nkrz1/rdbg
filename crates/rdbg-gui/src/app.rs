@@ -737,6 +737,11 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
                         .pdb_path
                         .as_deref()
                         .and_then(|declared| panels::pdb_prompt_for(&state.target_path, declared));
+                let pdb_download = if pdb_prompt.is_none() {
+                    panels::pdb_download_for(&pe, &state.target_path)
+                } else {
+                    None
+                };
                 state.cursor_addr = pe.info.image_base + pe.info.entry_point_rva as u64;
                 {
                     let mut guard = mcp_lock(state);
@@ -749,6 +754,11 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
                 state.pdb_loaded_name = None;
                 state.pdb_symbols.clear();
                 state.pdb_types.clear();
+                state.module_symbols_key.clear();
+                state.module_symbols.clear();
+                if let Some(request) = pdb_download {
+                    panels::start_pdb_download(state, request);
+                }
                 state.functions.clear();
                 state.functions_loaded = false;
                 state.selected_function = None;

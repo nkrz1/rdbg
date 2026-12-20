@@ -49,6 +49,7 @@ pub enum BottomTab {
     Trace,
     Maps,
     Modules,
+    Symbols,
     Threads,
     Console,
 }
@@ -102,6 +103,14 @@ pub struct DecompilerTab {
     pub addr: Address,
     pub title: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleSymbolEntry {
+    pub address: Address,
+    pub module: String,
+    pub name: String,
+    pub kind: &'static str,
 }
 
 pub struct DisasmLine {
@@ -194,6 +203,10 @@ pub struct GuiState {
     pub cfg_cache: Option<rdbg_disasm::ControlFlowGraph>,
     pub callgraph_cache_key: String,
     pub callgraph_cache: Option<(Address, rdbg_disasm::CallGraph)>,
+    pub module_symbols_key: String,
+    pub module_symbols: Vec<ModuleSymbolEntry>,
+    pub symbols_bottom_filter: String,
+    pub module_load_input: String,
     pub nav_back: Vec<Address>,
     pub nav_forward: Vec<Address>,
     pub scroll_to_cursor: bool,
@@ -293,6 +306,10 @@ impl Default for GuiState {
             cfg_cache: None,
             callgraph_cache_key: String::new(),
             callgraph_cache: None,
+            module_symbols_key: String::new(),
+            module_symbols: Vec::new(),
+            symbols_bottom_filter: String::new(),
+            module_load_input: String::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             scroll_to_cursor: false,

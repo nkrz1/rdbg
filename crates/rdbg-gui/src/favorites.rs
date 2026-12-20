@@ -109,6 +109,7 @@ pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Trace => "trace",
         BottomTab::Maps => "maps",
         BottomTab::Modules => "modules",
+        BottomTab::Symbols => "symbols",
         BottomTab::Threads => "threads",
         BottomTab::Console => "console",
     }
@@ -123,6 +124,7 @@ pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
         "trace" => BottomTab::Trace,
         "maps" => BottomTab::Maps,
         "modules" => BottomTab::Modules,
+        "symbols" => BottomTab::Symbols,
         "threads" => BottomTab::Threads,
         "console" => BottomTab::Console,
         _ => return None,
@@ -139,6 +141,7 @@ pub fn bottom_tab_label(tab: BottomTab) -> &'static str {
         BottomTab::Trace => "Trace",
         BottomTab::Maps => "Maps",
         BottomTab::Modules => "Modules",
+        BottomTab::Symbols => "Symbols",
         BottomTab::Threads => "Threads",
         BottomTab::Console => "Console",
     }
@@ -237,7 +240,7 @@ mod tests {
         CenterTab::Security,
     ];
 
-    const BOTTOM_TABS: [BottomTab; 9] = [
+    const BOTTOM_TABS: [BottomTab; 10] = [
         BottomTab::Breakpoints,
         BottomTab::Patches,
         BottomTab::Watch,
@@ -245,6 +248,7 @@ mod tests {
         BottomTab::Trace,
         BottomTab::Maps,
         BottomTab::Modules,
+        BottomTab::Symbols,
         BottomTab::Threads,
         BottomTab::Console,
     ];

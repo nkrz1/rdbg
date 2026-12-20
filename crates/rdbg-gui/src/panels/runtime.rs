@@ -778,6 +778,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Trace, "Trace"),
             (BottomTab::Maps, "Maps"),
             (BottomTab::Modules, "Modules"),
+            (BottomTab::Symbols, "Symbols"),
             (BottomTab::Threads, "Threads"),
             (BottomTab::Console, "Console"),
         ]
@@ -1187,7 +1188,26 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         BottomTab::Modules => {
             let started = std::time::Instant::now();
-            ui.add(egui::TextEdit::singleline(&mut state.filter_text).hint_text("Filter..."));
+            let mut load_request: Option<String> = None;
+            let mut unload_request: Option<String> = None;
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.filter_text)
+                        .hint_text("Filter...")
+                        .desired_width(220.0),
+                );
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.module_load_input)
+                        .hint_text("DLL path to load (e.g. C:\\Windows\\System32\\winver.exe)")
+                        .desired_width(360.0),
+                );
+                if ui.button("Load module").clicked()
+                    && !state.module_load_input.trim().is_empty()
+                {
+                    load_request = Some(state.module_load_input.trim().to_string());
+                }
+            });
             let modules = {
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
@@ -1214,19 +1234,196 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                 || m.name.to_ascii_lowercase().contains(&q)
                                 || m.path.to_ascii_lowercase().contains(&q)
                             {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "0x{:x}  0x{:x}  {:<24}  {}",
-                                        m.base,
-                                        m.base + m.size,
-                                        m.name,
-                                        m.path
-                                    ))
-                                    .monospace(),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "0x{:x}  0x{:x}  {:<24}  {}",
+                                            m.base,
+                                            m.base + m.size,
+                                            m.name,
+                                            m.path
+                                        ))
+                                        .monospace(),
+                                    );
+                                    if ui.small_button("Unload").clicked() {
+                                        unload_request = Some(m.name.clone());
+                                    }
+                                });
                             }
                         }
                     });
+            }
+            if let Some(path) = load_request {
+                let action_started = std::time::Instant::now();
+                let result = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    guard
+                        .session
+                        .as_mut()
+                        .map(|sess| sess.load_memory_module(&path))
+                };
+                let elapsed = action_started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Some(Ok(module)) => {
+                        push_log(
+                            state,
+                            format!(
+                                "loaded module {} at 0x{:x} in {elapsed:.3} ms",
+                                module.name, module.base
+                            ),
+                        );
+                        state.module_load_input.clear();
+                        invalidate_disasm_cache(state);
+                        state.module_symbols_key.clear();
+                    }
+                    Some(Err(e)) => push_log(state, format!("load module failed: {e}")),
+                    None => push_log(state, "(no active debug session)".into()),
+                }
+            }
+            if let Some(name) = unload_request {
+                let action_started = std::time::Instant::now();
+                let result = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    guard
+                        .session
+                        .as_mut()
+                        .map(|sess| sess.unload_memory_module(&name))
+                };
+                let elapsed = action_started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Some(Ok(module)) => {
+                        push_log(
+                            state,
+                            format!("unloaded module {module} in {elapsed:.3} ms"),
+                        );
+                        invalidate_disasm_cache(state);
+                        state.module_symbols_key.clear();
+                    }
+                    Some(Err(e)) => push_log(state, format!("unload module failed: {e}")),
+                    None => push_log(state, "(no active debug session)".into()),
+                }
+            }
+        }
+        BottomTab::Symbols => {
+            let started = std::time::Instant::now();
+            let modules = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard.session.as_ref().map(|sess| sess.modules.clone())
+            };
+            if let Some(modules) = modules {
+                let key = format!(
+                    "{}|{}",
+                    source_key(state),
+                    modules
+                        .iter()
+                        .map(|m| format!("{}@0x{:x}", m.name, m.base))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                if state.module_symbols_key != key {
+                    let mut rows = collect_module_exports(&modules);
+                    let translation = current_address_translation(state);
+                    let main_name = modules
+                        .first()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| String::from("<main>"));
+                    for symbol in &state.pdb_symbols {
+                        rows.push(ModuleSymbolEntry {
+                            address: rdbg_mcp::apply_address_translation(translation, symbol.address),
+                            module: main_name.clone(),
+                            name: symbol.name.clone(),
+                            kind: "pdb",
+                        });
+                    }
+                    rows.sort_by(|a, b| a.module.cmp(&b.module).then(a.address.cmp(&b.address)));
+                    let count = rows.len();
+                    state.module_symbols = rows;
+                    state.module_symbols_key = key;
+                    push_log(
+                        state,
+                        format!(
+                            "{count} symbols collected from {} modules in {:.3} ms",
+                            modules.len(),
+                            started.elapsed().as_secs_f64() * 1000.0
+                        ),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.symbols_bottom_filter)
+                            .hint_text("filter module / symbol / address...")
+                            .desired_width(300.0),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} symbols in {} modules",
+                            state.module_symbols.len(),
+                            modules.len()
+                        ))
+                        .weak()
+                        .small()
+                        .monospace(),
+                    );
+                });
+                let needle = state.symbols_bottom_filter.trim().to_ascii_lowercase();
+                let filtered: Vec<usize> = state
+                    .module_symbols
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        needle.is_empty()
+                            || e.module.to_ascii_lowercase().contains(&needle)
+                            || e.name.to_ascii_lowercase().contains(&needle)
+                            || format!("{:x}", e.address).contains(&needle)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                let mut clicked: Option<Address> = None;
+                let rows = &state.module_symbols;
+                egui::ScrollArea::both()
+                    .id_salt("bottom_symbols_scroll")
+                    .auto_shrink([false, false])
+                    .show_rows(ui, 18.0, filtered.len(), |ui, range| {
+                        for index in range {
+                            let entry = &rows[filtered[index]];
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("0x{:016x}", entry.address))
+                                        .monospace()
+                                        .color(theme::CYAN),
+                                );
+                                if ui
+                                    .link(egui::RichText::new(&entry.module).monospace().color(theme::YELLOW))
+                                    .clicked()
+                                {
+                                    clicked = Some(entry.address);
+                                }
+                                ui.label(
+                                    egui::RichText::new(&entry.name)
+                                        .monospace()
+                                        .strong(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(entry.kind)
+                                        .monospace()
+                                        .small()
+                                        .color(if entry.kind == "pdb" {
+                                            theme::GREEN
+                                        } else {
+                                            theme::ORANGE
+                                        }),
+                                );
+                            });
+                        }
+                    });
+                if let Some(addr) = clicked {
+                    navigate_to(state, addr);
+                    state.center_tab = CenterTab::Disassembly;
+                    state.main_open = true;
+                }
             }
         }
         BottomTab::Threads => {
@@ -1242,6 +1439,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     )
                 })
             };
+            let mut pending_action: Option<(&'static str, u32)> = None;
             if let Some((threads, active_tid, modules)) = snapshot {
                 let source = source_key(state);
                 log_once(
@@ -1260,7 +1458,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     .show(ui, |ui| {
                         egui::Grid::new("threads_grid")
                             .striped(true)
-                            .num_columns(7)
+                            .num_columns(8)
                             .spacing([16.0, 4.0])
                             .show(ui, |ui| {
                                 for h in [
@@ -1271,6 +1469,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                     "TEB",
                                     "SUSPENDED",
                                     "MODULE",
+                                    "ACTIONS",
                                 ] {
                                     ui.label(egui::RichText::new(h).weak().small());
                                 }
@@ -1333,6 +1532,20 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .monospace()
                                         .color(theme::YELLOW),
                                     );
+                                    ui.horizontal(|ui| {
+                                        if !current && ui.small_button("Select").clicked() {
+                                            pending_action = Some(("select", t.tid));
+                                        }
+                                        if ui.small_button("Suspend").clicked() {
+                                            pending_action = Some(("suspend", t.tid));
+                                        }
+                                        if ui.small_button("Resume").clicked() {
+                                            pending_action = Some(("resume", t.tid));
+                                        }
+                                        if ui.small_button("Kill").clicked() {
+                                            pending_action = Some(("kill", t.tid));
+                                        }
+                                    });
                                     ui.end_row();
                                 }
                                 if let Some(addr) = clicked {
@@ -1341,6 +1554,37 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                 }
                             });
                     });
+            }
+            if let Some((action, tid)) = pending_action {
+                let action_started = std::time::Instant::now();
+                let result: Option<std::result::Result<String, String>> = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    guard.session.as_mut().map(|sess| {
+                        let result = match action {
+                            "select" => sess
+                                .select_thread(tid)
+                                .map(|_| format!("thread {tid} selected")),
+                            "suspend" => sess.suspend_thread(tid).map(|prev| {
+                                format!("thread {tid} suspended (count {})", prev.saturating_add(1))
+                            }),
+                            "resume" => sess.resume_thread(tid).map(|prev| {
+                                format!("thread {tid} resumed (count {})", prev.saturating_sub(1))
+                            }),
+                            "kill" => sess
+                                .terminate_thread(tid)
+                                .map(|_| format!("thread {tid} terminated")),
+                            _ => Ok(String::from("unknown thread action")),
+                        };
+                        result.map_err(|e| e.to_string())
+                    })
+                };
+                let elapsed = action_started.elapsed().as_secs_f64() * 1000.0;
+                match result {
+                    Some(Ok(message)) => push_log(state, format!("{message} in {elapsed:.3} ms")),
+                    Some(Err(e)) => push_log(state, format!("thread {tid} {action} failed: {e}")),
+                    None => push_log(state, "(no active debug session)".into()),
+                }
             }
         }
         BottomTab::Console => {

@@ -16,27 +16,31 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    ContinueDebugEvent, DebugActiveProcess, DebugActiveProcessStop, FlushInstructionCache,
-    GetThreadContext, MiniDumpNormal, MiniDumpWithFullMemory, ReadProcessMemory, SetThreadContext,
-    WaitForDebugEventEx, WriteProcessMemory, CONTEXT, DEBUG_EVENT,
+    ContinueDebugEvent, DebugActiveProcess, DebugActiveProcessStop, DebugBreakProcess,
+    FlushInstructionCache, GetThreadContext, MiniDumpNormal, MiniDumpWithFullMemory, ReadProcessMemory,
+    SetThreadContext, WaitForDebugEventEx, WriteProcessMemory, CONTEXT, DEBUG_EVENT,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Thread32First, Thread32Next,
     MODULEENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE,
-    PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
-    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION,
+    MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
+    PAGE_READWRITE, PAGE_WRITECOPY,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread, TerminateProcess,
-    CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS,
+    CreateProcessW, CreateRemoteThread, GetCurrentProcess, GetExitCodeThread, OpenProcess,
+    OpenProcessToken, OpenThread, ResumeThread, SuspendThread, TerminateProcess, TerminateThread,
+    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS, LPTHREAD_START_ROUTINE,
     PROCESS_ALL_ACCESS, PROCESS_INFORMATION, STARTUPINFOW, THREAD_ALL_ACCESS,
+    THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_TERMINATE,
 };
 
 #[link(name = "dbghelp")]
@@ -339,12 +343,15 @@ pub fn list_threads(pid: u32) -> Result<Vec<ThreadInfo>> {
                 let ip = get_thread_registers(te.th32ThreadID)
                     .map(|r| r.rip)
                     .unwrap_or(0);
+                let suspended = thread_suspend_count(te.th32ThreadID)
+                    .map(|count| count > 0)
+                    .unwrap_or(false);
                 threads.push(ThreadInfo {
                     tid: te.th32ThreadID,
                     start_address: 0,
                     teb_address: 0,
                     instruction_pointer: ip,
-                    suspended: false,
+                    suspended,
                 });
             }
             if unsafe { Thread32Next(snap, &mut te) } == FALSE {
@@ -506,6 +513,137 @@ fn decode_win32_prot(protect: u32) -> MemoryProtection {
         ),
         guard: (protect & PAGE_GUARD) != 0,
     }
+}
+
+pub fn suspend_thread(tid: u32) -> Result<u32> {
+    let handle = open_thread_for(tid, THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION)?;
+    let previous = unsafe { SuspendThread(handle) };
+    close_handle(handle);
+    if previous == u32::MAX {
+        return Err(last_os_error("SuspendThread"));
+    }
+    Ok(previous)
+}
+
+pub fn resume_thread(tid: u32) -> Result<u32> {
+    let handle = open_thread_for(tid, THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION)?;
+    let previous = unsafe { ResumeThread(handle) };
+    close_handle(handle);
+    if previous == u32::MAX {
+        return Err(last_os_error("ResumeThread"));
+    }
+    Ok(previous)
+}
+
+pub fn terminate_thread(tid: u32, exit_code: u32) -> Result<()> {
+    let handle = open_thread_for(tid, THREAD_TERMINATE)?;
+    let ok = unsafe { TerminateThread(handle, exit_code) };
+    close_handle(handle);
+    if ok == FALSE {
+        return Err(last_os_error("TerminateThread"));
+    }
+    Ok(())
+}
+
+fn open_thread_for(tid: u32, access: u32) -> Result<HANDLE> {
+    let handle = unsafe { OpenThread(access, FALSE, tid) };
+    if handle.is_null() {
+        return Err(last_os_error("OpenThread"));
+    }
+    Ok(handle)
+}
+
+fn thread_suspend_count(tid: u32) -> Option<u32> {
+    let handle = open_thread_for(tid, THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION).ok()?;
+    let previous = unsafe { SuspendThread(handle) };
+    if previous != u32::MAX {
+        unsafe { ResumeThread(handle) };
+    }
+    close_handle(handle);
+    (previous != u32::MAX).then_some(previous)
+}
+
+pub fn kernel_export_address(export: &str) -> Result<u64> {
+    let module_name = to_wide_null("kernel32.dll");
+    let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
+    if module.is_null() {
+        return Err(last_os_error("GetModuleHandleW(kernel32)"));
+    }
+    let export_name = std::ffi::CString::new(export)
+        .map_err(|_| RdbgError::InvalidFormat("invalid export name".into()))?;
+    let proc = unsafe { GetProcAddress(module, export_name.as_ptr().cast()) };
+    if proc.is_none() {
+        return Err(last_os_error("GetProcAddress"));
+    }
+    Ok(proc.map(|f| f as usize as u64).unwrap_or(0))
+}
+
+pub fn remote_alloc(process: HANDLE, size: usize) -> Result<u64> {
+    let ptr = unsafe {
+        VirtualAllocEx(
+            process,
+            null(),
+            size.max(1),
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if ptr.is_null() {
+        return Err(last_os_error("VirtualAllocEx"));
+    }
+    Ok(ptr as u64)
+}
+
+pub fn remote_free(process: HANDLE, address: u64) {
+    unsafe {
+        VirtualFreeEx(process, address as *mut core::ffi::c_void, 0, MEM_RELEASE);
+    }
+}
+
+fn remote_thread_start(address: u64) -> LPTHREAD_START_ROUTINE {
+    if address == 0 {
+        return None;
+    }
+    Some(unsafe { std::mem::transmute::<u64, unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(address) })
+}
+
+pub fn remote_create_thread(process: HANDLE, start: u64, param: u64) -> Result<HANDLE> {
+    let handle = unsafe {
+        CreateRemoteThread(
+            process,
+            null(),
+            0,
+            remote_thread_start(start),
+            param as *const core::ffi::c_void,
+            0,
+            null_mut(),
+        )
+    };
+    if handle.is_null() {
+        return Err(last_os_error("CreateRemoteThread"));
+    }
+    Ok(handle)
+}
+
+pub fn wait_remote_thread(handle: HANDLE, timeout_ms: u32) -> bool {
+    unsafe { WaitForSingleObject(handle, timeout_ms) == 0 }
+}
+
+pub fn remote_thread_exit_code(handle: HANDLE) -> Result<u32> {
+    let mut code: u32 = 0;
+    let ok = unsafe { GetExitCodeThread(handle, &mut code) };
+    if ok == FALSE {
+        return Err(last_os_error("GetExitCodeThread"));
+    }
+    Ok(code)
+}
+
+pub fn debug_break_process(process: HANDLE) -> Result<()> {
+    let ok = unsafe { DebugBreakProcess(process) };
+    if ok == FALSE {
+        return Err(last_os_error("DebugBreakProcess"));
+    }
+    Ok(())
 }
 
 fn utf16_z_to_string(buf: &[u16]) -> String {

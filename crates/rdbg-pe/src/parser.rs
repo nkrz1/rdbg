@@ -27,6 +27,8 @@ pub struct PeFileInfo {
     pub characteristics_flags: Vec<&'static str>,
     pub dll_characteristics_flags: Vec<&'static str>,
     pub pdb_path: Option<String>,
+    pub pdb_guid: Option<String>,
+    pub pdb_age: Option<u32>,
     pub has_rich_header: bool,
     pub tls_callbacks: Vec<u64>,
 }
@@ -192,7 +194,10 @@ impl PeImage {
             });
         }
 
-        let pdb_path = parse_pdb_path(&bytes, &sections, size_of_headers, data_dirs[DIR_DEBUG]);
+        let pdb_debug = parse_pdb_debug(&bytes, &sections, size_of_headers, data_dirs[DIR_DEBUG]);
+        let pdb_path = pdb_debug.as_ref().map(|pdb| pdb.path.clone());
+        let pdb_guid = pdb_debug.as_ref().and_then(|pdb| pdb.guid.clone());
+        let pdb_age = pdb_debug.as_ref().and_then(|pdb| pdb.age);
         let tls_callbacks = parse_tls_callbacks(
             &bytes,
             &sections,
@@ -226,6 +231,8 @@ impl PeImage {
             characteristics_flags: decode_file_characteristics(characteristics),
             dll_characteristics_flags: decode_dll_characteristics(dll_characteristics),
             pdb_path,
+            pdb_guid,
+            pdb_age,
             has_rich_header,
             tls_callbacks,
         };
@@ -445,12 +452,18 @@ fn parse_exports(
     exports
 }
 
-fn parse_pdb_path(
+struct PdbDebug {
+    path: String,
+    guid: Option<String>,
+    age: Option<u32>,
+}
+
+fn parse_pdb_debug(
     bytes: &[u8],
     sections: &[PeSection],
     size_of_headers: u32,
     dir: (u32, u32),
-) -> Option<String> {
+) -> Option<PdbDebug> {
     let (dir_rva, dir_size) = dir;
     if dir_rva == 0 || dir_size < 28 {
         return None;
@@ -466,11 +479,25 @@ fn parse_pdb_path(
         if dbg_type == 2 {
             let raw_ptr = read_u32(bytes, entry + 24).ok()? as usize;
             if raw_ptr + 24 < bytes.len() && &bytes[raw_ptr..raw_ptr + 4] == b"RSDS" {
-                return read_cstr(bytes, raw_ptr + 24);
+                let guid = format_rsds_guid(bytes, raw_ptr + 4);
+                let age = read_u32(bytes, raw_ptr + 20).ok();
+                return read_cstr(bytes, raw_ptr + 24).map(|path| PdbDebug { path, guid, age });
             }
         }
     }
     None
+}
+
+fn format_rsds_guid(bytes: &[u8], off: usize) -> Option<String> {
+    let raw = bytes.get(off..off + 16)?;
+    let data1 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let data2 = u16::from_le_bytes([raw[4], raw[5]]);
+    let data3 = u16::from_le_bytes([raw[6], raw[7]]);
+    let mut out = format!("{data1:08X}{data2:04X}{data3:04X}");
+    for byte in &raw[8..16] {
+        out.push_str(&format!("{byte:02X}"));
+    }
+    Some(out)
 }
 
 fn parse_tls_callbacks(
@@ -926,16 +953,23 @@ mod tests {
     }
 
     #[test]
-    fn parse_pdb_path_reads_rsds_debug_entry() {
+    fn parse_pdb_debug_reads_rsds_debug_entry() {
         let mut bytes = vec![0u8; 0x400];
         put_u32(&mut bytes, 0x100 + 12, 2);
         put_u32(&mut bytes, 0x100 + 24, 0x180);
         bytes[0x180..0x184].copy_from_slice(b"RSDS");
+        bytes[0x184..0x194].copy_from_slice(&[
+            0x78, 0x56, 0x34, 0x12, 0xBC, 0x9A, 0xF0, 0xDE, 1, 2, 3, 4, 5, 6, 7, 8,
+        ]);
+        put_u32(&mut bytes, 0x180 + 20, 3);
         bytes[0x198..0x1A3].copy_from_slice(b"sample.pdb\0");
         let sections = vec![section(".rdata", 0x2000, 0x400, 0x100, 0x200)];
-        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0x2000, 28)).as_deref(), Some("sample.pdb"));
-        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0, 0)), None);
-        assert_eq!(parse_pdb_path(&bytes, &sections, 0x100, (0x2000, 8)), None);
+        let pdb = parse_pdb_debug(&bytes, &sections, 0x100, (0x2000, 28)).expect("debug entry");
+        assert_eq!(pdb.path, "sample.pdb");
+        assert_eq!(pdb.guid.as_deref(), Some("123456789ABCDEF00102030405060708"));
+        assert_eq!(pdb.age, Some(3));
+        assert!(parse_pdb_debug(&bytes, &sections, 0x100, (0, 0)).is_none());
+        assert!(parse_pdb_debug(&bytes, &sections, 0x100, (0x2000, 8)).is_none());
     }
 
     #[test]

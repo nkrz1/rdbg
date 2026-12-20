@@ -7,6 +7,7 @@ pub mod guards;
 pub mod memory;
 pub mod monitors;
 pub mod session;
+pub mod symbol_server;
 pub mod trace;
 pub mod tracers;
 

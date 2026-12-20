@@ -672,11 +672,22 @@ fn run_pdb_command(state: &mut GuiState, rest: &str) {
             state.console_log.push("[plugin] no PDB declared for current PE".into());
             return;
         };
-        let Some(prompt) = pdb_prompt_for(&state.target_path, &declared) else {
-            state.console_log.push(format!("[plugin] PDB not found: {declared}"));
+        if let Some(prompt) = pdb_prompt_for(&state.target_path, &declared) {
+            start_pdb_load(state, prompt);
             return;
+        }
+        let download = {
+            let mcp = mcp_arc(state);
+            let guard = lock_mcp(&mcp);
+            guard
+                .pe
+                .as_ref()
+                .and_then(|pe| pdb_download_for(pe, &state.target_path))
         };
-        start_pdb_load(state, prompt);
+        match download {
+            Some(request) => start_pdb_download(state, request),
+            None => state.console_log.push(format!("[plugin] PDB not found: {declared}")),
+        }
         return;
     } else {
         rest.trim_matches('"').to_string()
