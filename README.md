@@ -88,4 +88,6 @@ cargo test --workspace
 
 ## License
 
-MIT OR Apache-2.0
+MIT
+
+Vendored Ghidra decompiler sources in `crates/rdbg-decompiler/cpp/ghidra_src/` remain under Apache-2.0 (see its `LICENSE` file).
