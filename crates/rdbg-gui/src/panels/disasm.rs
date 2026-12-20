@@ -271,7 +271,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 let is_rip = live_rip == Some(line.address);
                 let is_cursor = cursor_addr == line.address;
                 let fill = if is_cursor {
-                    Some(egui::Color32::from_rgb(34, 52, 58))
+                    Some(egui::Color32::from_rgb(32, 72, 122))
                 } else if is_rip {
                     Some(egui::Color32::from_rgb(30, 46, 38))
                 } else {
@@ -289,6 +289,13 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             ui.set_min_width(ui.available_width());
                             ui.set_min_height(row_h - 2.0);
                             ui.horizontal(|ui| {
+                                let (sel_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(3.0, row_h - 4.0),
+                                    egui::Sense::hover(),
+                                );
+                                if is_cursor {
+                                    ui.painter().rect_filled(sel_rect, 0.0, theme::BLUE);
+                                }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(62.0, 18.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -335,7 +342,23 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .color(theme::MUTED),
                                 );
                                 let text = settings::format_disasm_text(&line.text, settings_ref);
-                                ui.add(egui::Label::new(highlight_asm(&text, line.flow, 12.0)));
+                                let asm_resp = ui.add(
+                                    egui::Label::new(highlight_asm(&text, line.flow, 12.0))
+                                        .sense(egui::Sense::click()),
+                                );
+                                if asm_resp.clicked() {
+                                    nav = Some(line.address);
+                                }
+                                asm_resp.context_menu(|ui| {
+                                    if ui.button("Assemble (Space)").clicked() {
+                                        assemble_req = Some(line.address);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Add / edit comment (;)").clicked() {
+                                        comment_req = Some(line.address);
+                                        ui.close_menu();
+                                    }
+                                });
                                 if let Some(user_comment) = comments.get(&line.address) {
                                     ui.label(
                                         egui::RichText::new(format!("; {user_comment}"))

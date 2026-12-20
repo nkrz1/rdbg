@@ -183,6 +183,12 @@ fn parse_number(text: &str) -> Option<i64> {
 fn parse_operand(token: &str) -> std::result::Result<Operand, String> {
     let mut text = token.trim().to_string();
     let mut width: Option<u8> = None;
+    for prefix in ["short ", "near ", "far "] {
+        let lower = text.to_ascii_lowercase();
+        if lower.starts_with(prefix) {
+            text = text[prefix.len()..].trim().to_string();
+        }
+    }
     let lower = text.to_ascii_lowercase();
     for (prefix, w) in [
         ("byte ptr", 1u8),
@@ -600,6 +606,76 @@ fn encode_single(asm: &mut CodeAssembler, mnemonic: &str, ops: &[Operand]) -> st
     Err(format!("unsupported instruction '{mnemonic}'"))
 }
 
+fn condition_code(mnemonic: &str) -> Option<u8> {
+    let code = match mnemonic {
+        "jo" => 0x0,
+        "jno" => 0x1,
+        "jb" | "jc" | "jnae" => 0x2,
+        "jae" | "jnb" | "jnc" => 0x3,
+        "je" | "jz" => 0x4,
+        "jne" | "jnz" => 0x5,
+        "jbe" | "jna" => 0x6,
+        "ja" | "jnbe" => 0x7,
+        "js" => 0x8,
+        "jns" => 0x9,
+        "jp" | "jpe" => 0xA,
+        "jnp" | "jpo" => 0xB,
+        "jl" | "jnge" => 0xC,
+        "jge" | "jnl" => 0xD,
+        "jle" | "jng" => 0xE,
+        "jg" | "jnle" => 0xF,
+        _ => return None,
+    };
+    Some(code)
+}
+
+fn encode_direct_branch(
+    mnemonic: &str,
+    addr: u64,
+    operands: &[Operand],
+) -> Result<Option<Vec<u8>>> {
+    let target = match operands {
+        [Operand::Imm(target)] => *target,
+        _ => return Ok(None),
+    };
+    if mnemonic == "jmp" {
+        let rel8 = target - (addr.wrapping_add(2) as i64);
+        if (-128..=127).contains(&rel8) {
+            return Ok(Some(vec![0xEB, rel8 as u8]));
+        }
+        let rel32 = target - (addr.wrapping_add(5) as i64);
+        if !(-0x8000_0000..=0x7FFF_FFFF).contains(&rel32) {
+            return Err(RdbgError::InvalidFormat(String::from("jump target out of range")));
+        }
+        let mut out = vec![0xE9];
+        out.extend_from_slice(&(rel32 as i32).to_le_bytes());
+        return Ok(Some(out));
+    }
+    if mnemonic == "call" {
+        let rel32 = target - (addr.wrapping_add(5) as i64);
+        if !(-0x8000_0000..=0x7FFF_FFFF).contains(&rel32) {
+            return Err(RdbgError::InvalidFormat(String::from("call target out of range")));
+        }
+        let mut out = vec![0xE8];
+        out.extend_from_slice(&(rel32 as i32).to_le_bytes());
+        return Ok(Some(out));
+    }
+    if let Some(cond) = condition_code(mnemonic) {
+        let rel8 = target - (addr.wrapping_add(2) as i64);
+        if (-128..=127).contains(&rel8) {
+            return Ok(Some(vec![0x70 + cond, rel8 as u8]));
+        }
+        let rel32 = target - (addr.wrapping_add(6) as i64);
+        if !(-0x8000_0000..=0x7FFF_FFFF).contains(&rel32) {
+            return Err(RdbgError::InvalidFormat(String::from("branch target out of range")));
+        }
+        let mut out = vec![0x0F, 0x80 + cond];
+        out.extend_from_slice(&(rel32 as i32).to_le_bytes());
+        return Ok(Some(out));
+    }
+    Ok(None)
+}
+
 pub fn assemble_instruction(arch: Arch, addr: u64, text: &str) -> Result<Vec<u8>> {
     let bitness = match arch {
         Arch::X86 => 32,
@@ -617,6 +693,9 @@ pub fn assemble_instruction(arch: Arch, addr: u64, text: &str) -> Result<Vec<u8>
     let mut operands = Vec::with_capacity(operand_texts.len());
     for part in operand_texts {
         operands.push(parse_operand(part).map_err(RdbgError::InvalidFormat)?);
+    }
+    if let Some(bytes) = encode_direct_branch(&mnemonic, addr, &operands)? {
+        return Ok(bytes);
     }
     let mut asm = CodeAssembler::new(bitness)
         .map_err(|e| RdbgError::InvalidFormat(e.to_string()))?;
@@ -684,6 +763,17 @@ mod tests {
     }
 
     #[test]
+    fn assembles_direct_branches() {
+        let short = assemble_instruction(Arch::X64, 0x14000_1000, "jmp short 0x140001008")
+            .unwrap();
+        assert_eq!(short, vec![0xEB, 0x06]);
+        let call = assemble_instruction(Arch::X64, 0x14000_1000, "call 0x140001010").unwrap();
+        assert_eq!(call, vec![0xE8, 0x0B, 0x00, 0x00, 0x00]);
+        let je = assemble_instruction(Arch::X64, 0x14000_1000, "je 0x140001008").unwrap();
+        assert_eq!(je, vec![0x74, 0x06]);
+    }
+
+    #[test]
     fn rejects_invalid_instruction() {
         assert!(assemble_instruction(Arch::X64, 0x1000, "not_an_instruction").is_err());
         assert!(assemble_instruction(Arch::X64, 0x1000, " ").is_err());
@@ -694,6 +784,9 @@ mod tests {
         let padded =
             assemble_instruction_keep_size(Arch::X64, 0x1000, "nop", 4, true, false).unwrap();
         assert_eq!(padded, vec![0x90, 0x90, 0x90, 0x90]);
+        let filled =
+            assemble_instruction_keep_size(Arch::X64, 0x1000, "nop", 4, false, true).unwrap();
+        assert_eq!(filled, vec![0x90, 0x90, 0x90, 0x90]);
         assert!(
             assemble_instruction_keep_size(Arch::X64, 0x1000, "mov rax, 1", 2, true, false)
                 .is_err()
