@@ -560,19 +560,19 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 if is_cursor {
                                     ui.painter().rect_filled(sel_rect, 0.0, theme::BLUE);
                                 }
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(gutter_w, 18.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        if bp_addrs.contains(&line.address) {
-                                            ui.label(
-                                                egui::RichText::new("●")
-                                                    .monospace()
-                                                    .color(theme::RED),
-                                            );
-                                        }
-                                    },
+                                let (gutter_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(gutter_w, row_h - 2.0),
+                                    egui::Sense::hover(),
                                 );
+                                if bp_addrs.contains(&line.address) {
+                                    ui.painter().text(
+                                        egui::pos2(gutter_rect.left() + 14.0, gutter_rect.center().y),
+                                        egui::Align2::CENTER_CENTER,
+                                        "●",
+                                        egui::FontId::monospace(11.0),
+                                        theme::RED,
+                                    );
+                                }
                                 let addr_resp = ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("0x{:016x}", line.address))
