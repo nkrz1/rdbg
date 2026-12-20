@@ -852,7 +852,7 @@ fn render_notifications(ctx: &egui::Context, state: &mut GuiState) {
                     let remaining = n.expires_ms.saturating_sub(now) as f64 / 1000.0;
                     egui::Frame::none()
                         .fill(theme::panel())
-                        .stroke(egui::Stroke::new(1.0, color))
+                        .stroke(egui::Stroke::new(1.0_f32, color))
                         .rounding(4.0_f32)
                         .inner_margin(egui::Margin::same(8.0))
                         .show(ui, |ui| {
