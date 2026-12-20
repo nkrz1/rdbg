@@ -88,6 +88,15 @@ pub struct PdbPrompt {
 }
 
 #[derive(Debug, Clone)]
+pub struct AssembleDialog {
+    pub address: Address,
+    pub input: String,
+    pub keep_size: bool,
+    pub fill_nops: bool,
+    pub original_len: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct DecompilerTab {
     pub addr: Address,
     pub title: String,
@@ -124,6 +133,9 @@ pub struct GuiState {
     pub decompiled_text: String,
     pub decompiler_tabs: Vec<DecompilerTab>,
     pub active_decompiler_tab: Option<usize>,
+    pub asm_comments: std::collections::HashMap<Address, String>,
+    pub comment_edit: Option<(Address, String)>,
+    pub assemble_dialog: Option<AssembleDialog>,
     pub refs_cache_key: String,
     pub refs_cache: Vec<Xref>,
     pub hex_addr_input: String,
@@ -213,6 +225,9 @@ impl Default for GuiState {
             decompiled_text: String::new(),
             decompiler_tabs: Vec::new(),
             active_decompiler_tab: None,
+            asm_comments: std::collections::HashMap::new(),
+            comment_edit: None,
+            assemble_dialog: None,
             refs_cache_key: String::new(),
             refs_cache: Vec::new(),
             hex_addr_input: String::from("rip"),

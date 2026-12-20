@@ -153,11 +153,21 @@ impl eframe::App for RdbgApp {
         if !locked && !ctx.wants_keyboard_input() {
             let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
             let x = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::X));
+            let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
             if f5 {
                 panels::decompile_shortcut(state);
             }
             if x {
                 panels::open_xrefs_at_cursor(state);
+            }
+            let asm_view = state.main_open
+                && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
+            if space && asm_view {
+                panels::open_assemble_dialog(state);
+            }
+            if semi && asm_view {
+                panels::open_comment_editor_at_cursor(state);
             }
         }
         state.action_targets.clear();
@@ -210,6 +220,10 @@ impl eframe::App for RdbgApp {
         }
         settings::render_settings_window(ctx, state);
         panels::render_pdb_dialog(ctx, state);
+        if !locked {
+            panels::render_comment_dialog(ctx, state);
+            panels::render_assemble_dialog(ctx, state);
+        }
 
         let clicked = overlay.render(
             ctx,

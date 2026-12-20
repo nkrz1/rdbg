@@ -240,6 +240,9 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         state.scroll_to_cursor = false;
     }
     let mut nav: Option<Address> = None;
+    let mut comment_req: Option<Address> = None;
+    let mut assemble_req: Option<Address> = None;
+    let comments = state.asm_comments.clone();
     egui::ScrollArea::both()
         .id_salt("disasm_main")
         .auto_shrink([false, false])
@@ -316,6 +319,16 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 if addr_resp.clicked() {
                                     nav = Some(line.address);
                                 }
+                                addr_resp.context_menu(|ui| {
+                                    if ui.button("Assemble (Space)").clicked() {
+                                        assemble_req = Some(line.address);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Add / edit comment (;)").clicked() {
+                                        comment_req = Some(line.address);
+                                        ui.close_menu();
+                                    }
+                                });
                                 ui.label(
                                     egui::RichText::new(format!("{:<24}", line.hex))
                                         .monospace()
@@ -323,6 +336,13 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 );
                                 let text = settings::format_disasm_text(&line.text, settings_ref);
                                 ui.add(egui::Label::new(highlight_asm(&text, line.flow, 12.0)));
+                                if let Some(user_comment) = comments.get(&line.address) {
+                                    ui.label(
+                                        egui::RichText::new(format!("; {user_comment}"))
+                                            .monospace()
+                                            .color(theme::YELLOW),
+                                    );
+                                }
                                 if let Some(dst) = line.target {
                                     let (label, btn_color) = if line.is_call {
                                         (format!("call 0x{dst:x}"), theme::BLUE)
@@ -349,6 +369,18 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         });
     if let Some(dst) = nav {
         navigate_to(state, dst);
+    }
+    if let Some(addr) = assemble_req {
+        navigate_to(state, addr);
+        open_assemble_dialog(state);
+    }
+    if let Some(addr) = comment_req {
+        let current = state
+            .asm_comments
+            .get(&addr)
+            .cloned()
+            .unwrap_or_default();
+        state.comment_edit = Some((addr, current));
     }
 }
 

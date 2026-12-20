@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use rdbg_core::{parse_hex_u64 as parse_hex, Address, MemorySource};
 use rdbg_disasm::{
-    build_call_graph, build_cfg, collect_xrefs, disassemble_around, disassemble_from,
+    assemble_instruction_keep_size, build_call_graph, build_cfg, collect_xrefs, disassemble_around, disassemble_from,
     search_assembly, search_code_refs_in_source,
     search_hex, search_magic, search_rop_gadgets, search_value, DecodedInstruction, InsnFlow, Xref,
     XrefKind,
@@ -35,6 +35,7 @@ use crate::settings;
 use crate::theme;
 
 mod ai;
+mod asm_ui;
 mod console;
 mod console_runtime;
 mod console_static;
@@ -53,6 +54,7 @@ mod tabs;
 mod types;
 
 pub(crate) use ai::*;
+pub(crate) use asm_ui::*;
 pub(crate) use console::*;
 pub(crate) use console_runtime::*;
 pub(crate) use console_static::*;
