@@ -177,6 +177,13 @@ impl DebugSession {
         ffi::set_thread_registers(self.active_tid, regs)
     }
 
+    pub fn set_rip(&mut self, address: Address) -> Result<()> {
+        let mut regs = ffi::get_thread_registers(self.active_tid)?;
+        regs.rip = address;
+        ffi::set_thread_registers(self.active_tid, &regs)?;
+        self.refresh_state()
+    }
+
     pub fn select_thread(&mut self, tid: u32) -> Result<()> {
         if !self.threads.iter().any(|t| t.tid == tid) {
             return Err(RdbgError::InvalidAddress(tid as u64));

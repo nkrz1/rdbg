@@ -922,7 +922,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",
-                    "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>",
+                    "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>/setrip <addr>",
                     "regs | bt | stack | bp <addr> | bph <addr> [slot] [size] | bpm <addr> [size] | bl",
                     "bc [id|addr] | bd <id|addr> | be <id|addr> | refresh | restart | detach | stop",
                     "e <expr> | eval <expr> | e dbg.trace=true|false",

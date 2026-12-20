@@ -404,6 +404,7 @@ impl<'a> HeadlessRunner<'a> {
             "untilsyscall" | "until-syscall" | "usys" => self.control("until_syscall"),
             "runtouser" | "run-user" | "user" => self.control("run_to_user_code"),
             "runtocursor" | "run-to" | "rc" => self.run_to_cursor(&parts),
+            "setrip" | "set_rip" => self.set_rip(&parts),
             "refresh" => self.control("refresh"),
             "restart" => self.control("restart"),
             "detach" => self.control("detach"),
@@ -690,6 +691,18 @@ impl<'a> HeadlessRunner<'a> {
 
     fn control(&mut self, action: &str) {
         self.call_and_push("debug_control", json!({ "action": action }));
+    }
+
+    fn set_rip(&mut self, parts: &[&str]) {
+        let addr = parts.first().and_then(|s| parse_hex_u64(s)).or(self.cursor);
+        let Some(addr) = addr else {
+            self.push("error: setrip needs an address");
+            return;
+        };
+        self.call_and_push(
+            "debug_control",
+            json!({ "action": "set_rip", "address": format!("0x{addr:x}") }),
+        );
     }
 
     fn run_to_cursor(&mut self, parts: &[&str]) {

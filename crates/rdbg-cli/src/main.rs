@@ -210,6 +210,13 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     println!("{:?}", session.run_to_cursor(addr));
                 }
             }
+            "setrip" | "set_rip" => match parts.get(1).and_then(|s| parse_hex_u64(s)) {
+                Some(addr) => match session.set_rip(addr) {
+                    Ok(()) => println!("RIP set to 0x{addr:x}"),
+                    Err(e) => println!("setrip failed: {e}"),
+                },
+                None => println!("usage: setrip 0xADDR"),
+            },
             "refresh" => println!("{:?}", session.refresh_state()),
             "restart" => println!("{:?}", session.restart()),
             "detach" => {
@@ -749,7 +756,7 @@ fn print_console_help() {
     println!("Modules:   loadlib <dll_path>, freelib <module>");
     println!("Breakpoints: bp <addr>, bph <addr> [slot] [size], bpm <addr> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
     println!("Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]");
-    println!("Notes:     label [addr [text]] | comment [addr [text]]");
+    println!("Notes:     label [addr [text]] | comment [addr [text]] | setrip 0xADDR");
     println!("Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|magic> <q>");
     println!("Security:  guards, guards-revert, inj, threats, iocs-live, msgbox, input, dump [file]");
     println!("Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false");

@@ -187,6 +187,77 @@ pub(crate) fn open_goto_dialog(state: &mut GuiState) {
     };
 }
 
+pub(crate) fn render_hex_edit_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    let Some((addr, mut text)) = state.hex_edit.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut save = false;
+    let mut cancel = false;
+    egui::Window::new(format!("Edit bytes at 0x{addr:x}"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .desired_width(380.0)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("hex bytes, e.g. 90 90"),
+            );
+            ui.label(
+                egui::RichText::new("Writes a live patch at this address. Ctrl+Z reverts it.")
+                    .weak()
+                    .small(),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if save {
+        let Some(bytes) = decode_hex_bytes(&text) else {
+            push_log(state, format!("edit 0x{addr:x} failed: invalid hex bytes"));
+            state.hex_edit = Some((addr, text));
+            return;
+        };
+        let result = {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            match guard.session.as_mut() {
+                Some(sess) => sess.write_memory_patch(addr, &bytes),
+                None => {
+                    push_log(state, String::from("edit bytes: runtime only (no active debug session)"));
+                    return;
+                }
+            }
+        };
+        match result {
+            Ok(n) => {
+                push_log(state, format!("edited {n} bytes at 0x{addr:x}"));
+                invalidate_disasm_cache(state);
+                state.hex_edit = None;
+            }
+            Err(e) => push_log(state, format!("edit 0x{addr:x} failed: {e}")),
+        }
+    } else if cancel || !open {
+        state.hex_edit = None;
+    } else {
+        state.hex_edit = Some((addr, text));
+    }
+}
+
 pub(crate) fn render_bp_condition_dialog(ctx: &egui::Context, state: &mut GuiState) {
     let Some((id, mut text)) = state.bp_condition_edit.clone() else {
         return;

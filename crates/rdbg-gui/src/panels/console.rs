@@ -87,6 +87,13 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             }
             None => push_log(state, "usage: runtocursor 0xADDR".into()),
         },
+        "setrip" | "set_rip" => match parts.get(1).and_then(|s| parse_hex(s)) {
+            Some(addr) => match sess.set_rip(addr) {
+                Ok(()) => push_log(state, format!("RIP set to 0x{addr:x}")),
+                Err(e) => push_log(state, format!("setrip failed: {e}")),
+            },
+            None => push_log(state, "usage: setrip 0xADDR".into()),
+        },
         "restart" => match sess.restart() {
             Ok(()) => push_log(state, "restarted".into()),
             Err(e) => push_log(state, format!("restart failed: {e}")),

@@ -90,6 +90,7 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         let mut nav: Option<Address> = None;
         let mut goto_disasm: Option<Address> = None;
+        let mut hex_edit_req: Option<(Address, String)> = None;
         egui::ScrollArea::both()
             .id_salt("hex_main")
             .auto_shrink([false, false])
@@ -178,11 +179,19 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             ui.close_menu();
                                         }
                                     });
-                                    ui.label(
-                                        egui::RichText::new(format!("{hex:<48}"))
-                                            .monospace()
-                                            .color(theme::text()),
+                                    let hex_resp = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("{hex:<48}"))
+                                                .monospace()
+                                                .color(theme::text()),
+                                        )
+                                        .sense(egui::Sense::click()),
                                     );
+                                    if hex_resp.double_clicked() {
+                                        hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
+                                    } else if hex_resp.clicked() {
+                                        nav = Some(row_addr);
+                                    }
                                     ui.label(
                                         egui::RichText::new(format!("|{ascii:<16}|"))
                                             .monospace()
@@ -205,6 +214,9 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             navigate_to(state, dst);
             state.center_tab = CenterTab::Disassembly;
             state.main_open = true;
+        }
+        if let Some(req) = hex_edit_req {
+            state.hex_edit = Some(req);
         }
     }
     ui.horizontal(|ui| {

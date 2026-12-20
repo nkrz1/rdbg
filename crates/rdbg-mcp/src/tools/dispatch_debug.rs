@@ -65,6 +65,15 @@ pub(crate) fn dispatch_debug(
                     sess.refresh_state().map_err(|e| e.to_string())?;
                     "refreshed".into()
                 }
+                "set_rip" => {
+                    let addr = args
+                        .get("address")
+                        .and_then(|v| v.as_str())
+                        .and_then(parse_hex)
+                        .ok_or("missing hex address")?;
+                    sess.set_rip(addr).map_err(|e| e.to_string())?;
+                    format!("RIP set to 0x{addr:x}")
+                }
                 "restart" => {
                     sess.restart().map_err(|e| e.to_string())?;
                     "restarted".into()

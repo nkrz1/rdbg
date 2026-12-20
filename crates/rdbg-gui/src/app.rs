@@ -159,6 +159,7 @@ impl eframe::App for RdbgApp {
             || state.palette_open
             || state.shortcuts_open
             || state.bp_condition_edit.is_some()
+            || state.hex_edit.is_some()
             || state.pdb_prompt.is_some();
         let open_palette = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::P)
@@ -187,6 +188,8 @@ impl eframe::App for RdbgApp {
             let c_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::C));
             let d = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D));
             let ctrl_g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G));
+            let ctrl_z = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z));
+            let ctrl_y = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Y));
             let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
             let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
             let colon = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Colon));
@@ -258,6 +261,9 @@ impl eframe::App for RdbgApp {
             }
             if ctrl_g {
                 panels::open_goto_dialog(state);
+            }
+            if ctrl_z || ctrl_y {
+                apply_patch_history_shortcut(state, ctrl_z);
             }
             let asm_view = state.main_open
                 && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
@@ -333,6 +339,7 @@ impl eframe::App for RdbgApp {
             panels::render_goto_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
             panels::render_bp_condition_dialog(ctx, state);
+            panels::render_hex_edit_dialog(ctx, state);
             panels::render_palette(ctx, state);
             panels::render_shortcuts_dialog(ctx, state);
         }
@@ -758,6 +765,36 @@ fn run_control_action(
     let result = with_session(state, action);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     finish_control_result(state, label, result, elapsed);
+}
+
+fn apply_patch_history_shortcut(state: &mut GuiState, undo: bool) {
+    let message = {
+        let mut guard = mcp_lock(state);
+        match guard.session.as_mut() {
+            Some(sess) => {
+                if undo {
+                    match sess.live_patches.len().checked_sub(1) {
+                        Some(index) => match sess.revert_patch(index) {
+                            Ok((addr, len)) => format!("reverted patch at 0x{addr:x} ({len} bytes)"),
+                            Err(e) => format!("patch revert failed: {e}"),
+                        },
+                        None => String::from("no live patches to revert"),
+                    }
+                } else {
+                    match sess.redo_patches.len().checked_sub(1) {
+                        Some(index) => match sess.redo_patch(index) {
+                            Ok((addr, len)) => format!("redid patch at 0x{addr:x} ({len} bytes)"),
+                            Err(e) => format!("patch redo failed: {e}"),
+                        },
+                        None => String::from("no patches to redo"),
+                    }
+                }
+            }
+            None => String::from("patch undo/redo: no active debug session"),
+        }
+    };
+    state.console_log.push(message);
+    panels::invalidate_disasm_cache(state);
 }
 
 fn goto_next_breakpoint(state: &mut GuiState) {

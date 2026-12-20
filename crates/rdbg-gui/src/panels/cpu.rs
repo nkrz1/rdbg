@@ -642,7 +642,9 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             ))
                                             .sense(egui::Sense::click()),
                                         );
-                                        if asm_resp.clicked() {
+                                        if asm_resp.double_clicked() {
+                                            row_action = Some(RowMenuAction::Assemble(line.address));
+                                        } else if asm_resp.clicked() {
                                             nav = Some(line.address);
                                         }
                                         asm_resp.context_menu(|ui| {

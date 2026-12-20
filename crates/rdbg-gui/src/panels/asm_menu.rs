@@ -10,6 +10,7 @@ pub(crate) enum RowMenuAction {
     Hex(Address),
     Decompile(Address),
     ToggleBreakpoint(Address),
+    SetRip(Address),
 }
 
 pub(crate) fn format_copy_bytes(hex: &str) -> String {
@@ -122,6 +123,21 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
             decompile_shortcut(state);
         }
         RowMenuAction::ToggleBreakpoint(addr) => toggle_breakpoint_at(state, addr),
+        RowMenuAction::SetRip(addr) => {
+            navigate_to(state, addr);
+            let message = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match sess.set_rip(addr) {
+                        Ok(()) => format!("RIP set to 0x{addr:x}"),
+                        Err(e) => format!("setrip failed: {e}"),
+                    },
+                    None => String::from("setrip: no active debug session"),
+                }
+            };
+            push_log(state, message);
+        }
     }
 }
 
@@ -234,6 +250,10 @@ pub(crate) fn disasm_row_context_menu(
     }
     if ui.button("Toggle breakpoint (F2)").clicked() {
         action = Some(RowMenuAction::ToggleBreakpoint(line.address));
+        ui.close_menu();
+    }
+    if ui.button("Set RIP here").clicked() {
+        action = Some(RowMenuAction::SetRip(line.address));
         ui.close_menu();
     }
     if ui.button("Xrefs to this address (X)").clicked() {
