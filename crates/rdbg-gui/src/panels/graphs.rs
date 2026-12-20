@@ -25,16 +25,90 @@ pub(crate) fn decompile_at_cursor(state: &mut GuiState) {
                         elapsed
                     ),
                 );
-                state.decompiled_text = code;
+                open_decompiler_tab(state, target, code);
             }
             Err(e) => {
                 push_log(
                     state,
                     format!("decompile 0x{target:x} failed in {:.3} ms: {e}", elapsed),
                 );
-                state.decompiled_text = format!("decompile error: {e}");
+                open_decompiler_tab(state, target, format!("decompile error: {e}"));
             }
         }
+    }
+}
+
+pub(crate) fn decompile_shortcut(state: &mut GuiState) {
+    state.center_tab = CenterTab::Decompiler;
+    state.main_open = true;
+    decompile_at_cursor(state);
+}
+
+pub(crate) fn open_xrefs_at_cursor(state: &mut GuiState) {
+    state.center_tab = CenterTab::References;
+    state.main_open = true;
+    state.refs_cache_key.clear();
+}
+
+pub(crate) fn open_decompiler_tab(state: &mut GuiState, addr: Address, code: String) {
+    sync_active_decompiler_text(state);
+    let title = resolve_decompile_name(state, addr).unwrap_or_else(|| format!("sub_{addr:x}"));
+    let index = if let Some(idx) = state
+        .decompiler_tabs
+        .iter()
+        .position(|tab| tab.addr == addr)
+    {
+        if let Some(tab) = state.decompiler_tabs.get_mut(idx) {
+            tab.title = title;
+            tab.text = code.clone();
+        }
+        idx
+    } else {
+        state.decompiler_tabs.push(DecompilerTab {
+            addr,
+            title,
+            text: code.clone(),
+        });
+        state.decompiler_tabs.len() - 1
+    };
+    state.active_decompiler_tab = Some(index);
+    state.decompiled_text = code;
+}
+
+fn sync_active_decompiler_text(state: &mut GuiState) {
+    if let Some(idx) = state.active_decompiler_tab {
+        if let Some(tab) = state.decompiler_tabs.get_mut(idx) {
+            tab.text = state.decompiled_text.clone();
+        }
+    }
+}
+
+fn select_decompiler_tab(state: &mut GuiState, idx: usize) {
+    if idx >= state.decompiler_tabs.len() {
+        return;
+    }
+    sync_active_decompiler_text(state);
+    state.active_decompiler_tab = Some(idx);
+    if let Some(tab) = state.decompiler_tabs.get(idx) {
+        state.decompiled_text = tab.text.clone();
+    }
+}
+
+fn close_decompiler_tab(state: &mut GuiState, idx: usize) {
+    if idx >= state.decompiler_tabs.len() {
+        return;
+    }
+    sync_active_decompiler_text(state);
+    state.decompiler_tabs.remove(idx);
+    if state.decompiler_tabs.is_empty() {
+        state.active_decompiler_tab = None;
+        state.decompiled_text.clear();
+        return;
+    }
+    let next = idx.min(state.decompiler_tabs.len() - 1);
+    state.active_decompiler_tab = Some(next);
+    if let Some(tab) = state.decompiler_tabs.get(next) {
+        state.decompiled_text = tab.text.clone();
     }
 }
 
@@ -74,18 +148,89 @@ pub(crate) fn sub_token_at_char(text: &str, char_idx: usize) -> Option<Address> 
 }
 
 pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    if state.active_decompiler_tab.is_none() && !state.decompiled_text.is_empty() {
+        let addr = state.cursor_addr;
+        let text = state.decompiled_text.clone();
+        open_decompiler_tab(state, addr, text);
+    }
     ui.horizontal(|ui| {
-        let decompile_resp = ui.button("Decompile at cursor / RIP");
+        let decompile_resp = ui.button("Decompile at cursor / RIP (F5)");
         state.action_targets.insert("btn.decompile", decompile_resp.rect);
         if decompile_resp.clicked() {
             decompile_at_cursor(state);
         }
         ui.label(
-            egui::RichText::new("Ctrl+Click on sub_<addr> to decompile it")
+            egui::RichText::new("Ctrl+Click on sub_<addr> opens a new tab · X shows xrefs to cursor")
                 .weak()
                 .small(),
         );
     });
+    let mut select: Option<usize> = None;
+    let mut close: Option<usize> = None;
+    egui::ScrollArea::horizontal()
+        .id_salt("decompiler_tabs_scroll")
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (idx, tab) in state.decompiler_tabs.iter().enumerate() {
+                    let active = state.active_decompiler_tab == Some(idx);
+                    let fill = if active {
+                        theme::SELECTION_BG
+                    } else {
+                        theme::HEADER
+                    };
+                    ui.push_id(("decomp_tab", tab.addr, idx), |ui| {
+                        egui::Frame::none()
+                            .fill(fill)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                            .inner_margin(egui::Margin::symmetric(4.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let title_color = if active { theme::ORANGE } else { theme::TEXT };
+                                    let title = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&tab.title)
+                                                    .monospace()
+                                                    .color(title_color),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if title.clicked() {
+                                        select = Some(idx);
+                                    }
+                                    let x = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new("✖")
+                                                    .small()
+                                                    .color(theme::MUTED),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if x.clicked() {
+                                        close = Some(idx);
+                                    }
+                                });
+                            });
+                    });
+                }
+            });
+        });
+    if let Some(idx) = select {
+        select_decompiler_tab(state, idx);
+    }
+    if let Some(idx) = close {
+        close_decompiler_tab(state, idx);
+    }
+    ui.separator();
+    if state.decompiler_tabs.is_empty() {
+        ui.label(
+            egui::RichText::new("No decompiled function. Press F5 or click Decompile at cursor / RIP.")
+                .weak(),
+        );
+    }
     egui::ScrollArea::both()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -112,6 +257,13 @@ pub(crate) fn render_decompiler_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 }
             }
         });
+}
+
+fn sync_cursor_after_graph(state: &mut GuiState, before: Address) {
+    if state.cursor_addr != before {
+        state.cursor_input = format!("0x{:x}", state.cursor_addr);
+        state.scroll_to_cursor = true;
+    }
 }
 
 pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
@@ -159,6 +311,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         };
         let show_rva = state.settings.interface.show_rva_in_graph;
         let settings = state.settings.clone();
+        let before = state.cursor_addr;
         draw_cfg_canvas(
             ui,
             &cfg,
@@ -170,6 +323,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             show_rva,
             &settings,
         );
+        sync_cursor_after_graph(state, before);
     }
 }
 
@@ -221,6 +375,7 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             guard.pe.as_ref().map(|pe| pe.info.image_base)
         };
         let show_rva = state.settings.interface.show_rva_in_graph;
+        let before = state.cursor_addr;
         draw_callgraph_canvas(
             ui,
             &cg,
@@ -232,45 +387,52 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             image_base,
             show_rva,
         );
+        sync_cursor_after_graph(state, before);
     }
 }
 
 pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
-    let (xrefs, lines, ref_target): (Vec<Xref>, BTreeMap<Address, DisasmLine>, Address) =
-        active_source(state)
-            .and_then(|(src, arch, default_addr)| {
-                let target = if state.cursor_addr != 0 {
-                    state.cursor_addr
-                } else {
-                    default_addr
-                };
-                disassemble_from(src.as_ref(), arch, target, 4096, 400)
-                    .ok()
-                    .map(|insns| {
-                        let lines: BTreeMap<Address, DisasmLine> = map_disasm_lines(insns.clone())
-                            .into_iter()
-                            .map(|line| (line.address, line))
-                            .collect();
-                        (collect_xrefs(&insns), lines, target)
-                    })
-            })
-            .unwrap_or_default();
-    let source = source_key(state);
-    log_once(
-        state,
-        "refs",
-        format!("{source}|{ref_target:x}|{}", xrefs.len()),
-        format!(
-            "{} references collected at 0x{ref_target:x} in {:.3} ms",
-            xrefs.len(),
-            started.elapsed().as_secs_f64() * 1000.0
-        ),
-    );
+    let mut target: Address = 0;
+    let mut refreshed: Option<(String, Address, Vec<Xref>)> = None;
+    if let Some((src, arch, default_addr)) = active_source(state) {
+        let addr = if state.cursor_addr != 0 {
+            state.cursor_addr
+        } else {
+            default_addr
+        };
+        target = addr;
+        let key = format!("{}|{addr:x}|{arch:?}", source_key(state));
+        if state.refs_cache_key != key {
+            let xrefs = search_code_refs_in_source(src.as_ref(), arch, addr).unwrap_or_default();
+            refreshed = Some((key, addr, xrefs));
+        }
+    }
+    if let Some((key, addr, xrefs)) = refreshed {
+        state.refs_cache = xrefs;
+        state.refs_cache_key = key;
+        let source = source_key(state);
+        log_once(
+            state,
+            "refs_xrefs",
+            format!("{source}|{addr:x}"),
+            format!(
+                "{} xrefs to 0x{addr:x} collected in {:.3} ms",
+                state.refs_cache.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        );
+    }
+    let xrefs: Vec<Xref> = state.refs_cache.clone();
+    let insn_map: BTreeMap<Address, (String, InsnFlow)> = state
+        .disasm_lines
+        .iter()
+        .map(|line| (line.address, (line.text.clone(), line.flow)))
+        .collect();
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(format!("{} references", xrefs.len()))
+            egui::RichText::new(format!("{} xrefs to 0x{target:x}", xrefs.len()))
                 .strong()
                 .monospace(),
         );
@@ -289,9 +451,9 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 return true;
             }
             let kind = format!("{:?}", x.kind).to_ascii_lowercase();
-            let text = lines
+            let text = insn_map
                 .get(&x.from)
-                .map(|line| line.text.to_ascii_lowercase())
+                .map(|line| line.0.to_ascii_lowercase())
                 .unwrap_or_default();
             kind.contains(&needle)
                 || format!("{:x}", x.from).contains(&needle)
@@ -333,6 +495,7 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         {
                             navigate_to(state, x.from);
                             state.center_tab = CenterTab::Disassembly;
+                            state.main_open = true;
                         }
                         if ui
                             .link(egui::RichText::new(format!("0x{:x}", x.to)).monospace())
@@ -340,11 +503,13 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         {
                             navigate_to(state, x.to);
                             state.center_tab = CenterTab::Disassembly;
+                            state.main_open = true;
                         }
-                        let line = lines.get(&x.from);
-                        let raw = line.map(|l| l.text.as_str()).unwrap_or("");
+                        let (raw, flow) = insn_map
+                            .get(&x.from)
+                            .map(|(text, flow)| (text.as_str(), *flow))
+                            .unwrap_or_else(|| ("", InsnFlow::Next));
                         let text = settings::format_disasm_text(raw, &settings);
-                        let flow = line.map(|l| l.flow).unwrap_or_else(|| asm_text_flow(raw));
                         ui.add(egui::Label::new(highlight_asm(&text, flow, 12.0)));
                         ui.end_row();
                     }

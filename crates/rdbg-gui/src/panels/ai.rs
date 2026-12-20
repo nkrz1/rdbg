@@ -103,7 +103,7 @@ pub fn update_pending_ai_decompile(state: &mut GuiState) {
                     elapsed
                 ),
             );
-            state.decompiled_text = code;
+            open_decompiler_tab(state, target, code);
         }
         Err(e) => {
             let elapsed = started.elapsed().as_secs_f64() * 1000.0;

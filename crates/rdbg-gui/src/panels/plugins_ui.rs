@@ -517,8 +517,9 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
                 )
             });
             if let Some((addr, text)) = target {
-                state.decompiled_text = text;
+                open_decompiler_tab(state, addr, text);
                 state.center_tab = CenterTab::Decompiler;
+                state.main_open = true;
                 state
                     .console_log
                     .push(format!("[plugin] decompiled 0x{addr:x}"));

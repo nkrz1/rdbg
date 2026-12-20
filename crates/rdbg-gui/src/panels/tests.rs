@@ -187,6 +187,22 @@
     }
 
     #[test]
+    fn decompiler_tabs_keep_previous_results() {
+        let mut state = loaded_state("notepad.exe");
+        open_decompiler_tab(&mut state, 0x140001000, String::from("first"));
+        open_decompiler_tab(&mut state, 0x140002000, String::from("second"));
+        assert_eq!(state.decompiler_tabs.len(), 2);
+        assert_eq!(state.decompiler_tabs[0].text, "first");
+        assert_eq!(state.decompiler_tabs[1].text, "second");
+        assert_eq!(state.active_decompiler_tab, Some(1));
+        assert_eq!(state.decompiled_text, "second");
+        open_decompiler_tab(&mut state, 0x140001000, String::from("first-v2"));
+        assert_eq!(state.decompiler_tabs.len(), 2);
+        assert_eq!(state.active_decompiler_tab, Some(0));
+        assert_eq!(state.decompiled_text, "first-v2");
+    }
+
+    #[test]
     fn drop_side_prefers_nearest_edge_and_center_returns_none() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         assert_eq!(drop_side_for_pointer(egui::pos2(400.0, 10.0), rect), Some(DockSide::Top));

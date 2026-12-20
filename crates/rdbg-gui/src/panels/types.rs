@@ -87,6 +87,13 @@ pub struct PdbPrompt {
     pub load_names: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct DecompilerTab {
+    pub addr: Address,
+    pub title: String,
+    pub text: String,
+}
+
 pub struct DisasmLine {
     pub(crate) address: Address,
     pub(crate) hex: String,
@@ -115,6 +122,10 @@ pub struct GuiState {
     pub cursor_addr: Address,
     pub cursor_input: String,
     pub decompiled_text: String,
+    pub decompiler_tabs: Vec<DecompilerTab>,
+    pub active_decompiler_tab: Option<usize>,
+    pub refs_cache_key: String,
+    pub refs_cache: Vec<Xref>,
     pub hex_addr_input: String,
     pub hex_search_input: String,
     pub hex_write_input: String,
@@ -200,6 +211,10 @@ impl Default for GuiState {
             cursor_addr: 0,
             cursor_input: String::new(),
             decompiled_text: String::new(),
+            decompiler_tabs: Vec::new(),
+            active_decompiler_tab: None,
+            refs_cache_key: String::new(),
+            refs_cache: Vec::new(),
             hex_addr_input: String::from("rip"),
             hex_search_input: String::new(),
             hex_write_input: String::new(),

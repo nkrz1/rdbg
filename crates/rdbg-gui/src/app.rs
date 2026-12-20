@@ -150,6 +150,16 @@ impl eframe::App for RdbgApp {
         }
         let entries = state.activity.entries();
         let locked = overlay::lock_remaining(&state.activity, now).is_some();
+        if !locked && !ctx.wants_keyboard_input() {
+            let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
+            let x = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::X));
+            if f5 {
+                panels::decompile_shortcut(state);
+            }
+            if x {
+                panels::open_xrefs_at_cursor(state);
+            }
+        }
         state.action_targets.clear();
         overlay::sync_ai_console(&mut state.console_log, &mut state.ai_seen_sequence, &entries);
         panels::update_pending_ai_decompile(state);

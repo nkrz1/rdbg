@@ -112,8 +112,9 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     for line in code.lines().take(120) {
                         push_log(state, line.to_string());
                     }
-                    state.decompiled_text = code.clone();
+                    open_decompiler_tab(state, addr, code.clone());
                     state.center_tab = CenterTab::Decompiler;
+                    state.main_open = true;
                     push_log(
                         state,
                         format!(
