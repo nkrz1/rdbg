@@ -1477,16 +1477,25 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                 let mut clicked: Option<Address> = None;
                                 for t in &threads {
                                     let current = t.tid == active_tid;
-                                    ui.label(
-                                        egui::RichText::new(format!("{}", t.tid))
-                                            .monospace()
-                                            .strong()
-                                            .color(if current {
-                                                theme::ORANGE
-                                            } else {
-                                                theme::TEXT
-                                            }),
-                                    );
+                                    if current {
+                                        ui.label(
+                                            egui::RichText::new(format!("{}", t.tid))
+                                                .monospace()
+                                                .strong()
+                                                .color(theme::ORANGE),
+                                        );
+                                    } else if ui
+                                        .link(
+                                            egui::RichText::new(format!("{}", t.tid))
+                                                .monospace()
+                                                .strong()
+                                                .color(theme::CYAN),
+                                        )
+                                        .on_hover_text("Select this thread as current")
+                                        .clicked()
+                                    {
+                                        pending_action = Some(("select", t.tid));
+                                    }
                                     ui.label(
                                         egui::RichText::new(if current { "*" } else { "" })
                                             .monospace()
@@ -1533,9 +1542,6 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .color(theme::YELLOW),
                                     );
                                     ui.horizontal(|ui| {
-                                        if !current && ui.small_button("Select").clicked() {
-                                            pending_action = Some(("select", t.tid));
-                                        }
                                         if ui.small_button("Suspend").clicked() {
                                             pending_action = Some(("suspend", t.tid));
                                         }
