@@ -115,7 +115,7 @@ pub fn draw_cfg_canvas(
         let Some(&src_rect) = layout.get(&src_addr) else {
             continue;
         };
-        for edge in &bb.edges {
+        for (lane, edge) in bb.edges.iter().enumerate() {
             let (dst_addr, color) = match *edge {
                 CfgEdge::TrueBranch(t) => (t, Color32::from_rgb(80, 200, 120)),
                 CfgEdge::FalseBranch(t) => (t, Color32::from_rgb(220, 90, 90)),
@@ -123,9 +123,15 @@ pub fn draw_cfg_canvas(
                 CfgEdge::Fallthrough(t) => (t, Color32::from_rgb(160, 160, 170)),
             };
             if let Some(&dst_rect) = layout.get(&dst_addr) {
-                let start = Pos2::new(src_rect.center().x, src_rect.bottom());
-                let end = Pos2::new(dst_rect.center().x, dst_rect.top());
-                draw_arrow(&painter, start, end, color, z);
+                draw_graph_edge(
+                    &painter,
+                    src_rect,
+                    dst_rect,
+                    src_addr == dst_addr,
+                    color,
+                    z,
+                    lane as f32 * 10.0 * z,
+                );
             }
         }
     }
@@ -282,11 +288,17 @@ pub fn draw_callgraph_canvas(
         let Some(&src_rect) = layout.get(&src_addr) else {
             continue;
         };
-        for &callee in &node.callees {
+        for (lane, &callee) in node.callees.iter().enumerate() {
             if let Some(&dst_rect) = layout.get(&callee) {
-                let start = Pos2::new(src_rect.center().x, src_rect.bottom());
-                let end = Pos2::new(dst_rect.center().x, dst_rect.top());
-                draw_arrow(&painter, start, end, Color32::from_rgb(100, 165, 245), z);
+                draw_graph_edge(
+                    &painter,
+                    src_rect,
+                    dst_rect,
+                    src_addr == callee,
+                    Color32::from_rgb(100, 165, 245),
+                    z,
+                    lane as f32 * 10.0 * z,
+                );
             }
         }
     }
@@ -328,18 +340,69 @@ pub fn draw_callgraph_canvas(
     }
 }
 
-fn draw_arrow(painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32, zoom: f32) {
-    let mid_y = (start.y + end.y) * 0.5;
-    let p1 = Pos2::new(start.x, mid_y);
-    let p2 = Pos2::new(end.x, mid_y);
-    let stroke = Stroke::new(1.6_f32, color);
-    painter.line_segment([start, p1], stroke);
-    painter.line_segment([p1, p2], stroke);
-    painter.line_segment([p2, end], stroke);
+fn draw_graph_edge(
+    painter: &egui::Painter,
+    src: Rect,
+    dst: Rect,
+    self_loop: bool,
+    color: Color32,
+    zoom: f32,
+    lane: f32,
+) {
+    let stroke = Stroke::new(1.6_f32 * zoom.max(0.6), color);
+    if self_loop {
+        let y1 = src.top() + src.height() * 0.3;
+        let y2 = src.top() + src.height() * 0.7;
+        let out = 26.0 * zoom + lane;
+        let p0 = Pos2::new(src.right(), y1);
+        let p1 = Pos2::new(src.right() + out, y1);
+        let p2 = Pos2::new(src.right() + out, y2);
+        let p3 = Pos2::new(src.right(), y2);
+        for pair in [(p0, p1), (p1, p2), (p2, p3)] {
+            painter.line_segment([pair.0, pair.1], stroke);
+        }
+        draw_arrow_head(painter, p2, p3, stroke);
+        return;
+    }
+    if dst.top() >= src.bottom() - 2.0 {
+        let start = Pos2::new(src.center().x + lane * 0.4, src.bottom());
+        let end = Pos2::new(dst.center().x, dst.top());
+        let mid_y = (start.y + end.y) * 0.5;
+        let p1 = Pos2::new(start.x, mid_y);
+        let p2 = Pos2::new(end.x, mid_y);
+        for pair in [(start, p1), (p1, p2), (p2, end)] {
+            painter.line_segment([pair.0, pair.1], stroke);
+        }
+        draw_arrow_head(painter, p2, end, stroke);
+        return;
+    }
+    let lane_x = src.right().max(dst.right()) + 22.0 * zoom + lane;
+    let (start_y, end_x, end_y) = if dst.bottom() <= src.top() + 2.0 {
+        (src.top() + src.height() * 0.3, dst.right(), dst.top() + dst.height() * 0.35)
+    } else {
+        (src.center().y, dst.left(), dst.center().y)
+    };
+    let start = Pos2::new(src.right(), start_y);
+    let p1 = Pos2::new(lane_x, start_y);
+    let p2 = Pos2::new(lane_x, end_y);
+    let end = Pos2::new(end_x, end_y);
+    for pair in [(start, p1), (p1, p2), (p2, end)] {
+        painter.line_segment([pair.0, pair.1], stroke);
+    }
+    draw_arrow_head(painter, p2, end, stroke);
+}
 
-    let arrow = 6.0 * zoom;
-    painter.line_segment([end, Pos2::new(end.x - arrow * 0.6, end.y - arrow)], stroke);
-    painter.line_segment([end, Pos2::new(end.x + arrow * 0.6, end.y - arrow)], stroke);
+fn draw_arrow_head(painter: &egui::Painter, from: Pos2, tip: Pos2, stroke: Stroke) {
+    let delta = tip - from;
+    if delta.length_sq() < 0.01 {
+        return;
+    }
+    let dir = delta.normalized();
+    let perp = egui::vec2(-dir.y, dir.x);
+    let size = 7.0 * stroke.width.max(1.0);
+    let back = tip - dir * size;
+    painter.line_segment([tip, back + perp * size * 0.45], stroke);
+    painter.line_segment([tip, back - perp * size * 0.45], stroke);
 }
 
 fn compute_cfg_levels(cfg: &ControlFlowGraph) -> BTreeMap<Address, usize> {

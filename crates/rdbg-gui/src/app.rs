@@ -269,7 +269,14 @@ impl eframe::App for RdbgApp {
             panels::update_pending_ai_decompile(state);
             ctx.request_repaint();
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let polling = mcp_lock(state)
+            .session
+            .as_ref()
+            .map(|sess| sess.is_polling())
+            .unwrap_or(false);
+        if polling || locked {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
     }
 }
 

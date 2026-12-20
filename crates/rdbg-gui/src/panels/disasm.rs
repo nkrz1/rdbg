@@ -433,6 +433,10 @@ pub(crate) fn invalidate_disasm_cache(state: &mut GuiState) {
     state.disasm_lines.clear();
     state.refs_cache_key.clear();
     state.refs_cache.clear();
+    state.cfg_cache_key.clear();
+    state.cfg_cache = None;
+    state.callgraph_cache_key.clear();
+    state.callgraph_cache = None;
 }
 
 pub(crate) fn navigate_to(state: &mut GuiState, addr: Address) {

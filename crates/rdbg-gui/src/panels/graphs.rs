@@ -299,30 +299,37 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             state.cfg_node_pos.clear();
         }
     });
-    let started = std::time::Instant::now();
-    let cfg_opt = active_source(state).and_then(|(src, arch, default_addr)| {
-        let target = if state.cursor_addr != 0 {
-            state.cursor_addr
-        } else {
-            default_addr
-        };
-        build_cfg(src.as_ref(), arch, target, 2048)
-            .ok()
-            .map(|cfg| (cfg, target))
-    });
-    if let Some((cfg, target)) = cfg_opt {
-        let edges: usize = cfg.blocks.values().map(|block| block.edges.len()).sum();
-        let source = source_key(state);
-        log_once(
-            state,
-            "cfg",
-            format!("{source}|{target:x}|{}|{edges}", cfg.blocks.len()),
-            format!(
-                "CFG at 0x{target:x}: {} blocks, {edges} edges built in {:.3} ms",
-                cfg.blocks.len(),
-                started.elapsed().as_secs_f64() * 1000.0
-            ),
-        );
+    let key = format!("{}|{:x}", source_key(state), state.cursor_addr);
+    if state.cfg_cache_key != key {
+        let started = std::time::Instant::now();
+        let cfg_opt = active_source(state).and_then(|(src, arch, default_addr)| {
+            let target = if state.cursor_addr != 0 {
+                state.cursor_addr
+            } else {
+                default_addr
+            };
+            build_cfg(src.as_ref(), arch, target, 2048)
+                .ok()
+                .map(|cfg| (cfg, target))
+        });
+        state.cfg_cache_key = key.clone();
+        state.cfg_cache = None;
+        if let Some((cfg, target)) = cfg_opt {
+            let edges: usize = cfg.blocks.values().map(|block| block.edges.len()).sum();
+            log_once(
+                state,
+                "cfg",
+                format!("{key}|{target:x}|{}|{edges}", cfg.blocks.len()),
+                format!(
+                    "CFG at 0x{target:x}: {} blocks, {edges} edges built in {:.3} ms",
+                    cfg.blocks.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            state.cfg_cache = Some(cfg);
+        }
+    }
+    if let Some(cfg) = state.cfg_cache.take() {
         let image_base = {
             let mcp = mcp_arc(state);
             let guard = lock_mcp(&mcp);
@@ -342,6 +349,7 @@ pub(crate) fn render_cfg_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             show_rva,
             &settings,
         );
+        state.cfg_cache = Some(cfg);
         sync_cursor_after_graph(state, before);
     }
 }
@@ -360,34 +368,41 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             state.callgraph_node_pos.clear();
         }
     });
-    let started = std::time::Instant::now();
-    let cg_opt = active_source(state).and_then(|(src, arch, default_addr)| {
-        let target = if state.cursor_addr != 0 {
-            state.cursor_addr
-        } else {
-            default_addr
-        };
-        disassemble_from(src.as_ref(), arch, target, 4096, 256)
-            .ok()
-            .map(|insns| {
-                (
-                    build_call_graph(&insns, &[(target, format!("sub_{target:x}"))]),
-                    target,
-                )
-            })
-    });
-    if let Some((cg, entry)) = cg_opt {
-        let source = source_key(state);
-        log_once(
-            state,
-            "callgraph",
-            format!("{source}|{entry:x}|{}", cg.nodes.len()),
-            format!(
-                "call graph at 0x{entry:x}: {} nodes built in {:.3} ms",
-                cg.nodes.len(),
-                started.elapsed().as_secs_f64() * 1000.0
-            ),
-        );
+    let key = format!("{}|{:x}", source_key(state), state.cursor_addr);
+    if state.callgraph_cache_key != key {
+        let started = std::time::Instant::now();
+        let cg_opt = active_source(state).and_then(|(src, arch, default_addr)| {
+            let target = if state.cursor_addr != 0 {
+                state.cursor_addr
+            } else {
+                default_addr
+            };
+            disassemble_from(src.as_ref(), arch, target, 4096, 256)
+                .ok()
+                .map(|insns| {
+                    (
+                        build_call_graph(&insns, &[(target, format!("sub_{target:x}"))]),
+                        target,
+                    )
+                })
+        });
+        state.callgraph_cache_key = key.clone();
+        state.callgraph_cache = None;
+        if let Some((cg, entry)) = cg_opt {
+            log_once(
+                state,
+                "callgraph",
+                format!("{key}|{entry:x}|{}", cg.nodes.len()),
+                format!(
+                    "call graph at 0x{entry:x}: {} nodes built in {:.3} ms",
+                    cg.nodes.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+            );
+            state.callgraph_cache = Some((entry, cg));
+        }
+    }
+    if let Some((entry, cg)) = state.callgraph_cache.take() {
         let image_base = {
             let mcp = mcp_arc(state);
             let guard = lock_mcp(&mcp);
@@ -406,6 +421,7 @@ pub(crate) fn render_callgraph_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             image_base,
             show_rva,
         );
+        state.callgraph_cache = Some((entry, cg));
         sync_cursor_after_graph(state, before);
     }
 }

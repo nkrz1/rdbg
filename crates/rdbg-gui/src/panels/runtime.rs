@@ -515,7 +515,7 @@ fn render_docked_center(
     } else {
         full_rect.width()
     };
-    let min_dock = if vertical { 80.0 } else { 220.0 };
+    let min_dock = if vertical { 140.0 } else { 220.0 };
     let max_dock = (total - min_main - splitter).max(min_dock);
     let dock_size = if vertical {
         state.dock_height.clamp(min_dock, max_dock)
