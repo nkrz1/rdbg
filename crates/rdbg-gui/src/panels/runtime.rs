@@ -624,44 +624,76 @@ fn render_docked_center(
     dock_ui.set_clip_rect(dock_rect);
     render_dock_title_bar(&mut dock_ui, state, dock_tab);
     render_center_tab_body(&mut dock_ui, state, dock_tab);
+    dock_ui.painter().rect_stroke(
+        dock_rect.shrink(0.5),
+        0.0,
+        egui::Stroke::new(1.0_f32, theme::BORDER),
+    );
 }
 
 fn render_dock_title_bar(dock_ui: &mut egui::Ui, state: &mut GuiState, dock_tab: CenterTab) {
-    let bar = egui::Frame::none()
-        .fill(theme::HEADER)
-        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-        .show(dock_ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(favorites::center_tab_label(dock_tab))
-                        .strong()
-                        .color(theme::TEXT),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.add(
-                        egui::Button::new(egui::RichText::new("✖").color(theme::MUTED))
-                            .frame(false),
-                    );
-                    if close.on_hover_text("Close").clicked() {
-                        state.dock_tab = None;
-                    }
-                });
-            });
-        });
-    if state.tab_drag.is_none() && bar.response.is_pointer_button_down_on() {
+    const BAR_H: f32 = 22.0;
+    let bar_rect = egui::Rect::from_min_size(
+        dock_ui.cursor().min,
+        egui::vec2(dock_ui.available_width(), BAR_H),
+    );
+    let close_rect = egui::Rect::from_min_size(
+        egui::pos2(bar_rect.max.x - BAR_H, bar_rect.min.y),
+        egui::vec2(BAR_H, BAR_H),
+    );
+    let drag_resp = dock_ui.allocate_rect(bar_rect, egui::Sense::click_and_drag());
+    let close_resp = dock_ui.interact(
+        close_rect,
+        egui::Id::new("dock_title_close"),
+        egui::Sense::click(),
+    );
+    let painter = dock_ui.painter();
+    painter.rect_filled(bar_rect, 0.0, theme::HEADER);
+    painter.line_segment(
+        [bar_rect.left_bottom(), bar_rect.right_bottom()],
+        egui::Stroke::new(1.0_f32, theme::BORDER),
+    );
+    if close_resp.hovered() {
+        painter.rect_filled(close_rect, 0.0, theme::BORDER);
+        dock_ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.text(
+        egui::pos2(bar_rect.min.x + 6.0, bar_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        favorites::center_tab_label(dock_tab),
+        egui::FontId::proportional(13.0),
+        theme::TEXT,
+    );
+    painter.text(
+        close_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "✖",
+        egui::FontId::proportional(12.0),
+        if close_resp.hovered() {
+            theme::ORANGE
+        } else {
+            theme::MUTED
+        },
+    );
+    if close_resp.clicked() {
+        state.dock_tab = None;
+    }
+    if state.tab_drag.is_none() && drag_resp.is_pointer_button_down_on() {
         let pointer_pos = dock_ui
             .input(|i| i.pointer.interact_pos())
-            .unwrap_or(bar.response.rect.center());
-        let time = dock_ui.input(|i| i.time);
-        state.tab_drag = Some(TabDrag {
-            tab: dock_tab,
-            original_main: state.center_tab,
-            start_pos: pointer_pos,
-            start_time: time,
-            active: false,
-        });
+            .unwrap_or(bar_rect.center());
+        if !close_rect.contains(pointer_pos) {
+            let time = dock_ui.input(|i| i.time);
+            state.tab_drag = Some(TabDrag {
+                tab: dock_tab,
+                original_main: state.center_tab,
+                start_pos: pointer_pos,
+                start_time: time,
+                active: false,
+            });
+        }
     }
-    dock_ui.separator();
+    dock_ui.add_space(2.0);
 }
 
 pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
