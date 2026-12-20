@@ -23,11 +23,22 @@ enum Gpr {
 }
 
 #[derive(Clone, Copy)]
+enum Segment {
+    Es,
+    Cs,
+    Ss,
+    Ds,
+    Fs,
+    Gs,
+}
+
+#[derive(Clone, Copy)]
 enum Operand {
     Reg(Gpr, u8),
     Imm(i64),
     Mem {
-        base: Gpr,
+        segment: Option<Segment>,
+        base: Option<Gpr>,
         disp: i64,
         width: Option<u8>,
     },
@@ -117,8 +128,24 @@ fn reg8(r: Gpr) -> AsmRegister8 {
     }
 }
 
-fn mem_addr(base: Gpr, disp: i64, width: u8) -> AsmMemoryOperand {
-    let addr = reg64(base) + disp;
+fn raw_mem_addr(base: Option<Gpr>, disp: i64, segment: Option<Segment>) -> AsmMemoryOperand {
+    let addr: AsmMemoryOperand = match base {
+        Some(gpr) => reg64(gpr) + disp,
+        None => disp.into(),
+    };
+    match segment {
+        Some(Segment::Es) => addr.es(),
+        Some(Segment::Cs) => addr.cs(),
+        Some(Segment::Ss) => addr.ss(),
+        Some(Segment::Ds) => addr.ds(),
+        Some(Segment::Fs) => addr.fs(),
+        Some(Segment::Gs) => addr.gs(),
+        None => addr,
+    }
+}
+
+fn mem_addr(base: Option<Gpr>, disp: i64, width: u8, segment: Option<Segment>) -> AsmMemoryOperand {
+    let addr = raw_mem_addr(base, disp, segment);
     match width {
         1 => byte_ptr(addr),
         2 => word_ptr(addr),
@@ -180,31 +207,63 @@ fn parse_number(text: &str) -> Option<i64> {
     lower.parse::<i64>().ok()
 }
 
+fn parse_segment_prefix(lower: &str) -> Option<(Segment, usize)> {
+    for (prefix, segment) in [
+        ("es:", Segment::Es),
+        ("cs:", Segment::Cs),
+        ("ss:", Segment::Ss),
+        ("ds:", Segment::Ds),
+        ("fs:", Segment::Fs),
+        ("gs:", Segment::Gs),
+    ] {
+        if lower.starts_with(prefix) {
+            return Some((segment, prefix.len()));
+        }
+    }
+    None
+}
+
 fn parse_operand(token: &str) -> std::result::Result<Operand, String> {
     let mut text = token.trim().to_string();
     let mut width: Option<u8> = None;
+    let mut segment: Option<Segment> = None;
     for prefix in ["short ", "near ", "far "] {
         let lower = text.to_ascii_lowercase();
         if lower.starts_with(prefix) {
             text = text[prefix.len()..].trim().to_string();
         }
     }
-    let lower = text.to_ascii_lowercase();
-    for (prefix, w) in [
-        ("byte ptr", 1u8),
-        ("word ptr", 2),
-        ("dword ptr", 4),
-        ("qword ptr", 8),
-        ("byte", 1),
-        ("word", 2),
-        ("dword", 4),
-        ("qword", 8),
-    ] {
-        if lower.starts_with(prefix) {
-            width = Some(w);
-            text = text[prefix.len()..].trim().to_string();
-            break;
+    loop {
+        let lower = text.to_ascii_lowercase();
+        if let Some((seg, len)) = parse_segment_prefix(&lower) {
+            segment = Some(seg);
+            text = text[len..].trim().to_string();
+            continue;
         }
+        if width.is_none() {
+            let mut matched = false;
+            for (prefix, w) in [
+                ("byte ptr", 1u8),
+                ("word ptr", 2),
+                ("dword ptr", 4),
+                ("qword ptr", 8),
+                ("byte", 1),
+                ("word", 2),
+                ("dword", 4),
+                ("qword", 8),
+            ] {
+                if lower.starts_with(prefix) {
+                    width = Some(w);
+                    text = text[prefix.len()..].trim().to_string();
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                continue;
+            }
+        }
+        break;
     }
     if text.starts_with('[') && text.ends_with(']') {
         let inner = text[1..text.len() - 1].trim();
@@ -212,12 +271,12 @@ fn parse_operand(token: &str) -> std::result::Result<Operand, String> {
             return Err(String::from("index/scale memory operands are not supported"));
         }
         let mut base_end = inner.len();
-        let mut disp = 0i64;
+        let mut offset = 0i64;
         for (idx, chr) in inner.char_indices() {
             if idx > 0 && (chr == '+' || chr == '-') {
                 base_end = idx;
                 let rest = inner[idx..].trim();
-                disp = if let Some(num) = rest.strip_prefix('+') {
+                offset = if let Some(num) = rest.strip_prefix('+') {
                     parse_number(num).ok_or_else(|| String::from("invalid displacement"))?
                 } else if let Some(num) = rest.strip_prefix('-') {
                     -parse_number(num).ok_or_else(|| String::from("invalid displacement"))?
@@ -228,9 +287,17 @@ fn parse_operand(token: &str) -> std::result::Result<Operand, String> {
             }
         }
         let base_text = inner[..base_end].trim();
-        let (base, _) = parse_register(base_text)
-            .ok_or_else(|| format!("unsupported memory base '{base_text}'"))?;
-        return Ok(Operand::Mem { base, disp, width });
+        let (base, mut disp) = if base_text.is_empty() {
+            (None, 0)
+        } else if let Some((gpr, _)) = parse_register(base_text) {
+            (Some(gpr), 0)
+        } else if let Some(value) = parse_number(base_text) {
+            (None, value)
+        } else {
+            return Err(format!("unsupported memory base '{base_text}'"));
+        };
+        disp += offset;
+        return Ok(Operand::Mem { segment, base, disp, width });
     }
     if let Some((gpr, reg_width)) = parse_register(&text) {
         return Ok(Operand::Reg(gpr, reg_width));
@@ -289,8 +356,8 @@ fn encode_two(
         _ => return Err(format!("'{mnemonic}' expects 2 operands")),
     };
     if mnemonic == "lea" {
-        if let (Operand::Reg(g, w), Operand::Mem { base, disp, .. }) = (op0, op1) {
-            let addr = ptr(reg64(base) + disp);
+        if let (Operand::Reg(g, w), Operand::Mem { base, disp, segment, .. }) = (op0, op1) {
+            let addr = raw_mem_addr(base, disp, segment);
             let result = match w {
                 2 => asm.lea(reg16(g), addr),
                 4 => asm.lea(reg32(g), addr),
@@ -316,23 +383,23 @@ fn encode_two(
                 8 => asm.test(reg64(g), imm as i32),
                 _ => return Err(String::from("invalid register width")),
             },
-            (Operand::Mem { base, disp, width }, Operand::Reg(g, w)) => {
+            (Operand::Mem { base, disp, width, segment }, Operand::Reg(g, w)) => {
                 let mw = width.unwrap_or(w);
                 match mw {
-                    1 => asm.test(mem_addr(base, disp, 1), reg8(g)),
-                    2 => asm.test(mem_addr(base, disp, 2), reg16(g)),
-                    4 => asm.test(mem_addr(base, disp, 4), reg32(g)),
-                    8 => asm.test(mem_addr(base, disp, 8), reg64(g)),
+                    1 => asm.test(mem_addr(base, disp, 1, segment), reg8(g)),
+                    2 => asm.test(mem_addr(base, disp, 2, segment), reg16(g)),
+                    4 => asm.test(mem_addr(base, disp, 4, segment), reg32(g)),
+                    8 => asm.test(mem_addr(base, disp, 8, segment), reg64(g)),
                     _ => return Err(String::from("invalid memory width")),
                 }
             }
-            (Operand::Mem { base, disp, width }, Operand::Imm(imm)) => {
+            (Operand::Mem { base, disp, width, segment }, Operand::Imm(imm)) => {
                 let mw = width.ok_or_else(|| String::from("memory operand needs a size"))?;
                 match mw {
-                    1 => asm.test(mem_addr(base, disp, 1), imm as u32),
-                    2 => asm.test(mem_addr(base, disp, 2), imm as i32),
-                    4 => asm.test(mem_addr(base, disp, 4), imm as i32),
-                    8 => asm.test(mem_addr(base, disp, 8), imm as i32),
+                    1 => asm.test(mem_addr(base, disp, 1, segment), imm as u32),
+                    2 => asm.test(mem_addr(base, disp, 2, segment), imm as i32),
+                    4 => asm.test(mem_addr(base, disp, 4, segment), imm as i32),
+                    8 => asm.test(mem_addr(base, disp, 8, segment), imm as i32),
                     _ => return Err(String::from("invalid memory width")),
                 }
             }
@@ -405,102 +472,102 @@ fn encode_two(
             _ => return Err(String::from("invalid register width")),
         }
         .map_err(|e| e.to_string()),
-        (Operand::Reg(g, w), Operand::Mem { base, disp, .. }) => match w {
+        (Operand::Reg(g, w), Operand::Mem { base, disp, segment, .. }) => match w {
             1 => {
                 if mnemonic == "mov" {
-                    asm.mov(reg8(g), mem_addr(base, disp, 1))
+                    asm.mov(reg8(g), mem_addr(base, disp, 1, segment))
                 } else {
-                    alu_call!(asm, mnemonic, reg8(g), mem_addr(base, disp, 1))
+                    alu_call!(asm, mnemonic, reg8(g), mem_addr(base, disp, 1, segment))
                 }
             }
             2 => {
                 if mnemonic == "mov" {
-                    asm.mov(reg16(g), mem_addr(base, disp, 2))
+                    asm.mov(reg16(g), mem_addr(base, disp, 2, segment))
                 } else {
-                    alu_call!(asm, mnemonic, reg16(g), mem_addr(base, disp, 2))
+                    alu_call!(asm, mnemonic, reg16(g), mem_addr(base, disp, 2, segment))
                 }
             }
             4 => {
                 if mnemonic == "mov" {
-                    asm.mov(reg32(g), mem_addr(base, disp, 4))
+                    asm.mov(reg32(g), mem_addr(base, disp, 4, segment))
                 } else {
-                    alu_call!(asm, mnemonic, reg32(g), mem_addr(base, disp, 4))
+                    alu_call!(asm, mnemonic, reg32(g), mem_addr(base, disp, 4, segment))
                 }
             }
             8 => {
                 if mnemonic == "mov" {
-                    asm.mov(reg64(g), mem_addr(base, disp, 8))
+                    asm.mov(reg64(g), mem_addr(base, disp, 8, segment))
                 } else {
-                    alu_call!(asm, mnemonic, reg64(g), mem_addr(base, disp, 8))
+                    alu_call!(asm, mnemonic, reg64(g), mem_addr(base, disp, 8, segment))
                 }
             }
             _ => return Err(String::from("invalid register width")),
         }
         .map_err(|e| e.to_string()),
-        (Operand::Mem { base, disp, width }, Operand::Reg(g, w)) => {
+        (Operand::Mem { base, disp, width, segment }, Operand::Reg(g, w)) => {
             let mw = width.unwrap_or(w);
             match mw {
                 1 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 1), reg8(g))
+                        asm.mov(mem_addr(base, disp, 1, segment), reg8(g))
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 1), reg8(g))
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 1, segment), reg8(g))
                     }
                 }
                 2 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 2), reg16(g))
+                        asm.mov(mem_addr(base, disp, 2, segment), reg16(g))
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 2), reg16(g))
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 2, segment), reg16(g))
                     }
                 }
                 4 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 4), reg32(g))
+                        asm.mov(mem_addr(base, disp, 4, segment), reg32(g))
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 4), reg32(g))
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 4, segment), reg32(g))
                     }
                 }
                 8 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 8), reg64(g))
+                        asm.mov(mem_addr(base, disp, 8, segment), reg64(g))
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 8), reg64(g))
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 8, segment), reg64(g))
                     }
                 }
                 _ => return Err(String::from("invalid memory width")),
             }
             .map_err(|e| e.to_string())
         }
-        (Operand::Mem { base, disp, width }, Operand::Imm(imm)) => {
+        (Operand::Mem { base, disp, width, segment }, Operand::Imm(imm)) => {
             let mw = width.ok_or_else(|| String::from("memory operand needs a size, e.g. dword ptr [rax]"))?;
             match mw {
                 1 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 1), imm as u32)
+                        asm.mov(mem_addr(base, disp, 1, segment), imm as u32)
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 1), imm as u32)
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 1, segment), imm as u32)
                     }
                 }
                 2 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 2), imm as i32)
+                        asm.mov(mem_addr(base, disp, 2, segment), imm as i32)
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 2), imm as i32)
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 2, segment), imm as i32)
                     }
                 }
                 4 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 4), imm as i32)
+                        asm.mov(mem_addr(base, disp, 4, segment), imm as i32)
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 4), imm as i32)
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 4, segment), imm as i32)
                     }
                 }
                 8 => {
                     if mnemonic == "mov" {
-                        asm.mov(mem_addr(base, disp, 8), imm as i32)
+                        asm.mov(mem_addr(base, disp, 8, segment), imm as i32)
                     } else {
-                        alu_call!(asm, mnemonic, mem_addr(base, disp, 8), imm as i32)
+                        alu_call!(asm, mnemonic, mem_addr(base, disp, 8, segment), imm as i32)
                     }
                 }
                 _ => return Err(String::from("invalid memory width")),
@@ -540,13 +607,13 @@ fn encode_unary(
             _ => return Err(String::from("invalid register width")),
         }
         .map_err(|e| e.to_string()),
-        Operand::Mem { base, disp, width } => {
+        Operand::Mem { base, disp, width, segment } => {
             let mw = width.ok_or_else(|| String::from("memory operand needs a size, e.g. qword ptr [rax]"))?;
             match mw {
-                1 => unary_call!(mem_addr(base, disp, 1)),
-                2 => unary_call!(mem_addr(base, disp, 2)),
-                4 => unary_call!(mem_addr(base, disp, 4)),
-                8 => unary_call!(mem_addr(base, disp, 8)),
+                1 => unary_call!(mem_addr(base, disp, 1, segment)),
+                2 => unary_call!(mem_addr(base, disp, 2, segment)),
+                4 => unary_call!(mem_addr(base, disp, 4, segment)),
+                8 => unary_call!(mem_addr(base, disp, 8, segment)),
                 _ => return Err(String::from("invalid memory width")),
             }
             .map_err(|e| e.to_string())
@@ -760,6 +827,12 @@ mod tests {
         assert_eq!(mov_r8d, vec![0x41, 0xB8, 0x20, 0x16, 0x01, 0x00]);
         let mem = assemble_instruction(Arch::X64, 0x14000_1000, "mov [rsp+0x20], rax").unwrap();
         assert_eq!(mem, vec![0x48, 0x89, 0x44, 0x24, 0x20]);
+        let gs_mov = assemble_instruction(Arch::X64, 0x14000_1000, "mov rcx, gs:[0x60]").unwrap();
+        assert_eq!(gs_mov, vec![0x65, 0x48, 0x8B, 0x0C, 0x25, 0x60, 0x00, 0x00, 0x00]);
+        let abs = assemble_instruction(Arch::X64, 0x14000_1000, "mov rcx, [0x60]").unwrap();
+        assert_eq!(abs, vec![0x48, 0x8B, 0x0C, 0x25, 0x60, 0x00, 0x00, 0x00]);
+        let fs_mov = assemble_instruction(Arch::X64, 0x14000_1000, "mov eax, fs:[0x30]").unwrap();
+        assert_eq!(fs_mov, vec![0x64, 0xA1, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
     }
 
     #[test]

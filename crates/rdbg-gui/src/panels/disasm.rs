@@ -436,6 +436,13 @@ pub(crate) fn asm_text_flow(text: &str) -> InsnFlow {
     }
 }
 
+pub(crate) fn invalidate_disasm_cache(state: &mut GuiState) {
+    state.disasm_key.clear();
+    state.disasm_lines.clear();
+    state.refs_cache_key.clear();
+    state.refs_cache.clear();
+}
+
 pub(crate) fn navigate_to(state: &mut GuiState, addr: Address) {
     let addr = translate_address(state, addr);
     if state.cursor_addr != 0 && state.cursor_addr != addr {

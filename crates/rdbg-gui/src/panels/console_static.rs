@@ -33,6 +33,9 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
             for line in text.lines().take(120) {
                 push_log(state, line.to_string());
             }
+            if !is_err && matches!(tool, "memory_write" | "debug_patch" | "debug_security") {
+                invalidate_disasm_cache(state);
+            }
             if tool == "pe_open" && !is_err {
                 let entry = {
                     let mcp = mcp_arc(state);
@@ -446,7 +449,10 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         .map(|sess| sess.write_memory_patch(addr, &bytes))
                 };
                 match result {
-                    Some(Ok(n)) => push_log(state, format!("wrote {n} bytes at 0x{addr:x}")),
+                    Some(Ok(n)) => {
+                        push_log(state, format!("wrote {n} bytes at 0x{addr:x}"));
+                        invalidate_disasm_cache(state);
+                    }
                     Some(Err(e)) => push_log(state, format!("write failed: {e}")),
                     None => push_log(state, "(no active debug session)".into()),
                 }

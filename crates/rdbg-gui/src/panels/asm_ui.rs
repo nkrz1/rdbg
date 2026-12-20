@@ -180,6 +180,10 @@ pub(crate) fn render_assemble_dialog(ctx: &egui::Context, state: &mut GuiState) 
                 match result {
                     Some(Ok(n)) => {
                         push_log(state, format!("assembled {n} bytes at 0x{target:x}"));
+                        invalidate_disasm_cache(state);
+                        state.cursor_addr = target;
+                        state.cursor_input = format!("0x{target:x}");
+                        state.scroll_to_cursor = true;
                         state.assemble_dialog = None;
                         return;
                     }

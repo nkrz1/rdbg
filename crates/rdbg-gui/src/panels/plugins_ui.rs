@@ -555,6 +555,9 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
             for output_line in text.lines().take(60) {
                 state.console_log.push(output_line.to_string());
             }
+            if !is_err && matches!(tool, "memory_write" | "debug_patch" | "debug_security") {
+                invalidate_disasm_cache(state);
+            }
             if tool == "pe_open" && !is_err {
                 let entry = {
                     let mcp = mcp_arc(state);
