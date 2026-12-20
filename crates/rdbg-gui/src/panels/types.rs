@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CenterTab {
     Disassembly,
+    Cpu,
     Functions,
     Decompiler,
     Cfg,

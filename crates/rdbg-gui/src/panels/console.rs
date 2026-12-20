@@ -303,6 +303,7 @@ pub(crate) fn decode_hex_bytes(s: &str) -> Option<Vec<u8>> {
 pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {
     match tab {
         CenterTab::Disassembly => "tab.disassembly",
+        CenterTab::Cpu => "tab.cpu",
         CenterTab::Functions => "tab.functions",
         CenterTab::Decompiler => "tab.decompiler",
         CenterTab::Cfg => "tab.cfg",

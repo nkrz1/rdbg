@@ -315,7 +315,7 @@ pub(crate) fn highlight_rdbg(code: &str, font_size: f32) -> egui::text::LayoutJo
         layout_job_from_runs(runs, font_size)
     }
 
-fn is_asm_register(token: &str) -> bool {
+pub(crate) fn is_asm_register(token: &str) -> bool {
     let lower = token.trim_start_matches('%').to_ascii_lowercase();
     const FIXED: &[&str] = &[
         "al", "ah", "bl", "bh", "cl", "ch", "dl", "dh", "sil", "dil", "bpl", "spl",

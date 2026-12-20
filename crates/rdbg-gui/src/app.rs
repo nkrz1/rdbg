@@ -60,6 +60,7 @@ impl RdbgApp {
                 }
                 "--tab" if i + 1 < args.len() => {
                     state.center_tab = match args[i + 1].as_str() {
+                        "cpu" => CenterTab::Cpu,
                         "functions" => CenterTab::Functions,
                         "searchers" | "strings" => CenterTab::Searchers,
                         "seh" => CenterTab::Seh,

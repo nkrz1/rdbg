@@ -136,7 +136,7 @@ pub(crate) fn map_disasm_lines(insns: Vec<DecodedInstruction>) -> Vec<DisasmLine
         .collect()
 }
 
-pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+pub(crate) fn sync_live_rip(state: &mut GuiState) -> Option<Address> {
     let live_rip = current_live_rip(state);
     if let Some(rip) = live_rip {
         if rip != state.last_live_rip {
@@ -150,6 +150,10 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     } else if state.last_live_rip != 0 {
         reset_view_after_live_session(state);
     }
+    live_rip
+}
+
+pub(crate) fn render_disasm_toolbar(ui: &mut egui::Ui, state: &mut GuiState, live_rip: Option<Address>) {
     ui.horizontal(|ui| {
         if ui
             .add_enabled(!state.nav_back.is_empty(), egui::Button::new("Back"))
@@ -214,6 +218,11 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             );
         }
     });
+}
+
+pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let live_rip = sync_live_rip(state);
+    render_disasm_toolbar(ui, state, live_rip);
     build_disasm_lines(state);
     let row_h = 20.0;
     let total = state.disasm_lines.len();

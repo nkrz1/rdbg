@@ -261,6 +261,7 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal_wrapped(|ui| {
         let tabs = [
             (CenterTab::Disassembly, "Disassembly"),
+            (CenterTab::Cpu, "CPU"),
             (CenterTab::Functions, "Functions"),
             (CenterTab::Decompiler, "Decompiler"),
             (CenterTab::Cfg, "Control Flow"),
@@ -305,6 +306,7 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
 
     match state.center_tab {
         CenterTab::Disassembly => render_disasm_tab(ui, state),
+        CenterTab::Cpu => render_cpu_tab(ui, state),
         CenterTab::Functions => render_functions_tab(ui, state),
         CenterTab::Decompiler => render_decompiler_tab(ui, state),
         CenterTab::Cfg => render_cfg_tab(ui, state),
