@@ -149,7 +149,6 @@ pub fn collect_api_call_args(
             }
             args
         }
-        _ => vec![regs.rcx, regs.rdx, regs.r8, regs.r9, 0, 0, 0, 0],
     }
 }
 
