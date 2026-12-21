@@ -22,8 +22,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Thread32First, Thread32Next,
-    MODULEENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32,
+    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
+    Thread32First, Thread32Next, MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE,
+    TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::Memory::{
     VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION,
@@ -56,7 +57,157 @@ extern "system" {
     ) -> i32;
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        info_class: u32,
+        buffer: *mut core::ffi::c_void,
+        length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn NtQueryObject(
+        handle: HANDLE,
+        info_class: u32,
+        buffer: *mut core::ffi::c_void,
+        length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+pub fn query_object_type_list() -> Result<Vec<u8>> {
+    let info_class = 3u32;
+    let mut size: u32 = 0;
+    let mut probe: u32 = 0;
+    let status = unsafe {
+        NtQueryObject(
+            null_mut(),
+            info_class,
+            (&mut probe as *mut u32).cast(),
+            size_of::<u32>() as u32,
+            &mut size,
+        )
+    };
+    if status >= 0 || size == 0 {
+        return Err(RdbgError::Platform {
+            code: status as u32,
+            message: format!("NtQueryObject(ObjectAllTypesInformation) probe status=0x{:08x}", status as u32),
+        });
+    }
+    let mut buffer = vec![0u8; size as usize];
+    let pseudo = usize::MAX as HANDLE;
+    let status = unsafe {
+        NtQueryObject(
+            pseudo,
+            info_class,
+            buffer.as_mut_ptr().cast(),
+            size,
+            null_mut(),
+        )
+    };
+    if status < 0 {
+        return Err(RdbgError::Platform {
+            code: status as u32,
+            message: format!("NtQueryObject(ObjectAllTypesInformation) status=0x{:08x}", status as u32),
+        });
+    }
+    Ok(buffer)
+}
+
 const CONTEXT_AMD64_ALL: u32 = 0x0010_001F;
+const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+pub const PROCESS_BASIC_INFORMATION_SIZE: usize = 48;
+const PBI_PEB_OFFSET: usize = 8;
+const PBI_PARENT_PID_OFFSET: usize = 40;
+
+#[repr(C)]
+struct ProcessBasicInformation {
+    exit_status: i32,
+    pad: u32,
+    peb_base_address: u64,
+    affinity_mask: usize,
+    base_priority: i32,
+    pad2: u32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+pub fn query_peb(process: HANDLE) -> Result<u64> {
+    let mut info: ProcessBasicInformation = unsafe { zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            (&mut info as *mut ProcessBasicInformation).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            null_mut(),
+        )
+    };
+    if status < 0 {
+        return Err(RdbgError::Platform {
+            code: status as u32,
+            message: format!("NtQueryInformationProcess(ProcessBasicInformation) status=0x{:08x}", status as u32),
+        });
+    }
+    Ok(info.peb_base_address)
+}
+
+pub fn query_process_basic_information(process: HANDLE) -> Result<[u8; PROCESS_BASIC_INFORMATION_SIZE]> {
+    let mut info: ProcessBasicInformation = unsafe { zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            PROCESS_BASIC_INFORMATION_CLASS,
+            (&mut info as *mut ProcessBasicInformation).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            null_mut(),
+        )
+    };
+    if status < 0 {
+        return Err(RdbgError::Platform {
+            code: status as u32,
+            message: format!("NtQueryInformationProcess(ProcessBasicInformation) status=0x{:08x}", status as u32),
+        });
+    }
+    let mut bytes = [0u8; PROCESS_BASIC_INFORMATION_SIZE];
+    bytes[..4].copy_from_slice(&info.exit_status.to_le_bytes());
+    bytes[PBI_PEB_OFFSET..PBI_PEB_OFFSET + 8].copy_from_slice(&info.peb_base_address.to_le_bytes());
+    bytes[16..24].copy_from_slice(&info.affinity_mask.to_le_bytes());
+    bytes[24..28].copy_from_slice(&info.base_priority.to_le_bytes());
+    bytes[32..40].copy_from_slice(&info.unique_process_id.to_le_bytes());
+    bytes[PBI_PARENT_PID_OFFSET..PBI_PARENT_PID_OFFSET + 8]
+        .copy_from_slice(&info.inherited_from_unique_process_id.to_le_bytes());
+    Ok(bytes)
+}
+
+pub fn spoof_parent_process_id(pbi: &mut [u8; PROCESS_BASIC_INFORMATION_SIZE], parent_pid: u32) {
+    pbi[PBI_PARENT_PID_OFFSET..PBI_PARENT_PID_OFFSET + 8]
+        .copy_from_slice(&(parent_pid as usize).to_le_bytes());
+}
+
+pub fn find_process_id_by_name(name: &str) -> Option<u32> {
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = None;
+    if unsafe { Process32FirstW(snap, &mut entry) } == TRUE {
+        loop {
+            let exe = utf16_z_to_string(&entry.szExeFile);
+            if exe.eq_ignore_ascii_case(name) {
+                found = Some(entry.th32ProcessID);
+                break;
+            }
+            if unsafe { Process32NextW(snap, &mut entry) } == FALSE {
+                break;
+            }
+        }
+    }
+    close_handle(snap);
+    found
+}
 
 #[repr(C, align(16))]
 struct AlignedContext(CONTEXT);

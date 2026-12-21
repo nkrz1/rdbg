@@ -48,6 +48,12 @@ pub struct ApiCall {
 enum ApiGuardKind {
     HideThread,
     QueryProcessInfo,
+    QueryThreadInfo,
+    WudfDebugger,
+    YieldExecution,
+    NtClose,
+    SetHandleProtection,
+    QueryObject,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,12 +68,33 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
     ("ntdll.dll", "ZwSetInformationThread", ApiGuardKind::HideThread),
     ("ntdll.dll", "NtQueryInformationProcess", ApiGuardKind::QueryProcessInfo),
     ("ntdll.dll", "ZwQueryInformationProcess", ApiGuardKind::QueryProcessInfo),
+    ("ntdll.dll", "NtQueryInformationThread", ApiGuardKind::QueryThreadInfo),
+    ("ntdll.dll", "ZwQueryInformationThread", ApiGuardKind::QueryThreadInfo),
+    ("ntdll.dll", "NtYieldExecution", ApiGuardKind::YieldExecution),
+    ("ntdll.dll", "ZwYieldExecution", ApiGuardKind::YieldExecution),
+    ("WUDFPlatform.dll", "WudfIsAnyDebuggerPresent", ApiGuardKind::WudfDebugger),
+    ("WUDFPlatform.dll", "WudfIsUserDebuggerPresent", ApiGuardKind::WudfDebugger),
+    ("ntdll.dll", "NtClose", ApiGuardKind::NtClose),
+    ("ntdll.dll", "ZwClose", ApiGuardKind::NtClose),
+    ("ntdll.dll", "NtSetInformationObject", ApiGuardKind::SetHandleProtection),
+    ("ntdll.dll", "ZwSetInformationObject", ApiGuardKind::SetHandleProtection),
+    ("ntdll.dll", "NtQueryObject", ApiGuardKind::QueryObject),
+    ("ntdll.dll", "ZwQueryObject", ApiGuardKind::QueryObject),
 ];
 
 const STATUS_PORT_NOT_SET: u64 = 0xC000_0353;
+const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xC000_0004;
+const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
+const STATUS_INVALID_HANDLE: u64 = 0xC000_0008;
+const STATUS_HANDLE_NOT_CLOSABLE: u64 = 0xC000_0235;
+const STATUS_NO_YIELD_PERFORMED: u64 = 0x4000_0024;
+const OBJECT_ALL_TYPES_INFORMATION: u64 = 3;
+const OBJECT_HANDLE_FLAG_INFORMATION: u64 = 4;
+const CURRENT_THREAD_PSEUDO_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFE;
 const PROCESS_DEBUG_PORT: u64 = 7;
 const PROCESS_DEBUG_OBJECT_HANDLE: u64 = 0x1E;
 const PROCESS_DEBUG_FLAGS: u64 = 0x1F;
+const PROCESS_BASIC_INFORMATION: u64 = 0;
 const THREAD_HIDE_FROM_DEBUGGER: u64 = 0x11;
 
 fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
@@ -87,7 +114,7 @@ pub struct DebugSession {
     exited: Option<u32>,
     polling: bool,
     pending_continue: Option<(u32, u32, i32)>,
-    rearm_sw_bp: Option<(u32, Address)>,
+    rearm_sw_bp: Vec<(u32, Address)>,
     stop_on_rearm: bool,
     pub break_on_dll_load: bool,
     pub break_on_dll_unload: bool,
@@ -116,7 +143,9 @@ pub struct DebugSession {
     pub debug_strings: Vec<String>,
     pub events: DiagnosticLog,
     entered_main: bool,
+    stepping: bool,
     api_guards: Vec<ApiGuard>,
+    protected_handles: Vec<u64>,
 }
 
 impl DebugSession {
@@ -162,7 +191,7 @@ impl DebugSession {
             exited: None,
             polling: false,
             pending_continue: None,
-            rearm_sw_bp: None,
+            rearm_sw_bp: Vec::new(),
             stop_on_rearm: false,
             break_on_dll_load: false,
             break_on_dll_unload: false,
@@ -191,7 +220,9 @@ impl DebugSession {
             debug_strings: Vec::new(),
             events: DiagnosticLog::new(),
             entered_main: false,
+            stepping: false,
             api_guards: Vec::new(),
+            protected_handles: Vec::new(),
         };
         let detail = if launch { "process created" } else { "attached" };
         session.events.record(
@@ -644,6 +675,7 @@ impl DebugSession {
             return Ok(StopReason::ProcessExit(code));
         }
         self.stop_on_rearm = false;
+        self.stepping = false;
         self.resume_pending()?;
         let reason = self.wait_until_pause(u32::MAX)?;
         self.refresh_state()?;
@@ -656,6 +688,7 @@ impl DebugSession {
         }
         if !self.polling {
             self.stop_on_rearm = false;
+            self.stepping = false;
             self.resume_pending()?;
             self.polling = true;
         }
@@ -686,7 +719,8 @@ impl DebugSession {
 
     fn step_into_raw(&mut self) -> Result<StopReason> {
         self.set_trap_flag(self.active_tid)?;
-        self.stop_on_rearm = self.rearm_sw_bp.is_some();
+        self.stop_on_rearm = self.rearm_sw_bp.iter().any(|(t, _)| *t == self.active_tid);
+        self.stepping = true;
         self.resume_pending()?;
         self.wait_until_pause(5000)
     }
@@ -819,8 +853,9 @@ impl DebugSession {
         self.exited = None;
         self.entered_main = false;
         self.pending_continue = None;
-        self.rearm_sw_bp = None;
+        self.rearm_sw_bp.clear();
         self.stop_on_rearm = false;
+        self.protected_handles.clear();
         self.polling = false;
         self.events.clear();
         let module = Path::new(&exe)
@@ -855,6 +890,8 @@ impl DebugSession {
         self.break_on_debug_strings = break_debug_strings;
         wait_result?;
         self.api_guards.clear();
+        self.protected_handles.clear();
+        self.stepping = false;
         self.refresh_state()?;
         self.install_api_guards();
         Ok(())
@@ -902,10 +939,8 @@ impl DebugSession {
             return Err(RdbgError::InvalidAddress(id as u64));
         };
         self.breakpoints.remove(self.process, self.active_tid, id)?;
-        if matches!(kind, BreakpointKind::Software)
-            && self.rearm_sw_bp.map(|(_, addr)| addr) == Some(address)
-        {
-            self.rearm_sw_bp = None;
+        if matches!(kind, BreakpointKind::Software) && self.has_rearm_at(address) {
+            self.clear_rearm_at(address);
             self.stop_on_rearm = false;
         }
         self.events.record(
@@ -928,9 +963,9 @@ impl DebugSession {
             .set_enabled(self.process, self.active_tid, id, enabled)?;
         if !enabled
             && matches!(kind, Some(BreakpointKind::Software))
-            && self.rearm_sw_bp.map(|(_, addr)| addr) == Some(address)
+            && self.has_rearm_at(address)
         {
-            self.rearm_sw_bp = None;
+            self.clear_rearm_at(address);
             self.stop_on_rearm = false;
         }
         self.events.record(
@@ -1147,7 +1182,8 @@ impl DebugSession {
     }
 
     fn resume_pending(&mut self) -> Result<()> {
-        if let Some((tid, _addr)) = self.rearm_sw_bp {
+        let rearm_tids: Vec<u32> = self.rearm_sw_bp.iter().map(|(tid, _)| *tid).collect();
+        for tid in rearm_tids {
             self.set_trap_flag(tid)?;
         }
         if let Some((pid, tid, status)) = self.pending_continue.take() {
@@ -1310,6 +1346,8 @@ impl DebugSession {
                     Some(name),
                     path.clone(),
                 );
+                self.modules = ffi::list_modules(self.pid).unwrap_or_default();
+                self.install_api_guards();
                 if self.break_on_dll_load {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::DllLoad(path)));
@@ -1431,7 +1469,7 @@ impl DebugSession {
                                 regs.rflags |= 0x100;
                             }
                             ffi::set_thread_registers(tid, &regs)?;
-                            self.rearm_sw_bp = Some((tid, addr));
+                            self.set_rearm(tid, addr);
                             if !cond_met {
                                 self.stop_on_rearm = false;
                                 ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
@@ -1475,6 +1513,10 @@ impl DebugSession {
                         self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                         return Ok(Some(StopReason::Breakpoint(bp_id)));
                     }
+                    if self.in_main_module(addr) {
+                        ffi::continue_debug_event(pid, tid, DBG_EXCEPTION_NOT_HANDLED)?;
+                        return Ok(None);
+                    }
                     self.events.record(
                         self.pid,
                         tid,
@@ -1488,17 +1530,16 @@ impl DebugSession {
                 }
 
                 if code == EXCEPTION_SINGLE_STEP as u32 || code == STATUS_GUARD_PAGE_VIOLATION as u32 {
-                    if let Some((bp_tid, bp_addr)) = self.rearm_sw_bp.take() {
-                        if bp_tid == tid {
-                            ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
-                            if let Ok(mut regs) = ffi::get_thread_registers(tid) {
-                                regs.rflags &= !0x100;
-                                let _ = ffi::set_thread_registers(tid, &regs);
-                            }
-                            if !self.stop_on_rearm {
-                                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
-                                return Ok(None);
-                            }
+                    let from_step = std::mem::take(&mut self.stepping);
+                    if let Some(bp_addr) = self.take_rearm(tid) {
+                        ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
+                        if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                            regs.rflags &= !0x100;
+                            let _ = ffi::set_thread_registers(tid, &regs);
+                        }
+                        if !self.stop_on_rearm {
+                            ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                            return Ok(None);
                         }
                     } else if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
                         if !matches!(bp.kind, BreakpointKind::Software) {
@@ -1545,16 +1586,20 @@ impl DebugSession {
                             return Ok(Some(StopReason::Breakpoint(bp_id)));
                         }
                     }
-                    self.events.record(
-                        self.pid,
-                        tid,
-                        DiagnosticKind::Step,
-                        Some(addr),
-                        None,
-                        String::new(),
-                    );
-                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
-                    return Ok(Some(StopReason::SingleStep));
+                    if from_step && code == EXCEPTION_SINGLE_STEP as u32 {
+                        self.events.record(
+                            self.pid,
+                            tid,
+                            DiagnosticKind::Step,
+                            Some(addr),
+                            None,
+                            String::new(),
+                        );
+                        self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                        return Ok(Some(StopReason::SingleStep));
+                    }
+                    ffi::continue_debug_event(pid, tid, DBG_EXCEPTION_NOT_HANDLED)?;
+                    return Ok(None);
                 }
 
                 let chance = if first_chance { "first" } else { "second" };
@@ -1624,16 +1669,91 @@ impl DebugSession {
                 });
             }
         }
+        self.apply_peb_cleanup();
+    }
+
+    fn apply_peb_cleanup(&self) {
+        let Ok(peb) = ffi::query_peb(self.process) else {
+            return;
+        };
+        let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[0]);
+        let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &[0, 0, 0, 0]);
+        let mut heap_raw = [0u8; 8];
+        if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_err() {
+            return;
+        }
+        let heap = u64::from_le_bytes(heap_raw);
+        if heap == 0 {
+            return;
+        }
+        let _ = ffi::write_memory_forced(self.process, heap + 0x70, &2u32.to_le_bytes());
+        let _ = ffi::write_memory_forced(self.process, heap + 0x74, &0u32.to_le_bytes());
+    }
+
+    fn in_main_module(&self, address: Address) -> bool {
+        self.main_module()
+            .map(|m| address >= m.base && address < m.base.saturating_add(m.size))
+            .unwrap_or(false)
+    }
+
+    fn set_rearm(&mut self, tid: u32, address: Address) {
+        self.rearm_sw_bp.retain(|(t, _)| *t != tid);
+        self.rearm_sw_bp.push((tid, address));
+    }
+
+    fn take_rearm(&mut self, tid: u32) -> Option<Address> {
+        let index = self.rearm_sw_bp.iter().position(|(t, _)| *t == tid)?;
+        Some(self.rearm_sw_bp.remove(index).1)
+    }
+
+    fn has_rearm_at(&self, address: Address) -> bool {
+        self.rearm_sw_bp.iter().any(|(_, a)| *a == address)
+    }
+
+    fn clear_rearm_at(&mut self, address: Address) {
+        self.rearm_sw_bp.retain(|(_, a)| *a != address);
+    }
+
+    fn spoofed_object_type_list(&self, target_base: u64) -> Option<Vec<u8>> {
+        let mut buffer = ffi::query_object_type_list().ok()?;
+        let local_base = buffer.as_ptr() as u64;
+        let delta = target_base.wrapping_sub(local_base);
+        spoof_object_type_entries(&mut buffer, local_base, delta);
+        Some(buffer)
     }
 
     fn build_guard_response(
-        &self,
+        &mut self,
         regs: &RegisterState,
         guard: ApiGuard,
     ) -> Option<(u64, Option<u32>)> {
         match guard.kind {
-            ApiGuardKind::HideThread => (regs.rdx == THREAD_HIDE_FROM_DEBUGGER).then_some((0, None)),
+            ApiGuardKind::HideThread => {
+                if regs.rdx != THREAD_HIDE_FROM_DEBUGGER {
+                    return None;
+                }
+                if regs.r9 != 0 {
+                    return Some((STATUS_INFO_LENGTH_MISMATCH, None));
+                }
+                let valid_handle = regs.rcx == CURRENT_THREAD_PSEUDO_HANDLE
+                    || (regs.rcx != 0
+                        && regs.rcx < 0x1_0000_0000
+                        && regs.rcx % 4 == 0);
+                if !valid_handle {
+                    return Some((STATUS_INVALID_HANDLE, None));
+                }
+                Some((0, None))
+            }
             ApiGuardKind::QueryProcessInfo => match regs.rdx {
+                PROCESS_BASIC_INFORMATION => {
+                    let mut pbi = ffi::query_process_basic_information(self.process)
+                        .unwrap_or([0u8; ffi::PROCESS_BASIC_INFORMATION_SIZE]);
+                    if let Some(parent) = ffi::find_process_id_by_name("explorer.exe") {
+                        ffi::spoof_parent_process_id(&mut pbi, parent);
+                    }
+                    write_guard_output(self.process, regs.r8, &pbi);
+                    Some((0, Some(ffi::PROCESS_BASIC_INFORMATION_SIZE as u32)))
+                }
                 PROCESS_DEBUG_PORT => {
                     write_guard_output(self.process, regs.r8, &[0u8; 8]);
                     Some((0, Some(8)))
@@ -1648,6 +1768,55 @@ impl DebugSession {
                 }
                 _ => None,
             },
+            ApiGuardKind::QueryThreadInfo => {
+                if regs.rdx != THREAD_HIDE_FROM_DEBUGGER {
+                    return None;
+                }
+                if regs.r8 % 4 != 0 {
+                    return Some((STATUS_DATATYPE_MISALIGNMENT, None));
+                }
+                if regs.r9 != 1 {
+                    return Some((STATUS_INFO_LENGTH_MISMATCH, None));
+                }
+                write_guard_output(self.process, regs.r8, &[1]);
+                Some((0, Some(1)))
+            }
+            ApiGuardKind::WudfDebugger => Some((0, None)),
+            ApiGuardKind::YieldExecution => Some((STATUS_NO_YIELD_PERFORMED, None)),
+            ApiGuardKind::NtClose => {
+                let handle = regs.rcx;
+                if self.protected_handles.contains(&handle) {
+                    return Some((STATUS_HANDLE_NOT_CLOSABLE, None));
+                }
+                if handle == 0 || handle & 3 != 0 {
+                    return Some((STATUS_INVALID_HANDLE, None));
+                }
+                None
+            }
+            ApiGuardKind::SetHandleProtection => {
+                if regs.rdx == OBJECT_HANDLE_FLAG_INFORMATION && regs.r9 >= 2 && regs.r8 != 0 {
+                    let mut flags = [0u8; 2];
+                    if ffi::read_memory(self.process, regs.r8, &mut flags).is_ok()
+                        && flags[1] != 0
+                        && !self.protected_handles.contains(&regs.rcx)
+                    {
+                        self.protected_handles.push(regs.rcx);
+                    }
+                }
+                None
+            }
+            ApiGuardKind::QueryObject => {
+                if regs.rdx != OBJECT_ALL_TYPES_INFORMATION {
+                    return None;
+                }
+                let needed = ffi::query_object_type_list().ok()?.len() as u32;
+                if regs.r9 < needed as u64 || regs.r8 == 0 {
+                    return Some((STATUS_INFO_LENGTH_MISMATCH, Some(needed)));
+                }
+                let list = self.spoofed_object_type_list(regs.r8)?;
+                write_guard_output(self.process, regs.r8, &list);
+                Some((0, Some(needed)))
+            }
         }
     }
 
@@ -1682,7 +1851,7 @@ impl DebugSession {
         }
         regs.rflags |= 0x100;
         ffi::set_thread_registers(tid, &regs)?;
-        self.rearm_sw_bp = Some((tid, guard.address));
+        self.set_rearm(tid, guard.address);
         self.stop_on_rearm = false;
         ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
         Ok(None)
@@ -1747,6 +1916,70 @@ impl DebugSession {
 impl Drop for DebugSession {
     fn drop(&mut self) {
         ffi::close_handle(self.process);
+    }
+}
+
+fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
+    let slice = data.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
+    let slice = data.get(offset..offset + 8)?;
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(slice);
+    Some(u64::from_le_bytes(bytes))
+}
+
+fn spoof_object_type_entries(buffer: &mut [u8], local_base: u64, delta: u64) {
+    let Some(count) = read_u32_le(buffer, 0) else {
+        return;
+    };
+    let end = local_base.saturating_add(buffer.len() as u64);
+    let mut pos = 8usize;
+    for _ in 0..count {
+        if pos + 16 > buffer.len() {
+            break;
+        }
+        let Some(max_len) = buffer
+            .get(pos + 2..pos + 4)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]) as usize)
+        else {
+            break;
+        };
+        let Some(string_ptr) = read_u64_le(buffer, pos + 8) else {
+            break;
+        };
+        if string_ptr >= local_base
+            && string_ptr.saturating_add(max_len as u64) <= end
+            && max_len >= 2
+        {
+            let offset = (string_ptr - local_base) as usize;
+            let name: String = buffer[offset..offset + max_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|c| *c != 0)
+                .collect::<Vec<u16>>()
+                .iter()
+                .map(|c| char::from_u32(*c as u32).unwrap_or('?'))
+                .collect();
+            if name == "DebugObject" {
+                if let Some(slot) = buffer.get_mut(pos + 16..pos + 24) {
+                    slot.fill(0);
+                }
+            }
+            if let Some(slot) = buffer.get_mut(pos + 8..pos + 16) {
+                slot.copy_from_slice(&string_ptr.wrapping_add(delta).to_le_bytes());
+            }
+        }
+        let next = ((string_ptr.wrapping_sub(local_base) as usize)
+            .saturating_add(max_len)
+            .saturating_add(7))
+            & !7;
+        if next <= pos {
+            break;
+        }
+        pos = next;
     }
 }
 
