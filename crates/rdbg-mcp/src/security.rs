@@ -71,6 +71,8 @@ pub fn is_dangerous(tool: &str, args: &Value) -> bool {
     match tool {
         "debug_launch" | "debug_attach" | "memory_write" | "patch_apply_1337" => true,
         "debug_control" => action != "refresh",
+        "debug_history" => action == "goto",
+        "debug_checkpoint" => action == "restore",
         "debug_module" => matches!(action.as_str(), "load" | "unload"),
         "debug_security" => matches!(
             action.as_str(),
@@ -89,6 +91,8 @@ pub fn is_mutating(tool: &str, args: &Value) -> bool {
         | "debug_bp_add" | "debug_bp_remove" | "debug_bp_toggle" | "debug_minidump"
         | "debug_pdb" => true,
         "debug_control" => action != "refresh",
+        "debug_history" => action != "list",
+        "debug_checkpoint" => action != "list",
         "debug_patch" => action != "list",
         "debug_annotation" | "debug_bookmark" => action != "list",
         "debug_security" => matches!(

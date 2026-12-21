@@ -12,6 +12,7 @@ pub mod session;
 pub mod symbol_server;
 pub mod trace;
 pub mod tracers;
+pub mod unwind;
 
 pub use breakpoints::BreakpointManager;
 pub use commands::{
@@ -31,7 +32,10 @@ pub use monitors::{
     scan_memory_threats, AppliedThreatPatch, InjectionFinding, MemoryThreatCandidate,
 };
 pub use session::{CallstackFrame, DebugSession, WatchEntry};
-pub use trace::{CoverageTracker, TraceEntry, TraceRecorder};
+pub use trace::{
+    CoverageTracker, HistoryEntry, MemoryChange, ReverseHistory, TraceEntry, TraceRecorder,
+};
+pub use unwind::{module_seh_handlers, unwind_frame, SehHandler, UnwindOutcome};
 pub use tracers::{
     build_sslkeylogfile_env, inspect_input_state, install_messagebox_tracer, InputFocusState,
     MessageBoxHook,

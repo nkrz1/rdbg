@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
 use std::fs;
 
 use rdbg_core::{
-    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemoryRegion, MemorySource,
-    ModuleInfo, ThreadInfo,
+    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemoryRegion, ModuleInfo,
+    ThreadInfo,
 };
 use rdbg_pe::{export_1337, parse_1337, PeImage};
 
@@ -12,6 +11,7 @@ use crate::guards::{
     apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
 };
 use crate::session::{ApiCall, ApiHook, CallstackFrame, DebugSession, WatchEntry};
+use crate::trace::ReverseHistory;
 
 pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
     frames
@@ -640,44 +640,192 @@ pub fn trace_action(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SehCandidate {
+    pub kind: String,
+    pub function: Option<Address>,
+    pub slot: Option<Address>,
+    pub handler: Address,
+    pub module: String,
+    pub scope_begin: Option<Address>,
+    pub scope_end: Option<Address>,
+    pub jump_target: Option<Address>,
+}
+
+pub fn seh_entries(sess: &DebugSession) -> Vec<SehCandidate> {
+    let mut out = Vec::new();
+    for handler in sess.seh_handlers() {
+        let module = sess
+            .modules
+            .iter()
+            .find(|m| {
+                handler.handler >= m.base
+                    && handler.handler < m.base.saturating_add(m.size)
+            })
+            .map(|m| format!("{}+0x{:x}", m.name, handler.handler - m.base))
+            .unwrap_or_else(|| format!("0x{:x}", handler.handler));
+        out.push(SehCandidate {
+            kind: String::from("native"),
+            function: Some(handler.function),
+            slot: None,
+            handler: handler.handler,
+            module,
+            scope_begin: handler.scope_begin,
+            scope_end: handler.scope_end,
+            jump_target: handler.jump_target,
+        });
+    }
+    for (slot, handler, module) in sess.stack_scan_candidates() {
+        out.push(SehCandidate {
+            kind: String::from("stack"),
+            function: None,
+            slot: Some(slot),
+            handler,
+            module,
+            scope_begin: None,
+            scope_end: None,
+            jump_target: None,
+        });
+    }
+    out
+}
+
+pub fn format_seh_candidates(entries: &[SehCandidate]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| {
+            let mut line = if entry.kind == "native" {
+                let function = entry
+                    .function
+                    .map(|f| format!("func=0x{f:x} "))
+                    .unwrap_or_default();
+                let scope = match (entry.scope_begin, entry.scope_end) {
+                    (Some(begin), Some(end)) => format!("scope=0x{begin:x}..0x{end:x} "),
+                    _ => String::new(),
+                };
+                format!("native {function}{scope}handler=0x{:x} {}", entry.handler, entry.module)
+            } else {
+                format!(
+                    "slot=0x{:x} handler=0x{:x} {}",
+                    entry.slot.unwrap_or(0),
+                    entry.handler,
+                    entry.module
+                )
+            };
+            if let Some(jump) = entry.jump_target {
+                line.push_str(&format!(" jump=0x{jump:x}"));
+            }
+            line
+        })
+        .collect()
+}
+
 pub fn seh_candidates(sess: &DebugSession) -> std::result::Result<Vec<String>, String> {
-    let rsp = sess.registers().map_err(|e| e.to_string())?.rsp;
-    let mut found: BTreeMap<Address, (Address, String)> = BTreeMap::new();
-    if rsp != 0 {
-        if let Ok(stack) = sess.memory().read_exact(rsp, 0x1000) {
-            for (i, chunk) in stack.chunks_exact(8).enumerate() {
-                let val = u64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                    chunk[7],
-                ]);
-                if val < 0x10000 {
-                    continue;
-                }
-                if let Some(m) = sess
-                    .modules
-                    .iter()
-                    .find(|m| val >= m.base && val < m.base + m.size)
-                {
-                    found.entry(val).or_insert((
-                        rsp + (i * 8) as u64,
-                        format!("{}+0x{:x}", m.name, val - m.base),
-                    ));
-                } else if sess.regions.iter().any(|r| {
-                    r.protection.execute && val >= r.base && val < r.base + r.size
-                }) {
-                    found
-                        .entry(val)
-                        .or_insert((rsp + (i * 8) as u64, String::from("<exec region>")));
-                }
+    Ok(format_seh_candidates(&seh_entries(sess)))
+}
+
+pub fn format_history(history: &ReverseHistory) -> Vec<String> {
+    let cursor = history.cursor();
+    let mut lines: Vec<String> = history
+        .entries()
+        .iter()
+        .map(|entry| {
+            let marker = if Some(entry.index) == cursor { '*' } else { ' ' };
+            let memory = if entry.memory.is_empty() {
+                String::new()
+            } else {
+                format!("  mem_changes={}", entry.memory.len())
+            };
+            format!(
+                "{marker}[{}] tid={} 0x{:x} {}{memory}",
+                entry.index, entry.tid, entry.address, entry.instruction
+            )
+        })
+        .collect();
+    lines.push(format!(
+        "{} history entries, cursor={}",
+        history.len(),
+        cursor.map(|c| c.to_string()).unwrap_or_else(|| String::from("-"))
+    ));
+    lines
+}
+
+pub fn history_action(
+    sess: &mut DebugSession,
+    arg: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    let token = arg.unwrap_or("").trim();
+    if token.is_empty() || token.eq_ignore_ascii_case("list") {
+        return Ok(format_history(&sess.history));
+    }
+    if token.eq_ignore_ascii_case("clear") {
+        sess.history.clear();
+        return Ok(vec![String::from("reverse history cleared")]);
+    }
+    let lower = token.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("goto ") {
+        let index: usize = rest
+            .trim()
+            .parse()
+            .map_err(|_| String::from("usage: history [list|clear|goto <index>]"))?;
+        let regs = sess.history_goto(index).map_err(|e| e.to_string())?;
+        return Ok(vec![format!(
+            "history goto #{index} rip=0x{:x} rsp=0x{:x}",
+            regs.rip, regs.rsp
+        )]);
+    }
+    Err(String::from("usage: history [list|clear|goto <index>]"))
+}
+
+pub fn checkpoint_action(
+    sess: &mut DebugSession,
+    parts: &[&str],
+) -> std::result::Result<Vec<String>, String> {
+    let action = parts
+        .first()
+        .copied()
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "" | "list" => {
+            let mut lines: Vec<String> = sess
+                .checkpoints
+                .iter()
+                .map(|c| {
+                    format!(
+                        "checkpoint '{}' rip=0x{:x} rsp=0x{:x} regions={}",
+                        c.name,
+                        c.registers.rip,
+                        c.registers.rsp,
+                        c.memory.len()
+                    )
+                })
+                .collect();
+            lines.push(format!("{} checkpoints", sess.checkpoints.len()));
+            Ok(lines)
+        }
+        "clear" => {
+            sess.clear_checkpoints();
+            Ok(vec![String::from("checkpoints cleared")])
+        }
+        "save" | "add" | "restore" => {
+            let name = parts.get(1).copied().unwrap_or("").trim();
+            if name.is_empty() {
+                return Err(format!("usage: checkpoint {action} <name>"));
+            }
+            if action == "restore" {
+                sess.restore_checkpoint(name).map_err(|e| e.to_string())?;
+                Ok(vec![format!("restored checkpoint '{name}'")])
+            } else {
+                let bytes = sess.save_checkpoint(name).map_err(|e| e.to_string())?;
+                Ok(vec![format!("checkpoint '{name}' saved ({bytes} bytes)")])
             }
         }
+        _ => Err(String::from(
+            "usage: checkpoint [save <name>|list|restore <name>|clear]",
+        )),
     }
-    Ok(found
-        .into_iter()
-        .map(|(handler, (slot, module))| {
-            format!("slot=0x{slot:x} handler=0x{handler:x} {module}")
-        })
-        .collect())
 }
 
 pub fn anti_debug_action(sess: &mut DebugSession, arg: Option<&str>) -> Result<String, String> {
@@ -765,7 +913,61 @@ mod tests {
             address: 0x1000,
             sp: 0x2000,
             symbol: "mod+0x10".into(),
+            via: "unwind".into(),
         }
+    }
+
+    #[test]
+    fn formats_native_and_stack_seh_candidates() {
+        let entries = vec![
+            SehCandidate {
+                kind: "native".into(),
+                function: Some(0x1000),
+                slot: None,
+                handler: 0x2000,
+                module: "a.exe+0x1000".into(),
+                scope_begin: Some(0x1000),
+                scope_end: Some(0x1050),
+                jump_target: Some(0x1060),
+            },
+            SehCandidate {
+                kind: "stack".into(),
+                function: None,
+                slot: Some(0x3000),
+                handler: 0x4000,
+                module: "b.dll+0x10".into(),
+                scope_begin: None,
+                scope_end: None,
+                jump_target: None,
+            },
+        ];
+        let lines = format_seh_candidates(&entries);
+        assert_eq!(
+            lines[0],
+            "native func=0x1000 scope=0x1000..0x1050 handler=0x2000 a.exe+0x1000 jump=0x1060"
+        );
+        assert_eq!(lines[1], "slot=0x3000 handler=0x4000 b.dll+0x10");
+    }
+
+    #[test]
+    fn format_history_marks_cursor_and_memory_changes() {
+        let mut history = ReverseHistory::default();
+        history.record(1, 0x1000, "nop".into(), Default::default(), vec![]);
+        history.record(
+            1,
+            0x1001,
+            "push rbp".into(),
+            Default::default(),
+            vec![crate::trace::MemoryChange {
+                address: 0x2000,
+                old: vec![0],
+                new: vec![1],
+            }],
+        );
+        let lines = format_history(&history);
+        assert_eq!(lines[0], " [0] tid=1 0x1000 nop");
+        assert_eq!(lines[1], "*[1] tid=1 0x1001 push rbp  mem_changes=1");
+        assert_eq!(lines[2], "2 history entries, cursor=1");
     }
 
     #[test]

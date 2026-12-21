@@ -429,6 +429,38 @@ impl<'a> HeadlessRunner<'a> {
             "so" | "step-over" => self.control("step_over"),
             "sout" | "step-out" => self.control("step_out"),
             "sb" | "step-back" => self.control("step_back"),
+            "sf" | "step-forward" => self.control("step_forward"),
+            "history" => {
+                let sub = parts.first().copied().unwrap_or("list");
+                if sub.eq_ignore_ascii_case("goto") {
+                    let index = parts.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    self.call_and_push(
+                        "debug_control",
+                        json!({ "action": "goto_history", "index": index }),
+                    );
+                } else if sub.eq_ignore_ascii_case("clear") {
+                    self.call_and_push("debug_history", json!({ "action": "clear" }));
+                } else {
+                    self.call_and_push("debug_history", json!({ "action": "list" }));
+                }
+            }
+            "checkpoint" | "checkpoints" => {
+                let action = parts.first().copied().unwrap_or("list");
+                let name = parts.get(1).copied().unwrap_or("");
+                let mut payload = json!({ "action": action });
+                if !name.is_empty() {
+                    payload["name"] = json!(name);
+                }
+                self.call_and_push("debug_checkpoint", payload);
+            }
+            "restore" => {
+                let name = parts.first().copied().unwrap_or("");
+                let mut payload = json!({ "action": "restore" });
+                if !name.is_empty() {
+                    payload["name"] = json!(name);
+                }
+                self.call_and_push("debug_checkpoint", payload);
+            }
             "untilret" | "until-ret" | "u" => self.control("until_return"),
             "untilsyscall" | "until-syscall" | "usys" => self.control("until_syscall"),
             "runtouser" | "run-user" | "user" => self.control("run_to_user_code"),

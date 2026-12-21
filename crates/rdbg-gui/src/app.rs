@@ -529,6 +529,9 @@ fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str
             if ui.button("Step Back").clicked() {
                 timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
             }
+            if ui.button("Step Forward").clicked() {
+                timed_session_action(state, "Step Forward", |sess| sess.step_forward().map(|_| ()));
+            }
             if ui.button("Run to User Code").clicked() {
                 timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
             }

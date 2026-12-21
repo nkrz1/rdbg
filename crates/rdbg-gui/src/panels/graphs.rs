@@ -558,48 +558,11 @@ pub(crate) fn render_refs_tab(ui: &mut egui::Ui, state: &mut GuiState) {
 
 pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
-    let (candidates, has_session): (Vec<(Address, Address, String)>, bool) = {
+    let (candidates, has_session) = {
         let mcp = mcp_arc(state);
         let guard = lock_mcp(&mcp);
         match &guard.session {
-            Some(sess) => {
-                let rsp = sess.registers().map(|r| r.rsp).unwrap_or(0);
-                let mut found: BTreeMap<Address, (Address, String)> = BTreeMap::new();
-                if rsp != 0 {
-                    let stack = sess.memory().read_exact(rsp, 0x1000).unwrap_or_default();
-                    for (i, chunk) in stack.chunks_exact(8).enumerate() {
-                        let val = u64::from_le_bytes([
-                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
-                            chunk[6], chunk[7],
-                        ]);
-                        if val < 0x10000 {
-                            continue;
-                        }
-                        if let Some(m) = sess
-                            .modules
-                            .iter()
-                            .find(|m| val >= m.base && val < m.base + m.size)
-                        {
-                            found.entry(val).or_insert((
-                                rsp + (i * 8) as u64,
-                                format!("{}+0x{:x}", m.name, val - m.base),
-                            ));
-                        } else if sess.regions.iter().any(|r| {
-                            r.protection.execute && val >= r.base && val < r.base + r.size
-                        }) {
-                            found.entry(val).or_insert((
-                                rsp + (i * 8) as u64,
-                                String::from("<exec region>"),
-                            ));
-                        }
-                    }
-                }
-                let list = found
-                    .into_iter()
-                    .map(|(handler, (slot, module))| (slot, handler, module))
-                    .collect();
-                (list, true)
-            }
+            Some(sess) => (seh_entries(sess), true),
             None => (Vec::new(), false),
         }
     };
@@ -610,18 +573,19 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             "seh",
             format!("{source}|{}", candidates.len()),
             format!(
-                "{} SEH handler candidates scanned in {:.3} ms",
+                "{} SEH handlers from .pdata/.xdata and stack scan in {:.3} ms",
                 candidates.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             ),
         );
     }
+    let native_count = candidates.iter().filter(|c| c.kind == "native").count();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("SEH Chain").strong().color(theme::orange()));
         ui.label(
             egui::RichText::new(format!(
-                "{} handler candidates on stack",
-                candidates.len()
+                "{native_count} native (.pdata) + {} stack candidates",
+                candidates.len().saturating_sub(native_count)
             ))
             .weak()
             .small(),
@@ -631,7 +595,7 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     if !has_session {
         ui.label(
             egui::RichText::new(
-                "Launch or attach a debug session to inspect the SEH chain (stack scan for handlers).",
+                "Launch or attach a debug session to inspect the SEH chain (xdata handlers and stack scan).",
             )
             .weak(),
         );
@@ -643,37 +607,58 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         .show(ui, |ui| {
             egui::Grid::new("seh_grid")
                 .striped(true)
-                .num_columns(4)
+                .num_columns(5)
                 .spacing([18.0, 5.0])
                 .show(ui, |ui| {
-                    for h in ["TYPE", "STACK SLOT", "HANDLER", "MODULE"] {
+                    for h in ["TYPE", "SCOPE", "STACK SLOT", "HANDLER", "MODULE"] {
                         ui.label(egui::RichText::new(h).weak().small());
                     }
                     ui.end_row();
-                    for (slot, handler, module) in &candidates {
+                    for candidate in &candidates {
+                        let (label, color) = if candidate.kind == "native" {
+                            ("SEH (pdata)", theme::orange())
+                        } else {
+                            ("SEH (stack)", theme::muted())
+                        };
                         ui.label(
-                            egui::RichText::new("SEH")
+                            egui::RichText::new(label)
                                 .monospace()
                                 .strong()
-                                .color(theme::orange()),
+                                .color(color),
                         );
+                        let scope = match (candidate.scope_begin, candidate.scope_end) {
+                            (Some(begin), Some(end)) => match candidate.jump_target {
+                                Some(jump) => format!("0x{begin:x}..0x{end:x} -> 0x{jump:x}"),
+                                None => format!("0x{begin:x}..0x{end:x}"),
+                            },
+                            _ => String::from("-"),
+                        };
                         ui.label(
-                            egui::RichText::new(format!("0x{slot:016x}"))
+                            egui::RichText::new(scope)
+                                .monospace()
+                                .color(theme::muted()),
+                        );
+                        let slot = candidate
+                            .slot
+                            .map(|slot| format!("0x{slot:016x}"))
+                            .unwrap_or_else(|| String::from("-"));
+                        ui.label(
+                            egui::RichText::new(slot)
                                 .monospace()
                                 .color(theme::muted()),
                         );
                         if ui
                             .link(
-                                egui::RichText::new(format!("0x{handler:016x}"))
+                                egui::RichText::new(format!("0x{:016x}", candidate.handler))
                                     .monospace()
                                     .color(theme::cyan()),
                             )
                             .clicked()
                         {
-                            navigate_to(state, *handler);
+                            navigate_to(state, candidate.handler);
                             state.center_tab = CenterTab::Disassembly;
                         }
-                        ui.label(egui::RichText::new(module).monospace());
+                        ui.label(egui::RichText::new(&candidate.module).monospace());
                         ui.end_row();
                     }
                 });

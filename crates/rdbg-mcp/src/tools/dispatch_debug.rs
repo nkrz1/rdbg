@@ -49,6 +49,15 @@ pub(crate) fn dispatch_debug(
                 "step_over" => stop_outcome(sess.step_over().map_err(|e| e.to_string())?),
                 "step_out" => stop_outcome(sess.step_out().map_err(|e| e.to_string())?),
                 "step_back" => format!("{:?}", sess.step_back().map_err(|e| e.to_string())?),
+                "step_forward" => format!("{:?}", sess.step_forward().map_err(|e| e.to_string())?),
+                "goto_history" => {
+                    let index = args
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("missing index")? as usize;
+                    let regs = sess.history_goto(index).map_err(|e| e.to_string())?;
+                    format!("history goto #{index} RIP=0x{:x} RSP=0x{:x}", regs.rip, regs.rsp)
+                }
                 "until_return" => stop_outcome(sess.until_return().map_err(|e| e.to_string())?),
                 "until_syscall" => stop_outcome(sess.until_syscall().map_err(|e| e.to_string())?),
                 "run_to_user_code" => {
@@ -191,6 +200,46 @@ pub(crate) fn dispatch_debug(
                 "PDB loaded: {names} names, {types} types from {pdb_path}"
             ))
         }
+        "debug_history" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            match action {
+                "list" => Ok(format_history(&sess.history).join("\n")),
+                "clear" => {
+                    sess.history.clear();
+                    Ok(String::from("reverse history cleared"))
+                }
+                "goto" => {
+                    let index = args
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("missing index")? as usize;
+                    let regs = sess.history_goto(index).map_err(|e| e.to_string())?;
+                    Ok(format!(
+                        "history goto #{index} rip=0x{:x} rsp=0x{:x}",
+                        regs.rip, regs.rsp
+                    ))
+                }
+                other => Err(format!("unknown action: {other}")),
+            }
+        }
+        "debug_checkpoint" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            let parts: Vec<&str> = if name.trim().is_empty() {
+                vec![action]
+            } else {
+                vec![action, name.trim()]
+            };
+            Ok(checkpoint_action(sess, &parts)?.join("\n"))
+        }
         "debug_state" => {
             let view = req_str(args, "view")?;
             let sess = state.session.as_ref().ok_or("no active debug session")?;
@@ -237,6 +286,8 @@ pub(crate) fn dispatch_debug(
                 "threads" => Ok(format_threads(&sess.threads, sess.active_tid).join("\n")),
                 "maps" => Ok(format_maps(&sess.regions).join("\n")),
                 "breakpoints" => Ok(format_breakpoints(&sess.breakpoints.list()).join("\n")),
+                "history" => Ok(format_history(&sess.history).join("\n")),
+                "seh" => Ok(seh_candidates(sess)?.join("\n")),
                 _ => Err(format!("unknown view: {view}")),
             }
         }

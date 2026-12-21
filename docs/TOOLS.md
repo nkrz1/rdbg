@@ -83,7 +83,10 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `c` / `continue` | Continue execution. |
 | `breaknow` / `break` | Pause the process. |
 | `si` / `so` / `sout` | Step into, step over, step out. |
-| `sb` / `stepback` | Step back one instruction (via the trace). Restores registers only, no memory rollback. |
+| `sb` / `stepback` | Step back one recorded instruction: restores registers and reverts the recorded stack-window memory changes. |
+| `sf` / `step-forward` | Step forward along the reverse-debug history (registers + memory replay). |
+| `history [list\|clear\|goto <index>]` | List the reverse-debug history (marked `*` at the cursor), clear it, or jump to an entry. |
+| `checkpoint [save <name>\|list\|restore <name>\|clear]` / `restore <name>` | Save/restore a full checkpoint: registers plus all writable memory regions. |
 | `untilret` | Run until the current function returns. |
 | `untilsyscall` | Run until the next system call. |
 | `runtouser` | Run until user code. |
@@ -214,7 +217,7 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 | `callgraph` | `address` | Call graph. |
 | `references` | `address`, `count` | Cross-references. |
 | `functions` | `path` | Discover functions. |
-| `seh` | — | SEH candidates on the stack. |
+| `seh` | — | Native SEH handlers from `.pdata`/`.xdata` scope tables plus stack-scan candidates. |
 | `symbols` | `path` | Symbols, labels and comments. |
 | `search` | `mode`, `query` | Search (ascii, wide, hex, asm, rop, value, magic, coderefs). |
 | `calc` | `expr` | Hex/decimal/binary/octal calculator. |
@@ -227,8 +230,10 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 |---|---|---|
 | `debug_launch` | `exe_path`, `args`, `tls_keylog` | Launch under the debugger. |
 | `debug_attach` | `pid` | Attach to a process. |
-| `debug_control` | `action`, `address` | continue, break_now, step_into, step_over, step_out, step_back, until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop. |
-| `debug_state` | `view`, `frame` | registers, callstack, stack, modules, threads, maps, breakpoints. |
+| `debug_control` | `action`, `address`, `index` | continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history, until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop. |
+| `debug_history` | `action`, `index` | Reverse-debug history: list, clear, goto. |
+| `debug_checkpoint` | `action`, `name` | Checkpoints (registers + writable memory): save, list, restore, clear. |
+| `debug_state` | `view`, `frame` | registers, callstack (unwind x64), stack, modules, threads, maps, breakpoints, history, seh. |
 | `debug_bp_add` | `address`, `kind`, `slot`, `size`, `condition`, `skip` | Add a breakpoint (software, hardware, memory). |
 | `debug_bp_list` | — | List breakpoints. |
 | `debug_bp_remove` | `id`, `address` | Remove. |

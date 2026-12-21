@@ -1,0 +1,694 @@
+use rdbg_core::{Address, MemorySource, RegisterState};
+
+use rdbg_pe::PeRuntimeFunction;
+
+const UNW_FLAG_EHANDLER: u8 = 0x1;
+const UNW_FLAG_UHANDLER: u8 = 0x2;
+const UNW_FLAG_CHAININFO: u8 = 0x4;
+const MAX_UNWIND_DEPTH: usize = 8;
+const MAX_SCOPE_ENTRIES: u32 = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwindOutcome {
+    pub registers: RegisterState,
+    pub via: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindHeader {
+    pub version: u8,
+    pub flags: u8,
+    pub prolog_size: u8,
+    pub code_count: u8,
+    pub frame_reg: u8,
+    pub frame_offset: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SehHandler {
+    pub function: Address,
+    pub handler: Address,
+    pub scope_begin: Option<Address>,
+    pub scope_end: Option<Address>,
+    pub jump_target: Option<Address>,
+}
+
+fn read_bytes_at(mem: &dyn MemorySource, address: Address, len: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    let mut filled = 0usize;
+    while filled < len {
+        let n = mem
+            .read_bytes(address.checked_add(filled as u64)?, &mut buf[filled..])
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        filled += n;
+    }
+    Some(buf)
+}
+
+fn read_u16(mem: &dyn MemorySource, address: Address) -> Option<u16> {
+    let b = read_bytes_at(mem, address, 2)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn read_u32(mem: &dyn MemorySource, address: Address) -> Option<u32> {
+    let b = read_bytes_at(mem, address, 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn read_u64(mem: &dyn MemorySource, address: Address) -> Option<u64> {
+    let b = read_bytes_at(mem, address, 8)?;
+    Some(u64::from_le_bytes([
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ]))
+}
+
+pub fn parse_unwind_header(bytes: &[u8]) -> Option<UnwindHeader> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let version = bytes[0] & 0x7;
+    if version != 1 && version != 2 {
+        return None;
+    }
+    Some(UnwindHeader {
+        version,
+        flags: bytes[0] >> 3,
+        prolog_size: bytes[1],
+        code_count: bytes[2],
+        frame_reg: bytes[3] & 0xF,
+        frame_offset: bytes[3] >> 4,
+    })
+}
+
+pub fn read_reg(regs: &RegisterState, index: u8) -> Option<u64> {
+    Some(match index {
+        0 => regs.rax,
+        1 => regs.rcx,
+        2 => regs.rdx,
+        3 => regs.rbx,
+        4 => regs.rsp,
+        5 => regs.rbp,
+        6 => regs.rsi,
+        7 => regs.rdi,
+        8 => regs.r8,
+        9 => regs.r9,
+        10 => regs.r10,
+        11 => regs.r11,
+        12 => regs.r12,
+        13 => regs.r13,
+        14 => regs.r14,
+        15 => regs.r15,
+        _ => return None,
+    })
+}
+
+pub fn write_reg(regs: &mut RegisterState, index: u8, value: u64) -> bool {
+    match index {
+        0 => regs.rax = value,
+        1 => regs.rcx = value,
+        2 => regs.rdx = value,
+        3 => regs.rbx = value,
+        4 => regs.rsp = value,
+        5 => regs.rbp = value,
+        6 => regs.rsi = value,
+        7 => regs.rdi = value,
+        8 => regs.r8 = value,
+        9 => regs.r9 = value,
+        10 => regs.r10 = value,
+        11 => regs.r11 = value,
+        12 => regs.r12 = value,
+        13 => regs.r13 = value,
+        14 => regs.r14 = value,
+        15 => regs.r15 = value,
+        _ => return false,
+    }
+    true
+}
+
+fn slot_u32(codes: &[u8], next_slot: usize) -> Option<u32> {
+    let off = next_slot * 2;
+    let b = codes.get(off..off + 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn slot_u16(codes: &[u8], next_slot: usize) -> Option<u16> {
+    let off = next_slot * 2;
+    let b = codes.get(off..off + 2)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn extra_slots(op: u8, op_info: u8) -> usize {
+    match op {
+        1 => {
+            if op_info == 0 {
+                1
+            } else {
+                2
+            }
+        }
+        4 | 8 => 1,
+        5 | 9 => 2,
+        _ => 0,
+    }
+}
+
+fn apply_unwind_codes(
+    mem: &dyn MemorySource,
+    codes: &[u8],
+    header: &UnwindHeader,
+    regs: &mut RegisterState,
+) -> Option<bool> {
+    let mut machframe = false;
+    let mut slot = 0usize;
+    while slot < header.code_count as usize {
+        let off = slot * 2;
+        let info = *codes.get(off + 1)?;
+        let op = info & 0xF;
+        let op_info = info >> 4;
+        let next = slot + 1;
+        match op {
+            0 => {
+                let value = read_u64(mem, regs.rsp)?;
+                write_reg(regs, op_info, value);
+                regs.rsp = regs.rsp.wrapping_add(8);
+            }
+            1 => {
+                let size = if op_info == 0 {
+                    slot_u16(codes, next)? as u64 * 8
+                } else {
+                    slot_u32(codes, next)? as u64
+                };
+                regs.rsp = regs.rsp.wrapping_add(size);
+            }
+            2 => {
+                regs.rsp = regs.rsp.wrapping_add(op_info as u64 * 8 + 8);
+            }
+            3 => {}
+            4 => {
+                let frame_off = slot_u16(codes, next)? as u64 * 8;
+                let value = read_u64(mem, regs.rsp.wrapping_add(frame_off))?;
+                write_reg(regs, op_info, value);
+            }
+            5 => {
+                let frame_off = slot_u32(codes, next)? as u64;
+                let value = read_u64(mem, regs.rsp.wrapping_add(frame_off))?;
+                write_reg(regs, op_info, value);
+            }
+            8 | 9 => {}
+            10 => {
+                if op_info == 1 {
+                    regs.rsp = regs.rsp.wrapping_add(8);
+                }
+                let rip = read_u64(mem, regs.rsp)?;
+                let new_rsp = read_u64(mem, regs.rsp.wrapping_add(24))?;
+                regs.rip = rip;
+                regs.rsp = new_rsp;
+                machframe = true;
+            }
+            _ => {}
+        }
+        slot += 1 + extra_slots(op, op_info);
+    }
+    Some(machframe)
+}
+
+fn unwind_by_rva(
+    mem: &dyn MemorySource,
+    module_base: Address,
+    unwind_rva: u32,
+    regs: &mut RegisterState,
+    depth: usize,
+) -> Option<(bool, Option<u32>)> {
+    if depth >= MAX_UNWIND_DEPTH {
+        return None;
+    }
+    let info_addr = module_base.checked_add(unwind_rva as u64)?;
+    let bytes = read_bytes_at(mem, info_addr, 4)?;
+    let header = parse_unwind_header(&bytes)?;
+    let codes_len = (header.code_count as usize + 1) * 2;
+    let codes = read_bytes_at(mem, info_addr.checked_add(4)?, codes_len)?;
+    if header.frame_reg != 0 {
+        let fp = read_reg(regs, header.frame_reg)?;
+        regs.rsp = fp.wrapping_sub(header.frame_offset as u64 * 16);
+    }
+    let machframe = apply_unwind_codes(mem, &codes, &header, regs)?;
+    let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
+    if header.flags & UNW_FLAG_CHAININFO != 0 {
+        let chained_rva = read_u32(mem, info_addr.checked_add(tail_rva + 8)?)?;
+        let (chain_mach, _) = unwind_by_rva(mem, module_base, chained_rva, regs, depth + 1)?;
+        return Some((machframe || chain_mach, None));
+    }
+    let handler_rva = if header.flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) != 0 {
+        read_u32(mem, info_addr.checked_add(tail_rva)?)
+    } else {
+        None
+    };
+    Some((machframe, handler_rva))
+}
+
+fn find_runtime_function(
+    funcs: &[PeRuntimeFunction],
+    rva: u32,
+) -> Option<&PeRuntimeFunction> {
+    funcs
+        .iter()
+        .find(|f| rva >= f.begin_rva && rva < f.end_rva)
+        .or_else(|| {
+            let index = funcs.partition_point(|f| f.begin_rva <= rva);
+            index
+                .checked_sub(1)
+                .and_then(|i| funcs.get(i))
+                .filter(|f| rva >= f.begin_rva && rva < f.end_rva)
+        })
+}
+
+pub fn unwind_frame(
+    mem: &dyn MemorySource,
+    module_base: Address,
+    module_size: u64,
+    funcs: &[PeRuntimeFunction],
+    regs: &RegisterState,
+) -> Option<UnwindOutcome> {
+    let rva = regs.rip.checked_sub(module_base)?;
+    if funcs.is_empty() || rva >= module_size {
+        let mut caller = regs.clone();
+        caller.rip = read_u64(mem, caller.rsp)?;
+        caller.rsp = caller.rsp.wrapping_add(8);
+        return Some(UnwindOutcome {
+            registers: caller,
+            via: "leaf",
+        });
+    }
+    let Some(rf) = find_runtime_function(funcs, rva as u32) else {
+        let mut caller = regs.clone();
+        caller.rip = read_u64(mem, caller.rsp)?;
+        caller.rsp = caller.rsp.wrapping_add(8);
+        return Some(UnwindOutcome {
+            registers: caller,
+            via: "leaf",
+        });
+    };
+    let mut caller = regs.clone();
+    let (machframe, _) = if rf.unwind_rva == 0 {
+        (false, None)
+    } else {
+        unwind_by_rva(mem, module_base, rf.unwind_rva, &mut caller, 0)?
+    };
+    if !machframe {
+        caller.rip = read_u64(mem, caller.rsp)?;
+        caller.rsp = caller.rsp.wrapping_add(8);
+    }
+    Some(UnwindOutcome {
+        registers: caller,
+        via: "unwind",
+    })
+}
+
+pub fn module_seh_handlers(
+    mem: &dyn MemorySource,
+    module_base: Address,
+    module_size: u64,
+    funcs: &[PeRuntimeFunction],
+) -> Vec<SehHandler> {
+    let mut out = Vec::new();
+    for rf in funcs {
+        if rf.unwind_rva == 0 {
+            continue;
+        }
+        let Some(info_addr) = module_base.checked_add(rf.unwind_rva as u64) else {
+            continue;
+        };
+        let Some(bytes) = read_bytes_at(mem, info_addr, 4) else {
+            continue;
+        };
+        let Some(header) = parse_unwind_header(&bytes) else {
+            continue;
+        };
+        if header.flags & UNW_FLAG_CHAININFO != 0
+            || header.flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) == 0
+        {
+            continue;
+        }
+        let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
+        let Some(handler_rva) = read_u32(mem, info_addr.wrapping_add(tail_rva)) else {
+            continue;
+        };
+        let handler_addr = module_base.wrapping_add(handler_rva as u64);
+        let function = module_base.wrapping_add(rf.begin_rva as u64);
+        let scope_addr = match info_addr.checked_add(tail_rva + 4) {
+            Some(addr) => addr,
+            None => continue,
+        };
+        let mut scoped = false;
+        if let Some(count) = read_u32(mem, scope_addr) {
+            if count > 0 && count <= MAX_SCOPE_ENTRIES {
+                let table_len = 4usize.saturating_add(count as usize * 16);
+                if let Some(table) = read_bytes_at(mem, scope_addr, table_len) {
+                    let mut entries = Vec::with_capacity(count as usize);
+                    let mut all_valid = true;
+                    for i in 0..count as usize {
+                        let off = 4 + i * 16;
+                        let begin = u32::from_le_bytes([
+                            table[off],
+                            table[off + 1],
+                            table[off + 2],
+                            table[off + 3],
+                        ]);
+                        let end = u32::from_le_bytes([
+                            table[off + 4],
+                            table[off + 5],
+                            table[off + 6],
+                            table[off + 7],
+                        ]);
+                        let filter = u32::from_le_bytes([
+                            table[off + 8],
+                            table[off + 9],
+                            table[off + 10],
+                            table[off + 11],
+                        ]);
+                        let jump = u32::from_le_bytes([
+                            table[off + 12],
+                            table[off + 13],
+                            table[off + 14],
+                            table[off + 15],
+                        ]);
+                        let filter_ok = filter == 0
+                            || (filter > 1 && (filter as u64) < module_size)
+                            || filter == u32::MAX;
+                        if begin < rf.begin_rva
+                            || end > rf.end_rva
+                            || end <= begin
+                            || !filter_ok
+                            || (jump as u64) > module_size
+                        {
+                            all_valid = false;
+                            break;
+                        }
+                        entries.push((begin, end, filter, jump));
+                    }
+                    if all_valid && !entries.is_empty() {
+                        let entry_count = entries.len();
+                        for (begin, end, filter, jump) in entries {
+                            let target = if filter != 0 {
+                                module_base.wrapping_add(filter as u64)
+                            } else {
+                                handler_addr
+                            };
+                            out.push(SehHandler {
+                                function,
+                                handler: target,
+                                scope_begin: Some(module_base.wrapping_add(begin as u64)),
+                                scope_end: Some(module_base.wrapping_add(end as u64)),
+                                jump_target: (jump != 0)
+                                    .then(|| module_base.wrapping_add(jump as u64)),
+                            });
+                        }
+                        scoped = entry_count > 0;
+                    }
+                }
+            }
+        }
+        if !scoped {
+            out.push(SehHandler {
+                function,
+                handler: handler_addr,
+                scope_begin: None,
+                scope_end: None,
+                jump_target: None,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdbg_core::{MemoryProtection, MemoryRegion, RdbgError, Result};
+
+    struct TestMem {
+        base: Address,
+        data: Vec<u8>,
+    }
+
+    impl TestMem {
+        fn new(base: Address, size: usize) -> Self {
+            Self {
+                base,
+                data: vec![0u8; size],
+            }
+        }
+
+        fn write(&mut self, addr: Address, bytes: &[u8]) {
+            let off = (addr - self.base) as usize;
+            self.data[off..off + bytes.len()].copy_from_slice(bytes);
+        }
+
+        fn write_u32(&mut self, addr: Address, value: u32) {
+            self.write(addr, &value.to_le_bytes());
+        }
+
+        fn write_u64(&mut self, addr: Address, value: u64) {
+            self.write(addr, &value.to_le_bytes());
+        }
+    }
+
+    impl MemorySource for TestMem {
+        fn read_bytes(&self, address: Address, buf: &mut [u8]) -> Result<usize> {
+            let Some(off) = address.checked_sub(self.base) else {
+                return Err(RdbgError::InvalidAddress(address));
+            };
+            let off = off as usize;
+            if off >= self.data.len() {
+                return Ok(0);
+            }
+            let n = (self.data.len() - off).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[off..off + n]);
+            Ok(n)
+        }
+
+        fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            Ok(vec![MemoryRegion {
+                base: self.base,
+                size: self.data.len() as u64,
+                protection: MemoryProtection {
+                    read: true,
+                    write: true,
+                    execute: false,
+                    guard: false,
+                },
+                is_private: true,
+                label: None,
+            }])
+        }
+    }
+
+    fn image_base() -> Address {
+        0x1_4000_0000
+    }
+
+    fn rf(begin_rva: u32, end_rva: u32, unwind_rva: u32) -> PeRuntimeFunction {
+        PeRuntimeFunction {
+            begin_rva,
+            end_rva,
+            unwind_rva,
+        }
+    }
+
+    #[test]
+    fn parses_unwind_header() {
+        let header = parse_unwind_header(&[0x09, 0x10, 0x05, 0x2A]).unwrap();
+        assert_eq!(header.version, 1);
+        assert_eq!(header.flags, 1);
+        assert_eq!(header.prolog_size, 0x10);
+        assert_eq!(header.code_count, 5);
+        assert_eq!(header.frame_reg, 0xA);
+        assert_eq!(header.frame_offset, 2);
+        assert!(parse_unwind_header(&[0x00, 0, 0, 0]).is_none());
+        assert!(parse_unwind_header(&[0x01]).is_none());
+    }
+
+    #[test]
+    fn register_index_roundtrip() {
+        let mut regs = RegisterState::default();
+        for index in 0..16u8 {
+            assert!(write_reg(&mut regs, index, 0x100 + index as u64));
+            assert_eq!(read_reg(&regs, index), Some(0x100 + index as u64));
+        }
+        assert!(!write_reg(&mut regs, 16, 0));
+        assert_eq!(read_reg(&regs, 16), None);
+    }
+
+    #[test]
+    fn unwind_push_and_alloc_small() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind_addr = base + 0x2000;
+        // version 1, flags 0, prolog 0x10, 2 codes, no frame register.
+        mem.write(unwind_addr, &[0x01, 0x10, 0x02, 0x00]);
+        // code 0: UWOP_ALLOC_SMALL size 0x20 (op_info 3, op 2) at offset 0x10
+        // code 1: UWOP_PUSH_NONVOL rbx (op_info 3, op 0) at offset 0x08
+        mem.write(unwind_addr + 4, &[0x10, 0x32, 0x08, 0x30]);
+
+        let r0 = base + 0x8000;
+        let return_addr = base + 0x1000;
+        let saved_rbx = 0xDEAD_BEEF_CAFE_0001u64;
+        mem.write_u64(r0 - 8, saved_rbx);
+        mem.write_u64(r0, return_addr);
+
+        let mut regs = RegisterState {
+            rip: base + 0x1050,
+            rsp: r0 - 0x28,
+            rbx: 0,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x1000, 0x1100, 0x2000)];
+        let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
+        assert_eq!(out.via, "unwind");
+        assert_eq!(out.registers.rip, return_addr);
+        assert_eq!(out.registers.rsp, r0 + 8);
+        assert_eq!(out.registers.rbx, saved_rbx);
+    }
+
+    #[test]
+    fn unwind_restores_saved_nonvolatile_from_stack() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind_addr = base + 0x2100;
+        mem.write(unwind_addr, &[0x01, 0x20, 0x05, 0x00]);
+        // slot 0: UWOP_SAVE_NONVOL rsi (op_info 6, op 4)
+        // slot 1: saved offset 4 * 8 = 0x20
+        // slot 2: UWOP_ALLOC_LARGE op_info 1 (op 1), slots 3-4: u32 0x100
+        mem.write(
+            unwind_addr + 4,
+            &[0x14, 0x64, 0x04, 0x00, 0x1C, 0x11, 0x00, 0x01, 0x00, 0x00],
+        );
+        let body_rsp = base + 0x9000;
+        let saved_rsi = 0x1122_3344_5566_7788u64;
+        mem.write_u64(body_rsp + 0x20, saved_rsi);
+        mem.write_u64(body_rsp + 0x100, base + 0x1200);
+        let regs = RegisterState {
+            rip: base + 0x1060,
+            rsp: body_rsp,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x1000, 0x1100, 0x2100)];
+        let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
+        assert_eq!(out.registers.rsi, saved_rsi);
+        assert_eq!(out.registers.rip, base + 0x1200);
+        assert_eq!(out.registers.rsp, body_rsp + 0x108);
+    }
+
+    #[test]
+    fn unwind_uses_frame_register_to_establish_establisher() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind_addr = base + 0x2200;
+        // version 1, flags 0, prolog 0x10, 0 codes, frame register rbp (5), offset 2 (32 bytes)
+        mem.write(unwind_addr, &[0x01, 0x10, 0x00, 0x25]);
+        let rbp = base + 0x9000;
+        let frame_rsp = rbp - 32;
+        mem.write_u64(frame_rsp, base + 0x1300);
+        let regs = RegisterState {
+            rip: base + 0x1070,
+            rsp: 0,
+            rbp,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x1000, 0x1100, 0x2200)];
+        let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
+        assert_eq!(out.registers.rip, base + 0x1300);
+        assert_eq!(out.registers.rsp, frame_rsp + 8);
+    }
+
+    #[test]
+    fn unwind_leaf_function_pops_return_address() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let rsp = base + 0x9000;
+        mem.write_u64(rsp, base + 0x1400);
+        let regs = RegisterState {
+            rip: base + 0x1070,
+            rsp,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x2000, 0x2100, 0x2200)];
+        let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
+        assert_eq!(out.via, "leaf");
+        assert_eq!(out.registers.rip, base + 0x1400);
+        assert_eq!(out.registers.rsp, rsp + 8);
+    }
+
+    #[test]
+    fn unwind_follows_chained_unwind_info() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let outer = base + 0x2300;
+        let inner = base + 0x2320;
+        // outer: chain info, 0 codes; chained runtime function {begin, end, unwind rva}
+        mem.write(outer, &[0x01 | (UNW_FLAG_CHAININFO << 3), 0x08, 0x00, 0x00]);
+        mem.write_u32(outer + 4, 0);
+        mem.write_u32(outer + 8, 0);
+        mem.write_u32(outer + 12, (inner - base) as u32);
+        // inner: alloc small 8 -> rsp += 0x10? op_info 1 => 1*8+8 = 0x10
+        mem.write(inner, &[0x01, 0x08, 0x01, 0x00]);
+        mem.write(inner + 4, &[0x08, 0x12]);
+        let rsp = base + 0x9000;
+        mem.write_u64(rsp + 0x10, base + 0x1500);
+        let regs = RegisterState {
+            rip: base + 0x10A0,
+            rsp,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x1000, 0x1100, 0x2300)];
+        let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
+        assert_eq!(out.registers.rsp, rsp + 0x18);
+        assert_eq!(out.registers.rip, base + 0x1500);
+    }
+
+    #[test]
+    fn module_seh_handlers_reads_scope_table() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind = base + 0x2400;
+        // version 1, EHANDLER flag, prolog 0x10, 0 codes, no frame
+        mem.write(unwind, &[0x01 | (UNW_FLAG_EHANDLER << 3), 0x10, 0x00, 0x00]);
+        let handler_rva = 0x3000u32;
+        mem.write_u32(unwind + 4, handler_rva);
+        // scope table immediately after handler RVA: 1 entry
+        let table = unwind + 8;
+        mem.write_u32(table, 1);
+        mem.write_u32(table + 4, 0x1000);
+        mem.write_u32(table + 8, 0x1040);
+        mem.write_u32(table + 12, 0x2200);
+        mem.write_u32(table + 16, 0x1060);
+        let funcs = vec![rf(0x1000, 0x1100, 0x2400)];
+        let handlers = module_seh_handlers(&mem, base, 0x5000, &funcs);
+        assert_eq!(handlers.len(), 1);
+        let h = &handlers[0];
+        assert_eq!(h.function, base + 0x1000);
+        assert_eq!(h.handler, base + 0x2200);
+        assert_eq!(h.scope_begin, Some(base + 0x1000));
+        assert_eq!(h.scope_end, Some(base + 0x1040));
+        assert_eq!(h.jump_target, Some(base + 0x1060));
+    }
+
+    #[test]
+    fn module_seh_handlers_returns_handler_without_scope_table() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind = base + 0x2400;
+        mem.write(unwind, &[0x01 | (UNW_FLAG_UHANDLER << 3), 0x10, 0x00, 0x00]);
+        let handler_rva = 0x3100u32;
+        mem.write_u32(unwind + 4, handler_rva);
+        mem.write_u32(unwind + 8, 0);
+        let funcs = vec![rf(0x1000, 0x1100, 0x2400)];
+        let handlers = module_seh_handlers(&mem, base, 0x5000, &funcs);
+        assert_eq!(handlers.len(), 1);
+        assert_eq!(handlers[0].handler, base + 0x3100);
+        assert_eq!(handlers[0].scope_begin, None);
+    }
+}

@@ -81,9 +81,19 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "pid": { "type": "integer" } },
             "required": ["pid"]
         })),
-        tool("debug_control", "Control execution: continue, break_now, step_into, step_over, step_out, step_back, until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
+        tool("debug_control", "Control execution: continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history (with index), until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
             "type": "object",
-            "properties": { "action": { "type": "string" }, "address": { "type": "string" } },
+            "properties": { "action": { "type": "string" }, "address": { "type": "string" }, "index": { "type": "integer" } },
+            "required": ["action"]
+        })),
+        tool("debug_history", "Reverse-debug history with memory journal: list, clear, goto (index)", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" }, "index": { "type": "integer" } },
+            "required": ["action"]
+        })),
+        tool("debug_checkpoint", "Save, list, restore or clear reverse-debug checkpoints (registers plus writable memory)", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" }, "name": { "type": "string" } },
             "required": ["action"]
         })),
         tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, or breakpoints", json!({
@@ -330,6 +340,8 @@ mod tests {
         "debug_launch",
         "debug_attach",
         "debug_control",
+        "debug_history",
+        "debug_checkpoint",
         "debug_state",
         "debug_bp_add",
         "debug_bp_list",

@@ -95,6 +95,21 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             process_exited = log_stop_result(state, sess.step_out());
         }
         "stepback" | "sb" => push_log(state, format!("{:?}", sess.step_back())),
+        "stepforward" | "step-forward" | "sf" => {
+            push_log(state, format!("{:?}", sess.step_forward()))
+        }
+        "history" => match history_action(sess, (!rest.is_empty()).then_some(rest)) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
+        "checkpoint" | "checkpoints" => match checkpoint_action(sess, &parts[1..]) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
+        "restore" => match checkpoint_action(sess, &parts) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
         "untilret" | "until_return" => {
             process_exited = log_stop_result(state, sess.until_return());
         }

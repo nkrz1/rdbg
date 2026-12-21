@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use rdbg_core::{
@@ -21,7 +22,9 @@ use crate::expr::{eval_condition, eval_expression};
 use crate::ffi;
 use crate::guards::resolve_module_export;
 use crate::memory::ProcessMemory;
-use crate::trace::{CoverageTracker, TraceRecorder};
+use crate::trace::{diff_windows, CoverageTracker, MemoryChange, MemoryWrite, ReverseHistory, TraceRecorder};
+use crate::unwind::{module_seh_handlers, unwind_frame, SehHandler};
+use rdbg_pe::{PeImage, PeRuntimeFunction};
 
 #[derive(Debug, Clone)]
 pub struct CallstackFrame {
@@ -29,6 +32,22 @@ pub struct CallstackFrame {
     pub address: Address,
     pub sp: Address,
     pub symbol: String,
+    pub via: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    pub name: String,
+    pub registers: RegisterState,
+    pub memory: Vec<(Address, Vec<u8>)>,
+}
+
+const HISTORY_WINDOW_BYTES: usize = 0x1_0000;
+const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
+
+struct MemoryWindow {
+    base: Address,
+    bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +160,9 @@ pub struct DebugSession {
     pub regions: Vec<MemoryRegion>,
     pub breakpoints: BreakpointManager,
     pub trace: TraceRecorder,
+    pub history: ReverseHistory,
+    pub checkpoints: Vec<Checkpoint>,
+    unwind_tables: HashMap<String, Vec<PeRuntimeFunction>>,
     pub coverage: CoverageTracker,
     pub watches: Vec<String>,
     pub snapshots: Vec<MemorySnapshot>,
@@ -220,6 +242,9 @@ impl DebugSession {
             regions: Vec::new(),
             breakpoints: BreakpointManager::default(),
             trace: TraceRecorder::default(),
+            history: ReverseHistory::default(),
+            checkpoints: Vec::new(),
+            unwind_tables: HashMap::new(),
             coverage: CoverageTracker::default(),
             watches: Vec::new(),
             snapshots: Vec::new(),
@@ -266,6 +291,16 @@ impl DebugSession {
         self.modules = ffi::list_modules(self.pid).unwrap_or_default();
         for module in &mut self.modules {
             module.entry_point = read_module_entry_point(self.process, module.base).unwrap_or(0);
+        }
+        for module in &self.modules {
+            if !self.unwind_tables.contains_key(&module.path) {
+                let funcs = std::fs::read(&module.path)
+                    .ok()
+                    .and_then(|bytes| PeImage::parse(bytes).ok())
+                    .map(|pe| pe.runtime_functions)
+                    .unwrap_or_default();
+                self.unwind_tables.insert(module.path.clone(), funcs);
+            }
         }
         self.threads = ffi::list_threads(self.pid).unwrap_or_default();
         let active_alive = self
@@ -737,28 +772,112 @@ impl DebugSession {
         let mut frames = vec![CallstackFrame {
             index: 0,
             address: regs.rip,
-            sp: 0,
+            sp: regs.rsp,
             symbol: self.format_symbol(regs.rip),
+            via: String::from("context"),
         }];
-
-        let stack_bytes = mem.read_exact(regs.rsp, 512).unwrap_or_default();
-        for (i, chunk) in stack_bytes.chunks_exact(8).enumerate() {
-            if frames.len() >= max_frames {
+        let mut current = regs.clone();
+        let mut visited: Vec<Address> = vec![regs.rip];
+        while frames.len() < max_frames {
+            let step = self.find_module_for_addr(current.rip).and_then(|module| {
+                let funcs = self.unwind_tables.get(&module.path)?;
+                if funcs.is_empty() {
+                    return None;
+                }
+                unwind_frame(&mem, module.base, module.size, funcs, &current)
+            });
+            let Some(outcome) = step else {
+                break;
+            };
+            let next = outcome.registers;
+            if next.rip == 0 || next.rip == current.rip || visited.contains(&next.rip) {
                 break;
             }
-            let cand = u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
-            if self.find_module_for_addr(cand).is_some() {
+            current = next;
+            visited.push(current.rip);
+            frames.push(CallstackFrame {
+                index: frames.len(),
+                address: current.rip,
+                sp: current.rsp,
+                symbol: self.format_symbol(current.rip),
+                via: outcome.via.to_string(),
+            });
+        }
+        if frames.len() < max_frames {
+            let scan_base = frames.last().map(|f| f.sp).unwrap_or(regs.rsp);
+            let stack_bytes = mem.read_exact(scan_base, 512).unwrap_or_default();
+            for (i, chunk) in stack_bytes.chunks_exact(8).enumerate() {
+                if frames.len() >= max_frames {
+                    break;
+                }
+                let cand = u64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]);
+                if visited.contains(&cand) || self.find_module_for_addr(cand).is_none() {
+                    continue;
+                }
+                visited.push(cand);
                 frames.push(CallstackFrame {
                     index: frames.len(),
                     address: cand,
-                    sp: regs.rsp + (i * 8) as u64,
+                    sp: scan_base + (i * 8) as u64,
                     symbol: self.format_symbol(cand),
+                    via: String::from("scan"),
                 });
             }
         }
         Ok(frames)
+    }
+
+    pub fn seh_handlers(&self) -> Vec<SehHandler> {
+        let mem = self.memory();
+        let mut out = Vec::new();
+        for module in &self.modules {
+            if let Some(funcs) = self.unwind_tables.get(&module.path) {
+                if funcs.is_empty() {
+                    continue;
+                }
+                out.extend(module_seh_handlers(&mem, module.base, module.size, funcs));
+            }
+        }
+        out
+    }
+
+    pub fn stack_scan_candidates(&self) -> Vec<(Address, Address, String)> {
+        let Ok(regs) = self.registers() else {
+            return Vec::new();
+        };
+        let rsp = regs.rsp;
+        if rsp == 0 {
+            return Vec::new();
+        }
+        let mut found: Vec<(Address, Address, String)> = Vec::new();
+        let mut seen: Vec<Address> = Vec::new();
+        let Ok(stack) = self.memory().read_exact(rsp, 0x1000) else {
+            return Vec::new();
+        };
+        for (i, chunk) in stack.chunks_exact(8).enumerate() {
+            let val = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            if val < 0x10000 || seen.contains(&val) {
+                continue;
+            }
+            let module = self.modules.iter().find_map(|m| {
+                (val >= m.base && val < m.base.saturating_add(m.size))
+                    .then(|| format!("{}+0x{:x}", m.name, val - m.base))
+            });
+            if let Some(module) = module {
+                seen.push(val);
+                found.push((rsp + (i * 8) as u64, val, module));
+            } else if self.regions.iter().any(|r| {
+                r.protection.execute && val >= r.base && val < r.base.saturating_add(r.size)
+            }) {
+                seen.push(val);
+                found.push((rsp + (i * 8) as u64, val, String::from("<exec region>")));
+            }
+        }
+        found
     }
 
     pub fn frame_registers(&self, frame: &CallstackFrame) -> Result<RegisterState> {
@@ -849,9 +968,11 @@ impl DebugSession {
         if let Some(code) = self.exited {
             return Ok(StopReason::ProcessExit(code));
         }
+        let before = self.registers().ok().map(|r| self.capture_history_window(r.rsp));
+        let before_tid = self.active_tid;
         let reason = self.step_into_raw()?;
-        self.record_current_step();
         self.refresh_state()?;
+        self.record_current_step(before.as_ref(), before_tid);
         Ok(reason)
     }
 
@@ -889,8 +1010,14 @@ impl DebugSession {
 
     pub fn run_to_cursor(&mut self, address: Address) -> Result<StopReason> {
         self.ensure_not_polling()?;
+        let before = self.registers().ok().map(|r| self.capture_history_window(r.rsp));
+        let before_tid = self.active_tid;
         self.breakpoints.set_temp_software(self.process, address)?;
-        self.continue_run()
+        let reason = self.continue_run()?;
+        if !matches!(reason, StopReason::ProcessExit(_)) {
+            self.record_current_step(before.as_ref(), before_tid);
+        }
+        Ok(reason)
     }
 
     pub fn until_return(&mut self) -> Result<StopReason> {
@@ -940,21 +1067,179 @@ impl DebugSession {
 
     pub fn step_back(&mut self) -> Result<RegisterState> {
         self.ensure_not_polling()?;
-        let entry = self
-            .trace
-            .pop_last()
-            .ok_or_else(|| RdbgError::Unsupported("trace history is empty".into()))?;
-        self.set_registers(&entry.registers)?;
+        let (regs, writes) = self.history.plan_back().ok_or_else(|| {
+            RdbgError::Unsupported("reverse history is empty or at the oldest entry".into())
+        })?;
+        self.apply_history_writes(&writes)?;
+        self.set_registers(&regs)?;
         self.events.record(
             self.pid,
             self.active_tid,
             DiagnosticKind::UserAction,
-            Some(entry.address),
+            Some(regs.rip),
             None,
-            format!("step back to 0x{:x}", entry.address),
+            format!(
+                "step back to 0x{:x} ({} memory changes reverted)",
+                regs.rip,
+                writes.len()
+            ),
         );
         self.refresh_state()?;
-        Ok(entry.registers)
+        Ok(regs)
+    }
+
+    pub fn step_forward(&mut self) -> Result<RegisterState> {
+        self.ensure_not_polling()?;
+        let (regs, writes) = self.history.plan_forward().ok_or_else(|| {
+            RdbgError::Unsupported("reverse history is at the newest entry".into())
+        })?;
+        self.apply_history_writes(&writes)?;
+        self.set_registers(&regs)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(regs.rip),
+            None,
+            format!(
+                "step forward to 0x{:x} ({} memory changes replayed)",
+                regs.rip,
+                writes.len()
+            ),
+        );
+        self.refresh_state()?;
+        Ok(regs)
+    }
+
+    pub fn history_goto(&mut self, index: usize) -> Result<RegisterState> {
+        self.ensure_not_polling()?;
+        let (regs, writes) = self.history.plan_goto(index).ok_or_else(|| {
+            RdbgError::Unsupported(format!("history index out of range: {index}"))
+        })?;
+        self.apply_history_writes(&writes)?;
+        self.set_registers(&regs)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(regs.rip),
+            None,
+            format!("history goto #{index} at 0x{:x}", regs.rip),
+        );
+        self.refresh_state()?;
+        Ok(regs)
+    }
+
+    pub fn save_checkpoint(&mut self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(RdbgError::Unsupported("checkpoint name is empty".into()));
+        }
+        let registers = self.registers()?;
+        let mem = self.memory();
+        let mut memory = Vec::new();
+        let mut total = 0usize;
+        for region in &self.regions {
+            if !region.protection.write || region.protection.guard || region.size == 0 {
+                continue;
+            }
+            if total + region.size as usize > MAX_CHECKPOINT_BYTES {
+                continue;
+            }
+            let mut bytes = vec![0u8; region.size as usize];
+            let mut filled = 0usize;
+            while filled < bytes.len() {
+                match mem.read_bytes(region.base + filled as u64, &mut bytes[filled..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => filled += n,
+                }
+            }
+            bytes.truncate(filled);
+            if !bytes.is_empty() {
+                total += filled;
+                memory.push((region.base, bytes));
+            }
+        }
+        let checkpoint = Checkpoint {
+            name: name.to_string(),
+            registers,
+            memory,
+        };
+        if let Some(existing) = self
+            .checkpoints
+            .iter_mut()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+        {
+            *existing = checkpoint;
+        } else {
+            self.checkpoints.push(checkpoint);
+        }
+        Ok(total)
+    }
+
+    pub fn restore_checkpoint(&mut self, name: &str) -> Result<()> {
+        let Some(checkpoint) = self
+            .checkpoints
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name.trim()))
+            .cloned()
+        else {
+            return Err(RdbgError::Unsupported(format!("unknown checkpoint '{name}'")));
+        };
+        for (address, bytes) in &checkpoint.memory {
+            if !bytes.is_empty() {
+                ffi::write_memory_forced(self.process, *address, bytes)?;
+            }
+        }
+        self.set_registers(&checkpoint.registers)?;
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(checkpoint.registers.rip),
+            None,
+            format!(
+                "restored checkpoint '{}' ({} memory ranges)",
+                checkpoint.name,
+                checkpoint.memory.len()
+            ),
+        );
+        self.refresh_state()?;
+        Ok(())
+    }
+
+    pub fn clear_checkpoints(&mut self) {
+        self.checkpoints.clear();
+    }
+
+    fn capture_history_window(&self, rsp: Address) -> MemoryWindow {
+        let base = rsp & !0xF;
+        MemoryWindow {
+            base,
+            bytes: self.read_history_window(base, HISTORY_WINDOW_BYTES),
+        }
+    }
+
+    fn read_history_window(&self, base: Address, len: usize) -> Vec<u8> {
+        let mem = self.memory();
+        let mut bytes = vec![0u8; len];
+        let mut filled = 0usize;
+        while filled < len {
+            match mem.read_bytes(base + filled as u64, &mut bytes[filled..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => filled += n,
+            }
+        }
+        bytes
+    }
+
+    fn apply_history_writes(&self, writes: &[MemoryWrite]) -> Result<()> {
+        for write in writes {
+            if !write.bytes.is_empty() {
+                ffi::write_memory_forced(self.process, write.address, &write.bytes)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn detach(mut self) -> Result<()> {
@@ -985,6 +1270,8 @@ impl DebugSession {
         self.debug_strings.clear();
         self.coverage = CoverageTracker::default();
         self.trace = TraceRecorder::default();
+        self.history.clear();
+        self.checkpoints.clear();
         let (process, thread, pid, tid) = ffi::create_debug_process(&exe, &args, None)?;
         ffi::close_handle(thread);
         self.process = process;
@@ -1306,8 +1593,10 @@ impl DebugSession {
                 reason = StopReason::SingleStep;
                 break;
             }
+            let before = self.registers().ok().map(|r| self.capture_history_window(r.rsp));
+            let before_tid = self.active_tid;
             let step = self.step_into_raw()?;
-            self.record_current_step();
+            self.record_current_step(before.as_ref(), before_tid);
             if !matches!(step, StopReason::SingleStep) {
                 reason = step;
                 break;
@@ -2073,20 +2362,32 @@ impl DebugSession {
         Ok(None)
     }
 
-    fn record_current_step(&mut self) {
+    fn record_current_step(&mut self, before: Option<&MemoryWindow>, before_tid: u32) {
         let Ok(regs) = self.registers() else {
             return;
         };
         self.coverage.record_hit(regs.rip);
-        if self.trace.enabled {
+        let text = {
             let mem = self.memory();
-            let text = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)
+            disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)
                 .ok()
                 .and_then(|v| v.into_iter().next())
                 .map(|i| i.text)
-                .unwrap_or_else(|| "???".into());
-            self.trace.record(self.active_tid, regs.rip, text, regs);
+                .unwrap_or_else(|| "???".into())
+        };
+        if self.trace.enabled {
+            self.trace
+                .record(self.active_tid, regs.rip, text.clone(), regs.clone());
         }
+        let changes: Vec<MemoryChange> = match before {
+            Some(window) if before_tid == self.active_tid && regs.rsp != 0 => {
+                let after = self.read_history_window(window.base, window.bytes.len());
+                diff_windows(&window.bytes, &after, window.base)
+            }
+            _ => Vec::new(),
+        };
+        self.history
+            .record(self.active_tid, regs.rip, text, regs, changes);
     }
 
     fn main_module(&self) -> Option<&ModuleInfo> {

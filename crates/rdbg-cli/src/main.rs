@@ -24,8 +24,9 @@ use rdbg_pe::{
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, anti_debug_action,
     api_trace_action,
-    coverage_action, hook_parts, resolve_address_lines, resolve_address_token, seh_candidates,
-    snapshot_action, export_live_patch_file, format_breakpoints, format_callstack,
+    checkpoint_action, coverage_action, history_action, hook_parts, resolve_address_lines,
+    resolve_address_token, seh_candidates, snapshot_action, export_live_patch_file,
+    format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
     import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
@@ -575,6 +576,19 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             "so" | "step-over" => println!("{:?}", session.step_over()),
             "sout" | "step-out" => println!("{:?}", session.step_out()),
             "sb" | "step-back" => println!("{:?}", session.step_back()),
+            "sf" | "step-forward" => println!("{:?}", session.step_forward()),
+            "history" => match history_action(&mut session, parts.get(1..).map(|p| p.join(" ")).as_deref()) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
+            "checkpoint" | "checkpoints" => match checkpoint_action(&mut session, &parts[1..]) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
+            "restore" => match checkpoint_action(&mut session, &parts) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
             "u" | "until-ret" => println!("{:?}", session.until_return()),
             "usys" | "until-syscall" => println!("{:?}", session.until_syscall()),
             "user" | "run-user" => println!("{:?}", session.run_to_user_code()),
@@ -1482,7 +1496,8 @@ fn print_mcp_value(value: &serde_json::Value, error_prefix: &str) {
 
 fn console_help_lines() -> Vec<&'static str> {
     vec![
-        "Execution: c, breaknow, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop",
+        "Execution: c, breaknow, si, so, sout, sb, sf, u, usys, user, rc <addr>, refresh, restart, detach, stop",
+        "Reverse:   history [list|clear|goto <index>], stepforward|sf, checkpoint [save <name>|list|restore <name>|clear], restore <name>",
         "Views:     regs [frame], stack, callstack, modules, threads, maps, hex [addr] [len], disasm [addr] [count], decompile [addr], symbols, pdb [auto|file], functions, seh, cfg, callgraph, refs, eval <expr>",
         "Static:    open <path>, info, sections, imports, exports, strings [len], iocs, patch1337 <pe> <patch.1337> <out>",
         "Session:   launch <exe> [args], attach <pid>, goto 0xADDR, tab <name>, bottom <panel>, clear, cmd <command>, mcp <tool> [json], plugin <name> [action], script <name> [action], settings [fonts|shortcuts]",
