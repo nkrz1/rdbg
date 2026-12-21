@@ -113,6 +113,21 @@ fn load_script(path: &Path) -> std::io::Result<RdbgScript> {
     Ok(parse_rdbg(path.to_path_buf(), source))
 }
 
+pub(crate) fn resolve_rdbg_body(kind: &str, rest: &str) -> Result<(String, String), String> {
+    let (name, action) = split_quoted_arg(rest);
+    if name.is_empty() {
+        return Err(format!("usage: {kind} <name> [action]"));
+    }
+    let dir = if kind == "plugin" { "plugins" } else { "scripts" };
+    let path = resolve_in_dir(dir, &name).ok_or_else(|| format!("{kind} not found: {name}"))?;
+    let script = load_script(&path).map_err(|err| err.to_string())?;
+    if script.disabled {
+        return Err(format!("disabled {kind}: {}", script.name));
+    }
+    let body = select_script_body(&script, &action)?;
+    Ok((script.name, body))
+}
+
 fn select_script_body(script: &RdbgScript, action: &str) -> Result<String, String> {
     if action.trim().is_empty() {
         return Ok(script.default_script.clone());
@@ -1033,7 +1048,7 @@ fn trim_quotes(value: &str) -> &str {
     }
 }
 
-fn split_quoted_arg(rest: &str) -> (String, String) {
+pub(crate) fn split_quoted_arg(rest: &str) -> (String, String) {
     let trimmed = rest.trim();
     if trimmed.starts_with('"') {
         if let Some(end) = trimmed[1..].find('"') {

@@ -4,10 +4,11 @@ use std::path::Path;
 use std::process;
 use std::sync::{Arc, Mutex};
 
-use rdbg_core::{format_hex_dump, parse_hex_u64, Arch, MemorySource};
+use rdbg_core::{format_hex_dump, parse_hex_bytes, parse_hex_u64, Arch, MemorySource};
 use rdbg_decompiler::decompile_pseudocode_with_symbols;
 use rdbg_disasm::{
-    disassemble_from, search_ascii, search_assembly, search_hex, search_magic,
+    build_call_graph, build_cfg, collect_xrefs, disassemble_from, search_ascii,
+    search_assembly, search_code_refs_in_source, search_hex, search_magic,
     search_rop_gadgets, search_value, search_wide,
 };
 use rdbg_mcp::{
@@ -21,18 +22,20 @@ use rdbg_pe::{
 };
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
-    coverage_action, hook_parts, resolve_address_lines, resolve_address_token, snapshot_action,
-    export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
-    format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
+    coverage_action, hook_parts, resolve_address_lines, resolve_address_token, seh_candidates,
+    snapshot_action, export_live_patch_file, format_breakpoints, format_callstack,
+    format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
+    import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
     set_breakpoints_condition,
     set_breakpoints_enabled, trace_action, watch_action,
 };
 use rdbg_win32::{
-    apply_anti_bsod_guards, build_sslkeylogfile_env, format_guard_report_lines,
-    inspect_input_state, install_messagebox_tracer, parse_patch_action,
-    revert_anti_bsod_guards, scan_live_injection, scan_live_iocs,
-    scan_memory_threats, AppliedGuard, DebugSession, PatchAction,
+    apply_anti_bsod_guards, apply_reversible_threat_patch, build_sslkeylogfile_env,
+    format_guard_report_lines, inspect_input_state, install_messagebox_tracer,
+    parse_patch_action, revert_anti_bsod_guards, revert_threat_patch, scan_live_injection,
+    scan_live_iocs, scan_memory_threats, AppliedGuard, AppliedThreatPatch, DebugSession,
+    PatchAction,
 };
 
 fn main() {
@@ -196,27 +199,359 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
             process::exit(1);
         }
     };
-    let pe_static = fs::read(exe_path)
-        .ok()
-        .and_then(|bytes| PeImage::parse(bytes).ok());
+    let mut pe_static = load_pe_path(exe_path).ok();
+    let mut exe_path = exe_path.to_string();
     let mut applied_guards: Vec<AppliedGuard> = Vec::new();
+    let mut threat_patches: Vec<AppliedThreatPatch> = Vec::new();
+    let mut cursor: Option<u64> = None;
     println!("rdbg live console attached PID={} TID={} (type 'help')", session.pid, session.active_tid);
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let mut pending: Vec<String> = Vec::new();
     loop {
-        print!("rdbg> ");
-        let _ = stdout.flush();
-        let mut line = String::new();
-        if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
+        let line = if let Some(next) = pending.pop() {
+            next
+        } else {
+            print!("rdbg> ");
+            let _ = stdout.flush();
+            let mut input = String::new();
+            if stdin.lock().read_line(&mut input).unwrap_or(0) == 0 {
+                break;
+            }
+            input
+        };
+        let trimmed = line.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
         if parts.is_empty() {
             continue;
         }
-        match parts[0] {
+        let head = parts[0];
+        let rest = trimmed[head.len()..].trim();
+        match head {
             "help" | "?" => print_console_help(),
+            "clear" | "cls" => println!("[headless] console cleared"),
+            "cmd" => {
+                if rest.is_empty() {
+                    println!("usage: cmd <command>");
+                } else {
+                    pending.push(rest.to_string());
+                }
+            }
+            "log" => println!("{rest}"),
+            "sleep" => match rest.parse::<u64>() {
+                Ok(ms) => std::thread::sleep(std::time::Duration::from_millis(ms.min(60_000))),
+                Err(_) => println!("usage: sleep <ms>"),
+            },
+            "tab" => println!("[headless] tab ignored: {rest}"),
+            "bottom" => println!("[headless] bottom ignored: {rest}"),
+            "goto" => match parse_hex_u64(rest) {
+                Some(addr) => {
+                    cursor = Some(addr);
+                    println!("cursor -> 0x{addr:x}");
+                }
+                None => println!("usage: goto 0xADDR"),
+            },
+            "open" => {
+                let path = rest.trim_matches('"');
+                if path.is_empty() {
+                    println!("usage: open <path>");
+                } else {
+                    match load_pe_path(path) {
+                        Ok(pe) => {
+                            let target_path = session.executable_path().unwrap_or(path);
+                            let translation =
+                                address_translation(&pe, &session.modules, Some(target_path));
+                            let entry = apply_address_translation(
+                                translation,
+                                pe.info.image_base + pe.info.entry_point_rva as u64,
+                            );
+                            cursor = Some(entry);
+                            pe_static = Some(pe);
+                            println!("Loaded PE: {path} entry=0x{entry:x}");
+                        }
+                        Err(e) => println!("open failed: {e}"),
+                    }
+                }
+            }
+            "launch" => {
+                let (exe, args) = script::split_quoted_arg(rest);
+                if exe.is_empty() {
+                    println!("usage: launch <exe> [args...]");
+                } else {
+                    let _ = session.stop();
+                    match DebugSession::launch(&exe, &args, None) {
+                        Ok(new_session) => {
+                            pe_static = load_pe_path(&exe).ok();
+                            exe_path = exe;
+                            cursor = None;
+                            applied_guards.clear();
+                            threat_patches.clear();
+                            session = new_session;
+                            println!(
+                                "rdbg live console attached PID={} TID={} (type 'help')",
+                                session.pid, session.active_tid
+                            );
+                        }
+                        Err(e) => {
+                            println!("launch failed: {e}");
+                            break;
+                        }
+                    }
+                }
+            }
+            "attach" => match rest.parse::<u32>() {
+                Ok(pid) => {
+                    let _ = session.detach();
+                    match DebugSession::attach(pid) {
+                        Ok(new_session) => {
+                            let path = new_session.executable_path().map(str::to_string);
+                            pe_static = path.as_deref().and_then(|p| load_pe_path(p).ok());
+                            exe_path = path.unwrap_or_default();
+                            cursor = None;
+                            applied_guards.clear();
+                            threat_patches.clear();
+                            session = new_session;
+                            println!(
+                                "rdbg live console attached PID={} TID={} (type 'help')",
+                                session.pid, session.active_tid
+                            );
+                        }
+                        Err(e) => {
+                            println!("attach failed: {e}");
+                            break;
+                        }
+                    }
+                }
+                Err(_) => println!("usage: attach <pid>"),
+            },
+            "plugin" | "script" => match script::resolve_rdbg_body(head, rest) {
+                Ok((name, body)) => {
+                    println!("[{head}] {name}");
+                    for raw in body.lines().rev() {
+                        let cmd = raw.trim();
+                        if !cmd.is_empty() && !cmd.starts_with('#') && !cmd.starts_with("//") {
+                            pending.push(cmd.to_string());
+                        }
+                    }
+                }
+                Err(e) => println!("{e}"),
+            },
+            "mcp" => {
+                let (tool, args_text) = rest
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((rest, "{}"));
+                let tool = tool.trim();
+                if tool.is_empty() {
+                    println!("usage: mcp <tool> [json args]");
+                    continue;
+                }
+                let args: serde_json::Value = if args_text.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    match serde_json::from_str(args_text.trim()) {
+                        Ok(value) => value,
+                        Err(e) => {
+                            println!("bad mcp args: {e}");
+                            continue;
+                        }
+                    }
+                };
+                let mut guard = mcp_state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.session = Some(session);
+                let value = rdbg_mcp::call_tool(&mut guard, tool, &args);
+                session = match guard.session.take() {
+                    Some(s) => s,
+                    None => {
+                        print_mcp_value(&value, "mcp error");
+                        println!("(session closed)");
+                        break;
+                    }
+                };
+                let is_error = value["isError"].as_bool().unwrap_or(false);
+                let text = value["content"][0]["text"].as_str().unwrap_or("");
+                for output_line in text.lines().take(120) {
+                    println!("{output_line}");
+                }
+                println!("mcp {tool}: {}", if is_error { "error" } else { "ok" });
+            }
+            "settings" => match rest.trim().to_ascii_lowercase().as_str() {
+                "fonts" => {
+                    let (_, text) = call_mcp_simple(
+                        mcp_state.as_ref(),
+                        "debug_fonts",
+                        serde_json::json!({ "action": "get" }),
+                    );
+                    println!("{text}");
+                }
+                "shortcuts" => {
+                    let (_, text) = call_mcp_simple(
+                        mcp_state.as_ref(),
+                        "debug_shortcuts",
+                        serde_json::json!({ "action": "get" }),
+                    );
+                    println!("{text}");
+                }
+                other => println!(
+                    "[headless] settings: '{other}' is GUI-only; edit settings.json or use 'font'/'shortcut'"
+                ),
+            },
+            "minidump" => {
+                let out = parts.get(1).copied().unwrap_or("rdbg_dump.dmp");
+                println!("{:?}", session.save_minidump(Path::new(out), false));
+            }
+            "info" => match pe_static.as_ref() {
+                Some(pe) => cmd_info(pe),
+                None => println!("no PE loaded"),
+            },
+            "sections" => match pe_static.as_ref() {
+                Some(pe) => cmd_sections(pe),
+                None => println!("no PE loaded"),
+            },
+            "imports" => match pe_static.as_ref() {
+                Some(pe) => cmd_imports(pe),
+                None => println!("no PE loaded"),
+            },
+            "exports" => match pe_static.as_ref() {
+                Some(pe) => cmd_exports(pe),
+                None => println!("no PE loaded"),
+            },
+            "strings" => {
+                let min_len = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
+                match pe_static.as_ref() {
+                    Some(pe) => cmd_strings(pe, min_len),
+                    None => println!("no PE loaded"),
+                }
+            },
+            "iocs" => match pe_static.as_ref() {
+                Some(pe) => cmd_iocs(pe),
+                None => {
+                    let mem = session.memory();
+                    for i in scan_live_iocs(&mem, &session.regions, 262_144) {
+                        println!("[{:?}] {}", i.kind, i.value);
+                    }
+                }
+            },
+            "functions" => match pe_static.as_ref() {
+                Some(pe) => {
+                    let target_path = session.executable_path().unwrap_or(exe_path.as_str());
+                    let translation =
+                        address_translation(pe, &session.modules, Some(target_path));
+                    let functions = discover_pe_functions(pe);
+                    for f in &functions {
+                        let addr = apply_address_translation(translation, f.address);
+                        println!(
+                            "0x{addr:016x} {:<40} {:<8} size=0x{:x}",
+                            f.name, f.kind, f.size
+                        );
+                    }
+                    println!("{} functions listed", functions.len());
+                }
+                None => println!("no PE loaded"),
+            },
+            "seh" => match seh_candidates(&session) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("SEH scan failed: {e}"),
+            },
+            "cfg" => {
+                let addr = parts
+                    .get(1)
+                    .and_then(|s| parse_hex_u64(s))
+                    .or(cursor)
+                    .or_else(|| session.registers().ok().map(|r| r.rip))
+                    .unwrap_or(0);
+                let mem = session.memory();
+                match build_cfg(&mem, live_arch(pe_static.as_ref()), addr, 2048) {
+                    Ok(cfg) => {
+                        let edges: usize = cfg.blocks.values().map(|b| b.edges.len()).sum();
+                        println!("CFG at 0x{addr:x}: {} blocks, {edges} edges", cfg.blocks.len());
+                    }
+                    Err(e) => println!("CFG at 0x{addr:x} failed: {e}"),
+                }
+            },
+            "callgraph" => {
+                let addr = parts
+                    .get(1)
+                    .and_then(|s| parse_hex_u64(s))
+                    .or(cursor)
+                    .or_else(|| session.registers().ok().map(|r| r.rip))
+                    .unwrap_or(0);
+                let mem = session.memory();
+                match disassemble_from(&mem, live_arch(pe_static.as_ref()), addr, 4096, 256) {
+                    Ok(insns) => {
+                        let graph = build_call_graph(&insns, &[(addr, format!("sub_{addr:x}"))]);
+                        for n in graph.nodes.values() {
+                            println!(
+                                "0x{:x} {} callers=[{}] callees=[{}]",
+                                n.address,
+                                n.name,
+                                n.callers
+                                    .iter()
+                                    .map(|a| format!("0x{a:x}"))
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                                n.callees
+                                    .iter()
+                                    .map(|a| format!("0x{a:x}"))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            );
+                        }
+                    }
+                    Err(e) => println!("callgraph at 0x{addr:x} failed: {e}"),
+                }
+            },
+            "refs" | "references" => {
+                let addr = parts
+                    .get(1)
+                    .and_then(|s| parse_hex_u64(s))
+                    .or(cursor)
+                    .or_else(|| session.registers().ok().map(|r| r.rip))
+                    .unwrap_or(0);
+                let mem = session.memory();
+                match disassemble_from(&mem, live_arch(pe_static.as_ref()), addr, 4096, 400)
+                    .map(|insns| collect_xrefs(&insns))
+                {
+                    Ok(xrefs) => {
+                        for x in &xrefs {
+                            println!("{:?} 0x{:x} -> 0x{:x}", x.kind, x.from, x.to);
+                        }
+                        println!("{} references collected at 0x{addr:x}", xrefs.len());
+                    }
+                    Err(e) => println!("refs at 0x{addr:x} failed: {e}"),
+                }
+            },
+            "write" => match (cursor, parse_hex_bytes(rest)) {
+                (Some(addr), Ok(bytes)) => match session.write_memory_patch(addr, &bytes) {
+                    Ok(n) => println!("wrote {n} bytes at 0x{addr:x}"),
+                    Err(e) => println!("write failed: {e}"),
+                },
+                (None, _) => println!("write needs a cursor (use goto first)"),
+                (_, Err(_)) => println!("usage: write <hex bytes>"),
+            },
+            "patch1337" => {
+                if parts.len() < 4 {
+                    println!("usage: patch1337 <pe_path> <patch.1337> <out_path>");
+                    continue;
+                }
+                let args = serde_json::json!({
+                    "pe_path": parts[1],
+                    "patch_path": parts[2],
+                    "out_path": parts[3],
+                });
+                let (is_error, text) = call_mcp_simple(
+                    mcp_state.as_ref(),
+                    "patch_apply_1337",
+                    args,
+                );
+                if is_error {
+                    println!("patch1337 failed: {text}");
+                } else {
+                    for output_line in text.lines().take(40) {
+                        println!("{output_line}");
+                    }
+                }
+            }
             "c" | "continue" => println!("{:?}", session.continue_run()),
             "breaknow" | "break" => println!("{:?}", session.break_now()),
             "si" | "step-into" => println!("{:?}", session.step_into()),
@@ -339,7 +674,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                                 .and_then(|n| n.to_str())
                                 .unwrap_or(declared)
                                 .to_string();
-                            let local = Path::new(exe_path)
+                            let local = Path::new(&exe_path)
                                 .parent()
                                 .map(|dir| dir.join(&display))
                                 .filter(|path| path.is_file());
@@ -540,10 +875,18 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     None => println!("usage: patch [list|import <file>|export <file>|revert [index]|redo [index]]"),
                 }
             }
-            "hex" => {
-                let expr = parts.get(1).copied().unwrap_or("rip");
-                if let Ok(addr) = session.eval(expr) {
-                    if let Ok(data) = session.memory().read_exact(addr, 128) {
+            "hex" | "mem" => {
+                let addr = match parts.get(1).copied() {
+                    Some(expr) => session.eval(expr).ok(),
+                    None => cursor.or_else(|| session.eval("rip").ok()),
+                };
+                let len = parts
+                    .get(2)
+                    .and_then(|s| s.parse::<usize>().ok().or_else(|| parse_hex_u64(s).map(|v| v as usize)))
+                    .unwrap_or(128)
+                    .clamp(16, 4096);
+                if let Some(addr) = addr {
+                    if let Ok(data) = session.memory().read_exact(addr, len) {
                         print_hex_dump(addr, &data);
                     }
                 }
@@ -552,6 +895,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 let addr = parts
                     .get(1)
                     .and_then(|s| session.eval(s).ok())
+                    .or(cursor)
                     .or_else(|| session.registers().ok().map(|r| r.rip))
                     .unwrap_or(0);
                 let mem = session.memory();
@@ -565,16 +909,18 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 let addr = parts
                     .get(1)
                     .and_then(|s| session.eval(s).ok())
+                    .or(cursor)
                     .or_else(|| session.registers().ok().map(|r| r.rip))
                     .unwrap_or(0);
                 let mem = session.memory();
+                let target_path = session.executable_path().unwrap_or(exe_path.as_str());
                 let name = pe_static.as_ref().and_then(|pe| {
-                    resolve_function_name(pe, &session.modules, Some(exe_path), addr)
+                    resolve_function_name(pe, &session.modules, Some(target_path), addr)
                 });
-                let arch = pe_static.as_ref().map(|pe| pe.info.arch).unwrap_or(Arch::X64);
+                let arch = live_arch(pe_static.as_ref());
                 let symbols = pe_static
                     .as_ref()
-                    .map(|pe| known_pe_symbols(pe, &session.modules, Some(exe_path)))
+                    .map(|pe| known_pe_symbols(pe, &session.modules, Some(target_path)))
                     .unwrap_or_default();
                 match decompile_pseudocode_with_symbols(
                     &mem,
@@ -765,10 +1111,70 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     println!("[{}] 0x{:016x} {}", f.kind, f.address, f.detail);
                 }
             }
-            "threats" => {
-                let mem = session.memory();
-                for c in scan_memory_threats(&mem, &session.regions) {
-                    println!("0x{:016x} size=0x{:x} rwx={} {}", c.address, c.size, c.rwx, c.reason);
+            "threats" => match parts.get(1).copied().unwrap_or("list") {
+                "apply" => {
+                    let addr = parts.get(2).copied().and_then(|s| {
+                        if s == "cursor" {
+                            cursor
+                        } else {
+                            parse_hex_u64(s).or_else(|| session.eval(s).ok())
+                        }
+                    });
+                    let data = parts.get(3..).map(|p| p.join(" ")).unwrap_or_default();
+                    match (addr, parse_hex_bytes(&data)) {
+                        (Some(addr), Ok(bytes)) => {
+                            match apply_reversible_threat_patch(
+                                session.process_handle(),
+                                addr,
+                                &bytes,
+                            ) {
+                                Ok(patch) => {
+                                    let len = patch.patched.len();
+                                    threat_patches.push(patch);
+                                    println!(
+                                        "Applied reversible threat patch at 0x{addr:x} ({len} bytes)"
+                                    );
+                                }
+                                Err(e) => println!("threats apply failed: {e}"),
+                            }
+                        }
+                        _ => println!("usage: threats apply <addr> <hex>"),
+                    }
+                }
+                "revert" => match parts.get(2).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(index) => match threat_patches.get(index).cloned() {
+                        Some(patch) => match revert_threat_patch(session.process_handle(), &patch) {
+                            Ok(()) => {
+                                threat_patches.remove(index);
+                                println!(
+                                    "Reverted threat patch #{index} at 0x{:x}",
+                                    patch.address
+                                );
+                            }
+                            Err(e) => println!("threats revert failed: {e}"),
+                        },
+                        None => println!("threat patch index out of range: {index}"),
+                    },
+                    None => {
+                        let mut reverted = 0usize;
+                        while let Some(patch) = threat_patches.pop() {
+                            match revert_threat_patch(session.process_handle(), &patch) {
+                                Ok(()) => reverted += 1,
+                                Err(e) => {
+                                    threat_patches.push(patch);
+                                    println!("threats revert failed: {e}");
+                                    break;
+                                }
+                            }
+                        }
+                        println!("Reverted {reverted} threat patches");
+                    }
+                },
+                _ => {
+                    let mem = session.memory();
+                    for c in scan_memory_threats(&mem, &session.regions) {
+                        println!("0x{:016x} size=0x{:x} rwx={} {}", c.address, c.size, c.rwx, c.reason);
+                    }
                 }
             }
             "iocs-live" => {
@@ -795,30 +1201,30 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 println!("{:?}", session.save_minidump(Path::new(out), false));
             }
             "search" => {
-                run_live_search(&session, &parts[1..]);
+                run_live_search(&session, &parts[1..], cursor);
             }
-            "e" => {
-                if let Some(arg) = parts.get(1) {
-                    match *arg {
-                        "dbg.trace=true" => session.trace.enabled = true,
-                        "dbg.trace=false" => session.trace.enabled = false,
-                        "dbg.cov=true" => session.coverage.recording = true,
-                        "dbg.cov=false" => session.coverage.recording = false,
-                        "dbg.dll=true" => session.break_on_dll_load = true,
-                        "dbg.dll=false" => session.break_on_dll_load = false,
-                        _ => println!("unknown config: {arg}"),
-                    }
-                }
-            }
+            "e" | "eval" => match parts.get(1).copied() {
+                Some("dbg.trace=true") => session.trace.enabled = true,
+                Some("dbg.trace=false") => session.trace.enabled = false,
+                Some("dbg.cov=true") => session.coverage.recording = true,
+                Some("dbg.cov=false") => session.coverage.recording = false,
+                Some("dbg.dll=true") => session.break_on_dll_load = true,
+                Some("dbg.dll=false") => session.break_on_dll_load = false,
+                Some(_) => match session.eval(rest) {
+                    Ok(value) => println!("0x{value:x} ({value})"),
+                    Err(e) => println!("eval failed: {e}"),
+                },
+                None => println!("usage: eval <expr>"),
+            },
             other => println!("unknown command: {other}"),
         }
     }
 }
 
-fn run_live_search(session: &DebugSession, args: &[&str]) {
+fn run_live_search(session: &DebugSession, args: &[&str], cursor: Option<u64>) {
     let mem = session.memory();
     let Some(mode) = args.first().copied() else {
-        println!("usage: search <ascii|wide|hex|asm|rop|val|magic> <query>");
+        println!("usage: search <ascii|wide|hex|asm|rop|val|coderefs|magic> <query>");
         return;
     };
     let query = args.get(1..).map(|s| s.join(" ")).unwrap_or_default();
@@ -872,6 +1278,20 @@ fn run_live_search(session: &DebugSession, args: &[&str]) {
                 for h in hits.iter().take(25) {
                     println!("0x{:016x}: {}", h.address, h.detail);
                 }
+            }
+        }
+        "coderefs" | "refs" => {
+            let target = parse_hex_u64(&query).or(cursor);
+            match target {
+                Some(target) => match search_code_refs_in_source(&mem, Arch::X64, target) {
+                    Ok(hits) => {
+                        for h in hits.iter().take(25) {
+                            println!("0x{:x} -> 0x{:x} ({:?})", h.from, h.to, h.kind);
+                        }
+                    }
+                    Err(e) => println!("coderefs failed: {e}"),
+                },
+                None => println!("usage: search coderefs <addr> (or use goto first)"),
             }
         }
         _ => println!("unknown search mode: {mode}"),
@@ -1008,19 +1428,60 @@ fn run_live_bookmark(session: &DebugSession, args: &[&str]) {
     }
 }
 
+fn live_arch(pe: Option<&PeImage>) -> Arch {
+    pe.map(|p| p.info.arch).unwrap_or(Arch::X64)
+}
+
+fn load_pe_path(path: &str) -> std::result::Result<PeImage, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    PeImage::parse(bytes).map_err(|e| e.to_string())
+}
+
+fn call_mcp_simple(
+    state: &Mutex<McpEngineState>,
+    tool: &str,
+    args: serde_json::Value,
+) -> (bool, String) {
+    let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+    let value = rdbg_mcp::call_tool(&mut guard, tool, &args);
+    let is_error = value["isError"].as_bool().unwrap_or(false);
+    let text = value["content"][0]["text"].as_str().unwrap_or("").to_string();
+    (is_error, text)
+}
+
+fn print_mcp_value(value: &serde_json::Value, error_prefix: &str) {
+    let is_error = value["isError"].as_bool().unwrap_or(false);
+    let text = value["content"][0]["text"].as_str().unwrap_or("");
+    if is_error {
+        println!("{error_prefix}: {text}");
+    } else {
+        println!("{text}");
+    }
+}
+
+fn console_help_lines() -> Vec<&'static str> {
+    vec![
+        "Execution: c, breaknow, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop",
+        "Views:     regs [frame], stack, callstack, modules, threads, maps, hex [addr] [len], disasm [addr] [count], decompile [addr], symbols, pdb [auto|file], functions, seh, cfg, callgraph, refs, eval <expr>",
+        "Static:    open <path>, info, sections, imports, exports, strings [len], iocs, patch1337 <pe> <patch.1337> <out>",
+        "Session:   launch <exe> [args], attach <pid>, goto 0xADDR, tab <name>, bottom <panel>, clear, cmd <command>, mcp <tool> [json], plugin <name> [action], script <name> [action], settings [fonts|shortcuts]",
+        "Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>",
+        "Modules:   loadlib <dll_path>, freelib <module>",
+        "Breakpoints: bp <addr|module!api>, bph <addr|module!api> [slot] [size], bpm <addr|module!api> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>",
+        "Hooks:     hook <addr|module!api> [name] | hook list | hook remove <addr|module!api|name> | hook clear, addr <addr|module!api>",
+        "Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]",
+        "Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR",
+        "Shortcuts: shortcut [list | set <action> <keys> | reset] | font [ui mono [ui_family mono_family]]",
+        "Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|coderefs|magic> <q>, write <hex bytes>",
+        "Security:  guards, guards-revert, inj, threats [list|apply <addr> <hex>|revert [i]], iocs-live, msgbox, input, dump|minidump [file]",
+        "Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false, eval <expr>",
+    ]
+}
+
 fn print_console_help() {
-    println!("Execution: c, breaknow, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
-    println!("Views:     regs [frame], stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
-    println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
-    println!("Modules:   loadlib <dll_path>, freelib <module>");
-    println!("Breakpoints: bp <addr|module!api>, bph <addr|module!api> [slot] [size], bpm <addr|module!api> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
-    println!("Hooks:     hook <addr|module!api> [name] | hook list | hook remove <addr|module!api|name> | hook clear, addr <addr|module!api>");
-    println!("Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]");
-    println!("Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR");
-    println!("Shortcuts: shortcut [list | set <action> <keys> | reset]");
-    println!("Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|magic> <q>");
-    println!("Security:  guards, guards-revert, inj, threats, iocs-live, msgbox, input, dump [file]");
-    println!("Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false");
+    for line in console_help_lines() {
+        println!("{line}");
+    }
 }
 
 fn cmd_info(pe: &PeImage) {
@@ -1279,6 +1740,56 @@ mod tests {
         cmd_disasm(&pe, pe.info.image_base + pe.info.entry_point_rva as u64, 4);
         cmd_disasm(&pe, pe.info.image_base + pe.info.entry_point_rva as u64, 0);
         cmd_rop(&pe, 3);
+    }
+
+    #[test]
+    fn console_help_lists_console_parity_commands() {
+        let help = console_help_lines().join("\n");
+        for cmd in [
+            "open",
+            "launch",
+            "attach",
+            "goto",
+            "tab",
+            "bottom",
+            "clear",
+            "cmd",
+            "mcp",
+            "plugin",
+            "script",
+            "settings",
+            "info",
+            "sections",
+            "imports",
+            "exports",
+            "strings",
+            "iocs",
+            "functions",
+            "seh",
+            "cfg",
+            "callgraph",
+            "refs",
+            "write",
+            "eval",
+            "coderefs",
+            "threats",
+            "patch1337",
+        ] {
+            assert!(help.contains(cmd), "missing help entry: {cmd}");
+        }
+    }
+
+    #[test]
+    fn load_pe_path_reads_file_and_reports_missing() {
+        let dir = std::env::temp_dir().join(format!("rdbg_cli_pe_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("mini.exe");
+        fs::write(&path, build_minimal_pe64()).expect("write pe");
+        let pe = load_pe_path(&path.to_string_lossy()).expect("parse pe");
+        assert_eq!(pe.info.entry_point_rva, 0x1000);
+        let missing = dir.join("missing.exe");
+        assert!(load_pe_path(&missing.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
