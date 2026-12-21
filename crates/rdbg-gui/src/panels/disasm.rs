@@ -286,9 +286,25 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         if let Some(color) = fill {
                             frame = frame.fill(color);
                         }
+                        let text = settings::format_disasm_text(&line.text, settings_ref);
                         frame.show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.set_min_height(row_h - 2.0);
+                            let row_resp = ui.interact(
+                                ui.max_rect(),
+                                ui.id().with(("disasm_row_ctx", line.address)),
+                                egui::Sense::click(),
+                            );
+                            if row_resp.clicked() {
+                                nav = Some(line.address);
+                            }
+                            row_resp.context_menu(|ui| {
+                                if let Some(action) =
+                                    disasm_row_context_menu(ui, line, &text, &copy_ctx)
+                                {
+                                    row_action = Some(action);
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 let (sel_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(3.0, row_h - 4.0),
@@ -325,7 +341,6 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 } else {
                                     theme::orange()
                                 };
-                                let text = settings::format_disasm_text(&line.text, settings_ref);
                                 if settings_ref.disassembler.show_address {
                                     let addr_resp = ui.add(
                                         egui::Label::new(
@@ -399,14 +414,22 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     } else {
                                         (format!("-> 0x{dst:x}"), theme::green())
                                     };
-                                    if ui
-                                        .small_button(
+                                    let target_resp = ui.add(
+                                        egui::Button::new(
                                             egui::RichText::new(label).monospace().color(btn_color),
                                         )
-                                        .clicked()
-                                    {
+                                        .small(),
+                                    );
+                                    if target_resp.clicked() {
                                         nav = Some(dst);
                                     }
+                                    target_resp.context_menu(|ui| {
+                                        if let Some(action) =
+                                            disasm_row_context_menu(ui, line, &text, &copy_ctx)
+                                        {
+                                            row_action = Some(action);
+                                        }
+                                    });
                                 }
                             });
                         });

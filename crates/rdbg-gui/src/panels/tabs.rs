@@ -237,8 +237,6 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             state.scroll_to_cursor = false;
         }
         let mut nav: Option<Address> = None;
-        let mut goto_disasm: Option<Address> = None;
-        let mut hex_edit_req: Option<(Address, String)> = None;
         let mut bp_action: Option<RowMenuAction> = None;
         egui::ScrollArea::both()
             .id_salt("hex_main")
@@ -297,6 +295,24 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                             frame.show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.set_min_height(row_h - 2.0);
+                                let row_resp = ui.interact(
+                                    ui.max_rect(),
+                                    ui.id().with(("hex_row_ctx", row_addr)),
+                                    egui::Sense::click(),
+                                );
+                                if row_resp.clicked() {
+                                    nav = Some(row_addr);
+                                }
+                                row_resp.context_menu(|ui| {
+                                    if let Some(action) = hex_row_context_menu(
+                                        ui,
+                                        row_addr,
+                                        &hex_compact,
+                                        &ascii,
+                                    ) {
+                                        bp_action = Some(action);
+                                    }
+                                });
                                 ui.horizontal(|ui| {
                                     let addr_resp = ui.add(
                                         egui::Label::new(
@@ -317,48 +333,13 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         );
                                     }
                                     addr_resp.context_menu(|ui| {
-                                        if ui.button("Copy address").clicked() {
-                                            ui.ctx().copy_text(format!("0x{row_addr:x}"));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Copy hex bytes").clicked() {
-                                            ui.ctx().copy_text(format_copy_bytes(&hex_compact));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Copy ASCII").clicked() {
-                                            ui.ctx().copy_text(ascii.clone());
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Set RIP here").clicked() {
-                                            bp_action = Some(RowMenuAction::SetRip(row_addr));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Run to here (F4)").clicked() {
-                                            bp_action = Some(RowMenuAction::RunToCursor(row_addr));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Add to Watch").clicked() {
-                                            bp_action = Some(RowMenuAction::AddWatch(row_addr));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Add / edit bookmark").clicked() {
-                                            bp_action = Some(RowMenuAction::Bookmark(row_addr));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Edit bytes...").clicked() {
-                                            hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
-                                            ui.close_menu();
-                                        }
-                                        ui.menu_button("Breakpoints", |ui| {
-                                            if let Some(chosen) = breakpoint_menu_items(ui, row_addr) {
-                                                bp_action = Some(chosen);
-                                            }
-                                        });
-                                        ui.separator();
-                                        if ui.button("Go to Disassembly").clicked() {
-                                            goto_disasm = Some(row_addr);
-                                            ui.close_menu();
+                                        if let Some(action) = hex_row_context_menu(
+                                            ui,
+                                            row_addr,
+                                            &hex_compact,
+                                            &ascii,
+                                        ) {
+                                            bp_action = Some(action);
                                         }
                                     });
                                     let hex_widget = if state.hex_diff.is_empty() {
@@ -380,10 +361,23 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     };
                                     let hex_resp = ui.add(hex_widget.sense(egui::Sense::click()));
                                     if hex_resp.double_clicked() {
-                                        hex_edit_req = Some((row_addr, format_copy_bytes(&hex_compact)));
+                                        bp_action = Some(RowMenuAction::HexEdit(
+                                            row_addr,
+                                            format_copy_bytes(&hex_compact),
+                                        ));
                                     } else if hex_resp.clicked() {
                                         nav = Some(row_addr);
                                     }
+                                    hex_resp.context_menu(|ui| {
+                                        if let Some(action) = hex_row_context_menu(
+                                            ui,
+                                            row_addr,
+                                            &hex_compact,
+                                            &ascii,
+                                        ) {
+                                            bp_action = Some(action);
+                                        }
+                                    });
                                     ui.label(
                                         egui::RichText::new(format!("|{ascii:<16}|"))
                                             .monospace()
@@ -401,14 +395,6 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         if let Some(dst) = nav {
             state.cursor_addr = dst;
             state.hex_addr_input = format!("0x{dst:x}");
-        }
-        if let Some(dst) = goto_disasm {
-            navigate_to(state, dst);
-            state.center_tab = CenterTab::Disassembly;
-            state.main_open = true;
-        }
-        if let Some(req) = hex_edit_req {
-            state.hex_edit = Some(req);
         }
         if let Some(action) = bp_action {
             apply_row_action(state, action);

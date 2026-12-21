@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowMenuAction {
     Navigate(Address),
     Assemble(Address),
@@ -19,6 +19,8 @@ pub(crate) enum RowMenuAction {
     SetRip(Address),
     RunToCursor(Address),
     AddWatch(Address),
+    HexEdit(Address, String),
+    GotoDisasm(Address),
 }
 
 pub(crate) fn format_copy_bytes(hex: &str) -> String {
@@ -296,6 +298,12 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
                 sess.run_to_cursor(addr)
             });
         }
+        RowMenuAction::HexEdit(addr, hex) => state.hex_edit = Some((addr, hex)),
+        RowMenuAction::GotoDisasm(addr) => {
+            navigate_to(state, addr);
+            state.center_tab = CenterTab::Disassembly;
+            state.main_open = true;
+        }
         RowMenuAction::AddWatch(addr) => {
             let expression = format!("[0x{addr:x}]");
             let message = {
@@ -491,6 +499,60 @@ pub(crate) fn disasm_row_context_menu(
             action = Some(RowMenuAction::Navigate(target));
             ui.close_menu();
         }
+    }
+    action
+}
+
+pub(crate) fn hex_row_context_menu(
+    ui: &mut egui::Ui,
+    row_addr: Address,
+    hex_compact: &str,
+    ascii: &str,
+) -> Option<RowMenuAction> {
+    let mut action = None;
+    let hex_bytes = format_copy_bytes(hex_compact);
+    if ui.button("Copy address").clicked() {
+        ui.ctx().copy_text(format!("0x{row_addr:x}"));
+        ui.close_menu();
+    }
+    if ui.button("Copy hex bytes").clicked() {
+        ui.ctx().copy_text(hex_bytes.clone());
+        ui.close_menu();
+    }
+    if ui.button("Copy ASCII").clicked() {
+        ui.ctx().copy_text(ascii.to_string());
+        ui.close_menu();
+    }
+    ui.separator();
+    if ui.button("Set RIP here").clicked() {
+        action = Some(RowMenuAction::SetRip(row_addr));
+        ui.close_menu();
+    }
+    if ui.button("Run to here (F4)").clicked() {
+        action = Some(RowMenuAction::RunToCursor(row_addr));
+        ui.close_menu();
+    }
+    if ui.button("Add to Watch").clicked() {
+        action = Some(RowMenuAction::AddWatch(row_addr));
+        ui.close_menu();
+    }
+    if ui.button("Add / edit bookmark").clicked() {
+        action = Some(RowMenuAction::Bookmark(row_addr));
+        ui.close_menu();
+    }
+    if ui.button("Edit bytes...").clicked() {
+        action = Some(RowMenuAction::HexEdit(row_addr, hex_bytes));
+        ui.close_menu();
+    }
+    ui.menu_button("Breakpoints", |ui| {
+        if let Some(chosen) = breakpoint_menu_items(ui, row_addr) {
+            action = Some(chosen);
+        }
+    });
+    ui.separator();
+    if ui.button("Go to Disassembly").clicked() {
+        action = Some(RowMenuAction::GotoDisasm(row_addr));
+        ui.close_menu();
     }
     action
 }

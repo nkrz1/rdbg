@@ -567,6 +567,21 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                         frame.show(ui, |ui| {
                             ui.set_min_width(content_w);
                             ui.set_min_height(row_h - 2.0);
+                            let row_resp = ui.interact(
+                                ui.max_rect(),
+                                ui.id().with(("cpu_row_ctx", line.address)),
+                                egui::Sense::click(),
+                            );
+                            if row_resp.clicked() {
+                                nav = Some(line.address);
+                            }
+                            row_resp.context_menu(|ui| {
+                                if let Some(action) =
+                                    disasm_row_context_menu(ui, line, &formatted, &copy_ctx)
+                                {
+                                    row_action = Some(action);
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 let (sel_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(3.0, row_h - 4.0),
