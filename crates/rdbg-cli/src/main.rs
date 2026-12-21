@@ -21,7 +21,7 @@ use rdbg_pe::{
 };
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
-    coverage_action, resolve_address_token, snapshot_action,
+    coverage_action, hook_parts, resolve_address_lines, resolve_address_token, snapshot_action,
     export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
     format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
@@ -658,6 +658,14 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     Err(e) => println!("{e}"),
                 }
             }
+            "hook" => match hook_parts(&mut session, &parts[1..]) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
+            "addr" | "resolve" => match resolve_address_lines(&session, parts.get(1).copied()) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
             "bindiff" => match (parts.get(1), parts.get(2)) {
                 (Some(path_a), Some(path_b)) => match rdbg_mcp::diff_pe_files(path_a, path_b) {
                     Ok(diff) => {
@@ -1006,6 +1014,7 @@ fn print_console_help() {
     println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
     println!("Modules:   loadlib <dll_path>, freelib <module>");
     println!("Breakpoints: bp <addr|module!api>, bph <addr|module!api> [slot] [size], bpm <addr|module!api> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
+    println!("Hooks:     hook <addr|module!api> [name] | hook list | hook remove <addr|module!api|name> | hook clear, addr <addr|module!api>");
     println!("Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]");
     println!("Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR");
     println!("Shortcuts: shortcut [list | set <action> <keys> | reset]");

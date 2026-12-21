@@ -1126,7 +1126,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "events [list|clear|<kind>] [text] | diagnostics [same]",
                     "notify <text> | notify push <level> <text> | notify list | notify clear",
-                    "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | bindiff <other_pe>",
+                    "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | hook <addr|module!api> [name]|list|remove|clear | addr <addr|module!api> | bindiff <other_pe>",
                     "font [ui_size mono_size [ui_family mono_family]] | settings [fonts|shortcuts|theme| ...]",
                     "shortcut [list | set <action> <keys> | reset] | bookmark [list|<addr> [color] [text]|remove <addr>|clear]",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",

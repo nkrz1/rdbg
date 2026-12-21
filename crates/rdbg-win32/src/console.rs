@@ -11,7 +11,7 @@ use crate::commands::{parse_coverage_action, parse_trace_action};
 use crate::guards::{
     apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
 };
-use crate::session::{ApiCall, CallstackFrame, DebugSession, WatchEntry};
+use crate::session::{ApiCall, ApiHook, CallstackFrame, DebugSession, WatchEntry};
 
 pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
     frames
@@ -375,6 +375,124 @@ pub fn format_api_calls(calls: &[ApiCall]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+pub fn format_hooks(hooks: &[ApiHook]) -> Vec<String> {
+    if hooks.is_empty() {
+        return vec![String::from("(no hooks)")];
+    }
+    hooks
+        .iter()
+        .map(|hook| {
+            format!(
+                "0x{:x} {} ({})",
+                hook.address,
+                hook.name,
+                if hook.auto { "api-trace" } else { "hook" }
+            )
+        })
+        .collect()
+}
+
+fn is_hook_action(token: &str) -> bool {
+    matches!(
+        token,
+        "add" | "remove" | "rm" | "del" | "delete" | "list" | "clear" | "resolve" | "addr"
+    )
+}
+
+pub fn parse_hook_args(parts: &[&str]) -> (String, Option<String>, Option<String>) {
+    let Some(first) = parts.first().copied().filter(|part| !part.is_empty()) else {
+        return (String::from("list"), None, None);
+    };
+    if is_hook_action(first) {
+        let name = (parts.len() > 2).then(|| parts[2..].join(" "));
+        (
+            first.to_string(),
+            parts.get(1).copied().map(String::from),
+            name,
+        )
+    } else {
+        let name = (parts.len() > 1).then(|| parts[1..].join(" "));
+        (String::from("add"), Some(first.to_string()), name)
+    }
+}
+
+pub fn resolve_address_lines(
+    sess: &DebugSession,
+    target: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    let Some(target) = target.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(String::from("usage: addr <addr|module!api>"));
+    };
+    let addr = resolve_address_token(&sess.modules, target)?;
+    Ok(vec![format!("{target} = 0x{addr:x}")])
+}
+
+fn resolve_hook_address(sess: &DebugSession, target: &str) -> std::result::Result<Address, String> {
+    if let Ok(addr) = resolve_address_token(&sess.modules, target) {
+        return Ok(addr);
+    }
+    sess.hooks()
+        .iter()
+        .find(|hook| hook.name.eq_ignore_ascii_case(target))
+        .map(|hook| hook.address)
+        .ok_or_else(|| format!("no hook or address: {target}"))
+}
+
+pub fn hook_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+    target: Option<&str>,
+    name: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    let action = action.map(str::trim).filter(|value| !value.is_empty());
+    let target = target.map(str::trim).filter(|value| !value.is_empty());
+    let (action, target) = match (action, target) {
+        (Some(act), Some(tgt)) if is_hook_action(act) => (act, Some(tgt)),
+        (Some(act), Some(_)) => return Err(format!("unknown hook action: {act}")),
+        (Some(act), None) if is_hook_action(act) => (act, None),
+        (Some(value), None) => ("add", Some(value)),
+        (None, tgt) => (if tgt.is_some() { "add" } else { "list" }, tgt),
+    };
+    match action {
+        "list" => Ok(format_hooks(sess.hooks())),
+        "clear" => {
+            let removed = sess.clear_hooks();
+            Ok(vec![format!("{removed} hooks removed")])
+        }
+        "resolve" | "addr" => resolve_address_lines(sess, target),
+        "add" => {
+            let Some(target) = target else {
+                return Err(String::from("usage: hook <addr|module!api> [name]"));
+            };
+            let addr = resolve_address_token(&sess.modules, target)?;
+            let label = name
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| target.to_string());
+            sess.add_hook(addr, label.clone()).map_err(|e| e.to_string())?;
+            Ok(vec![format!("hook {label} at 0x{addr:x}")])
+        }
+        "remove" | "rm" | "del" | "delete" => {
+            let Some(target) = target else {
+                return Err(String::from("usage: hook remove <addr|module!api|name>"));
+            };
+            let addr = resolve_hook_address(sess, target)?;
+            let removed = sess.remove_hook(addr).map_err(|e| e.to_string())?;
+            Ok(vec![format!("hook {removed} at 0x{addr:x} removed")])
+        }
+        other => Err(format!("unknown hook action: {other}")),
+    }
+}
+
+pub fn hook_parts(
+    sess: &mut DebugSession,
+    parts: &[&str],
+) -> std::result::Result<Vec<String>, String> {
+    let (action, target, name) = parse_hook_args(parts);
+    hook_action(sess, Some(&action), target.as_deref(), name.as_deref())
 }
 
 pub fn api_trace_action(

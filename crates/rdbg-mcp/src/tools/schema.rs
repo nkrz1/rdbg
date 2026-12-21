@@ -211,6 +211,14 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "type": "object",
             "properties": { "action": { "type": "string" } }
         })),
+        tool("debug_hook", "Hook any address or module!api API with a traced software breakpoint that logs call arguments and auto-continues, or resolve an API address: add, remove, list, clear, resolve (target: hex address or module!export, optional name)", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "target": { "type": "string" },
+                "name": { "type": "string" }
+            }
+        })),
         tool("debug_fonts", "Get or set GUI font settings (ui_family, mono_family, ui_size 8-32, mono_size 8-32): get, set", json!({
             "type": "object",
             "properties": {
@@ -338,6 +346,7 @@ mod tests {
         "debug_notify",
         "debug_snapshot",
         "debug_api",
+        "debug_hook",
         "debug_fonts",
         "debug_shortcuts",
         "debug_patch",

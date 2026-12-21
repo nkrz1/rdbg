@@ -153,6 +153,13 @@ pub(crate) fn dispatch_runtime(
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             api_trace_action(sess, action).map(|lines| lines.join("\n"))
         }
+        "debug_hook" => {
+            let action = args.get("action").and_then(|v| v.as_str());
+            let target = args.get("target").and_then(|v| v.as_str());
+            let name = args.get("name").and_then(|v| v.as_str());
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            hook_action(sess, action, target, name).map(|lines| lines.join("\n"))
+        }
         "debug_notify" => {
             let action = args
                 .get("action")

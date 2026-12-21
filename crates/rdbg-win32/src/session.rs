@@ -44,6 +44,15 @@ pub struct ApiCall {
     pub args: [u64; 4],
 }
 
+#[derive(Debug, Clone)]
+pub struct ApiHook {
+    pub address: Address,
+    pub name: String,
+    bp_id: u32,
+    owned_bp: bool,
+    pub auto: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ApiGuardKind {
     HideThread,
@@ -137,8 +146,7 @@ pub struct DebugSession {
     pub snapshots: Vec<MemorySnapshot>,
     pub api_calls: Vec<ApiCall>,
     pub api_trace_enabled: bool,
-    api_bp_ids: Vec<u32>,
-    api_watch: Vec<(Address, String)>,
+    api_hooks: Vec<ApiHook>,
     pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub redo_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub debug_strings: Vec<String>,
@@ -216,8 +224,7 @@ impl DebugSession {
             snapshots: Vec::new(),
             api_calls: Vec::new(),
             api_trace_enabled: false,
-            api_bp_ids: Vec::new(),
-            api_watch: Vec::new(),
+            api_hooks: Vec::new(),
             live_patches: Vec::new(),
             redo_patches: Vec::new(),
             debug_strings: Vec::new(),
@@ -540,7 +547,7 @@ impl DebugSession {
 
     pub fn start_api_trace(&mut self) -> Result<usize> {
         if self.api_trace_enabled {
-            return Ok(self.api_watch.len());
+            return Ok(self.api_hooks.iter().filter(|h| h.auto).count());
         }
         let exe_path = self
             .exe_path
@@ -561,7 +568,7 @@ impl DebugSession {
                     continue;
                 }
                 let target = u64::from_le_bytes(raw);
-                if target == 0 || self.api_watch.iter().any(|(a, _)| *a == target) {
+                if target == 0 || self.api_hooks.iter().any(|h| h.address == target) {
                     continue;
                 }
                 if self
@@ -577,8 +584,13 @@ impl DebugSession {
                     .clone()
                     .unwrap_or_else(|| format!("{}!ordinal_{}", module.dll_name, function.ordinal.unwrap_or(0)));
                 if let Ok(id) = self.breakpoints.add_software(self.process, target) {
-                    self.api_bp_ids.push(id);
-                    self.api_watch.push((target, name));
+                    self.api_hooks.push(ApiHook {
+                        address: target,
+                        name,
+                        bp_id: id,
+                        owned_bp: true,
+                        auto: true,
+                    });
                     added += 1;
                 }
             }
@@ -588,18 +600,105 @@ impl DebugSession {
     }
 
     pub fn stop_api_trace(&mut self) -> usize {
-        let removed = self.api_bp_ids.len();
-        let ids: Vec<u32> = self.api_bp_ids.drain(..).collect();
-        self.api_watch.clear();
+        let auto: Vec<ApiHook> = self.api_hooks.iter().filter(|h| h.auto).cloned().collect();
+        self.api_hooks.retain(|h| !h.auto);
         self.api_trace_enabled = false;
-        for id in ids {
-            let _ = self.remove_breakpoint(id);
+        for hook in &auto {
+            if hook.owned_bp {
+                let _ = self.remove_breakpoint(hook.bp_id);
+            }
         }
-        removed
+        auto.len()
+    }
+
+    pub fn hooks(&self) -> &[ApiHook] {
+        &self.api_hooks
+    }
+
+    pub fn add_hook(&mut self, address: Address, name: String) -> Result<()> {
+        if address == 0 {
+            return Err(RdbgError::InvalidAddress(0));
+        }
+        if let Some(existing) = self.api_hooks.iter().find(|h| h.address == address) {
+            return Err(RdbgError::Unsupported(format!(
+                "hook already exists at 0x{:x} ({})",
+                existing.address, existing.name
+            )));
+        }
+        let is_guard = self.api_guards.iter().any(|guard| guard.address == address);
+        let existing_bp = self
+            .breakpoints
+            .list()
+            .iter()
+            .find(|bp| {
+                bp.enabled && bp.address == address && matches!(bp.kind, BreakpointKind::Software)
+            })
+            .map(|bp| bp.id);
+        let (bp_id, owned_bp) = if is_guard {
+            (0, false)
+        } else {
+            match existing_bp {
+                Some(id) => (id, false),
+                None => (self.breakpoints.add_software(self.process, address)?, true),
+            }
+        };
+        self.api_hooks.push(ApiHook {
+            address,
+            name: name.clone(),
+            bp_id,
+            owned_bp,
+            auto: false,
+        });
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            Some(address),
+            None,
+            format!("hook {name} at 0x{address:x}"),
+        );
+        Ok(())
+    }
+
+    pub fn remove_hook(&mut self, address: Address) -> Result<String> {
+        let Some(index) = self.api_hooks.iter().position(|h| h.address == address) else {
+            return Err(RdbgError::Unsupported(format!("no hook at 0x{address:x}")));
+        };
+        let hook = self.api_hooks.remove(index);
+        if hook.owned_bp {
+            let _ = self.remove_breakpoint(hook.bp_id);
+        }
+        if hook.auto && !self.api_hooks.iter().any(|h| h.auto) {
+            self.api_trace_enabled = false;
+        }
+        Ok(hook.name)
+    }
+
+    pub fn clear_hooks(&mut self) -> usize {
+        let hooks: Vec<ApiHook> = self.api_hooks.drain(..).collect();
+        let count = hooks.len();
+        for hook in hooks {
+            if hook.owned_bp {
+                let _ = self.remove_breakpoint(hook.bp_id);
+            }
+        }
+        self.api_trace_enabled = false;
+        count
     }
 
     pub fn clear_api_calls(&mut self) {
         self.api_calls.clear();
+    }
+
+    fn record_api_call(&mut self, tid: u32, name: &str, args: [u64; 4]) {
+        self.api_calls.push(ApiCall {
+            tid,
+            name: name.to_string(),
+            args,
+        });
+        if self.api_calls.len() > 500 {
+            self.api_calls.drain(0..self.api_calls.len() - 500);
+        }
     }
 
     pub fn evaluate_watches(&self) -> Vec<WatchEntry> {
@@ -878,6 +977,8 @@ impl DebugSession {
         let _ = self.resume_pending();
         let _ = self.terminate_and_drain();
         self.breakpoints = BreakpointManager::default();
+        self.api_hooks.clear();
+        self.api_trace_enabled = false;
         self.live_patches.clear();
         self.debug_strings.clear();
         self.coverage = CoverageTracker::default();
@@ -1478,20 +1579,13 @@ impl DebugSession {
                         let condition = bp.condition.clone();
                         let original_byte = bp.original_byte;
                         let api_name = self
-                            .api_watch
+                            .api_hooks
                             .iter()
-                            .find(|(a, _)| *a == addr)
-                            .map(|(_, name)| name.clone());
+                            .find(|hook| hook.address == addr)
+                            .map(|hook| hook.name.clone());
                         if let Some(name) = &api_name {
                             if let Ok(regs) = ffi::get_thread_registers(tid) {
-                                self.api_calls.push(ApiCall {
-                                    tid,
-                                    name: name.clone(),
-                                    args: [regs.rcx, regs.rdx, regs.r8, regs.r9],
-                                });
-                                if self.api_calls.len() > 500 {
-                                    self.api_calls.drain(0..self.api_calls.len() - 500);
-                                }
+                                self.record_api_call(tid, name, [regs.rcx, regs.rdx, regs.r8, regs.r9]);
                             }
                         }
                         let mut cond_met = hit_count > skip_count as u64 && api_name.is_none();
@@ -1873,6 +1967,14 @@ impl DebugSession {
         guard: ApiGuard,
     ) -> Result<Option<StopReason>> {
         let mut regs = ffi::get_thread_registers(tid)?;
+        if let Some(name) = self
+            .api_hooks
+            .iter()
+            .find(|hook| hook.address == guard.address)
+            .map(|hook| hook.name.clone())
+        {
+            self.record_api_call(tid, &name, [regs.rcx, regs.rdx, regs.r8, regs.r9]);
+        }
         let response = self.build_guard_response(&regs, guard);
         ffi::write_memory_forced(self.process, guard.address, &[guard.original_byte])?;
         if let Some((status, out_len)) = response {
@@ -2077,6 +2179,31 @@ mod tests {
         assert!(matches!(first, Ok(StopReason::ProcessExit(_))), "first: {first:?}");
         let second = session.continue_run();
         assert!(matches!(second, Ok(StopReason::ProcessExit(_))), "second: {second:?}");
+    }
+
+    #[test]
+    fn hook_logs_api_calls_and_removes_cleanly() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let exe = format!(r"{dir}\System32\cmd.exe");
+        let mut session = match DebugSession::launch(&exe, "/c exit", None) {
+            Ok(session) => session,
+            Err(e) => panic!("launch failed: {e}"),
+        };
+        session.break_on_exception = false;
+        session.break_on_second_chance = false;
+        let addr = crate::console::resolve_address_token(&session.modules, "ntdll!NtClose")
+            .expect("resolve ntdll!NtClose");
+        session.add_hook(addr, String::from("ntdll!NtClose")).expect("add hook");
+        assert!(session.add_hook(addr, String::from("dup")).is_err());
+        assert_eq!(session.hooks().len(), 1);
+        let mut last = session.continue_run();
+        while matches!(last, Ok(StopReason::Breakpoint(_))) {
+            last = session.continue_run();
+        }
+        assert!(matches!(last, Ok(StopReason::ProcessExit(_))), "last: {last:?}");
+        assert!(!session.api_calls.is_empty(), "hook recorded no call");
+        assert_eq!(session.remove_hook(addr).ok().as_deref(), Some("ntdll!NtClose"));
+        assert!(session.hooks().is_empty());
     }
 
     #[test]

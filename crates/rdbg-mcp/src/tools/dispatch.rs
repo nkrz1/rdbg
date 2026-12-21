@@ -37,7 +37,7 @@ pub(crate) fn dispatch_tool(
         }
         "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
         | "debug_events" | "debug_notify" | "debug_fonts" | "debug_shortcuts" | "debug_snapshot"
-        | "debug_api" => {
+        | "debug_api" | "debug_hook" => {
             dispatch_runtime(state, name, args)
         }
         _ => Err(format!("unknown tool: {name}")),

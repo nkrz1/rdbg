@@ -73,6 +73,14 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         "breaknow" | "break" => {
             process_exited = log_stop_result(state, sess.break_now());
         }
+        "hook" => match hook_parts(sess, &parts[1..]) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
+        "addr" | "resolve" => match resolve_address_lines(sess, parts.get(1).copied()) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
         "si" => {
             process_exited = log_stop_result(state, sess.step_into());
         }

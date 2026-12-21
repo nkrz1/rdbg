@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use rdbg_core::{parse_hex_u64, parse_rdbg, RdbgScript};
 use rdbg_mcp::{call_tool, McpEngineState};
+use rdbg_win32::console::parse_hook_args;
 use serde_json::{json, Value};
 
 const SCRIPT_USAGE: &str = "rdbg script commands:\n  rdbg script <file.rdbg> [action]      run default script or a named @action headless\n  rdbg script list <file.rdbg>          list metadata and actions\n  rdbg script run <file.rdbg> [action]\n  rdbg script <name> [action]           find <name>.rdbg in scripts/ or plugins/";
@@ -448,6 +449,27 @@ impl<'a> HeadlessRunner<'a> {
             "apitrace" | "api" => {
                 let action = parts.first().copied().unwrap_or("list");
                 self.call_and_push("debug_api", json!({ "action": action }));
+            }
+            "hook" => {
+                let (action, target, name) = parse_hook_args(&parts);
+                let mut payload = json!({ "action": action });
+                if let Some(target) = target {
+                    payload["target"] = json!(target);
+                }
+                if let Some(name) = name {
+                    payload["name"] = json!(name);
+                }
+                self.call_and_push("debug_hook", payload);
+            }
+            "addr" | "resolve" => {
+                if let Some(target) = parts.first() {
+                    self.call_and_push(
+                        "debug_hook",
+                        json!({ "action": "resolve", "target": target }),
+                    );
+                } else {
+                    self.push(String::from("error: usage: addr <addr|module!api>"));
+                }
             }
             "bindiff" => self.bindiff_command(&parts),
             "coverage" | "cov" => self.session_action_command("debug_coverage", &parts),
