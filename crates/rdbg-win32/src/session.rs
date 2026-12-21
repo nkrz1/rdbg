@@ -149,6 +149,8 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
     ("ntdll.dll", "ZwQueryObject", ApiGuardKind::QueryObject),
 ];
 
+const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
+const STATUS_WX86_SINGLE_STEP: u32 = 0x4000_001E;
 const STATUS_PORT_NOT_SET: u64 = 0xC000_0353;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xC000_0004;
 const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
@@ -163,6 +165,14 @@ const PROCESS_DEBUG_OBJECT_HANDLE: u64 = 0x1E;
 const PROCESS_DEBUG_FLAGS: u64 = 0x1F;
 const PROCESS_BASIC_INFORMATION: u64 = 0;
 const THREAD_HIDE_FROM_DEBUGGER: u64 = 0x11;
+
+fn is_breakpoint_code(code: u32) -> bool {
+    code == EXCEPTION_BREAKPOINT as u32 || code == STATUS_WX86_BREAKPOINT
+}
+
+fn is_single_step_code(code: u32) -> bool {
+    code == EXCEPTION_SINGLE_STEP as u32 || code == STATUS_WX86_SINGLE_STEP
+}
 
 fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
     match kind {
@@ -956,22 +966,27 @@ impl DebugSession {
         }
         if frames.len() < max_frames {
             let scan_base = frames.last().map(|f| f.sp).unwrap_or(regs.rsp);
+            let ptr_size = self.pointer_size();
             let stack_bytes = mem.read_exact(scan_base, 512).unwrap_or_default();
-            for (i, chunk) in stack_bytes.chunks_exact(8).enumerate() {
+            for (i, chunk) in stack_bytes.chunks_exact(ptr_size).enumerate() {
                 if frames.len() >= max_frames {
                     break;
                 }
-                let cand = u64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]);
-                if visited.contains(&cand) || self.find_module_for_addr(cand).is_none() {
+                let mut raw = [0u8; 8];
+                raw[..ptr_size].copy_from_slice(chunk);
+                let cand = u64::from_le_bytes(raw);
+                let in_code = self
+                    .find_module_for_addr(cand)
+                    .map(|m| cand != m.base)
+                    .unwrap_or(false);
+                if visited.contains(&cand) || !in_code {
                     continue;
                 }
                 visited.push(cand);
                 frames.push(CallstackFrame {
                     index: frames.len(),
                     address: cand,
-                    sp: scan_base + (i * 8) as u64,
+                    sp: scan_base + (i * ptr_size) as u64,
                     symbol: self.format_symbol(cand),
                     via: String::from("scan"),
                 });
@@ -1007,10 +1022,11 @@ impl DebugSession {
         let Ok(stack) = self.memory().read_exact(rsp, 0x1000) else {
             return Vec::new();
         };
-        for (i, chunk) in stack.chunks_exact(8).enumerate() {
-            let val = u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
+        let ptr_size = self.pointer_size();
+        for (i, chunk) in stack.chunks_exact(ptr_size).enumerate() {
+            let mut raw = [0u8; 8];
+            raw[..ptr_size].copy_from_slice(chunk);
+            let val = u64::from_le_bytes(raw);
             if val < 0x10000 || seen.contains(&val) {
                 continue;
             }
@@ -1020,12 +1036,12 @@ impl DebugSession {
             });
             if let Some(module) = module {
                 seen.push(val);
-                found.push((rsp + (i * 8) as u64, val, module));
+                found.push((rsp + (i * ptr_size) as u64, val, module));
             } else if self.regions.iter().any(|r| {
                 r.protection.execute && val >= r.base && val < r.base.saturating_add(r.size)
             }) {
                 seen.push(val);
-                found.push((rsp + (i * 8) as u64, val, String::from("<exec region>")));
+                found.push((rsp + (i * ptr_size) as u64, val, String::from("<exec region>")));
             }
         }
         found
@@ -1481,6 +1497,13 @@ impl DebugSession {
         out
     }
 
+    fn target_is_x86(&self) -> bool {
+        self.main_module()
+            .and_then(|module| self.tls_tables.get(&module.path))
+            .map(|table| !table.is_64bit)
+            .unwrap_or(false)
+    }
+
     fn address_in_loaded_module(&self, address: Address) -> bool {
         self.modules
             .iter()
@@ -1755,7 +1778,7 @@ impl DebugSession {
             }
             EXCEPTION_DEBUG_EVENT => {
                 let ex = unsafe { ev.u.Exception };
-                let status = if ex.ExceptionRecord.ExceptionCode as u32 == EXCEPTION_BREAKPOINT as u32 {
+                let status = if is_breakpoint_code(ex.ExceptionRecord.ExceptionCode as u32) {
                     DBG_CONTINUE
                 } else {
                     DBG_EXCEPTION_NOT_HANDLED
@@ -2395,7 +2418,7 @@ impl DebugSession {
                 let addr = ex.ExceptionRecord.ExceptionAddress as u64;
                 let first_chance = ex.dwFirstChance != 0;
 
-                if code == EXCEPTION_BREAKPOINT as u32 {
+                if is_breakpoint_code(code) {
                     if let Some(guard) = self
                         .api_guards
                         .iter()
@@ -2507,6 +2530,17 @@ impl DebugSession {
                         ffi::continue_debug_event(pid, tid, DBG_EXCEPTION_NOT_HANDLED)?;
                         return Ok(None);
                     }
+                    // A WOW64 target raises a second loader breakpoint in the
+                    // 32-bit ntdll after the initial 64-bit one. Continue past
+                    // it until user code is reached.
+                    if self.initial_break_seen
+                        && code == STATUS_WX86_BREAKPOINT
+                        && !self.entered_main
+                        && self.target_is_x86()
+                    {
+                        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                        return Ok(None);
+                    }
                     self.events.record(
                         self.pid,
                         tid,
@@ -2520,7 +2554,7 @@ impl DebugSession {
                     return Ok(Some(StopReason::InitialBreak));
                 }
 
-                if code == EXCEPTION_SINGLE_STEP as u32 || code == STATUS_GUARD_PAGE_VIOLATION as u32 {
+                if is_single_step_code(code) || code == STATUS_GUARD_PAGE_VIOLATION as u32 {
                     let from_step = std::mem::take(&mut self.stepping);
                     if let Some(bp_addr) = self.take_rearm(tid) {
                         ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
@@ -2577,7 +2611,7 @@ impl DebugSession {
                             return Ok(Some(StopReason::Breakpoint(bp_id)));
                         }
                     }
-                    if from_step && code == EXCEPTION_SINGLE_STEP as u32 {
+                    if from_step && is_single_step_code(code) {
                         self.events.record(
                             self.pid,
                             tid,
@@ -2964,14 +2998,22 @@ impl DebugSession {
         self.modules.first()
     }
 
+    fn pointer_size(&self) -> usize {
+        if self.target_is_x86() {
+            4
+        } else {
+            8
+        }
+    }
+
     fn stack_return_in_range(&self, base: Address, end: Address) -> Option<Address> {
         let regs = self.registers().ok()?;
         let mem = self.memory();
         let bytes = mem.read_exact(regs.rsp, 512).ok()?;
-        bytes.chunks_exact(8).find_map(|chunk| {
-            let cand = u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
+        bytes.chunks_exact(self.pointer_size()).find_map(|chunk| {
+            let mut raw = [0u8; 8];
+            raw[..chunk.len()].copy_from_slice(chunk);
+            let cand = u64::from_le_bytes(raw);
             (cand >= base.saturating_add(0x1000) && cand < end).then_some(cand)
         })
     }

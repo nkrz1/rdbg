@@ -18,7 +18,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::{
     ContinueDebugEvent, DebugActiveProcess, DebugActiveProcessStop, DebugBreakProcess,
     FlushInstructionCache, GetThreadContext, MiniDumpNormal, MiniDumpWithFullMemory, ReadProcessMemory,
-    SetThreadContext, WaitForDebugEventEx, WriteProcessMemory, CONTEXT, DEBUG_EVENT,
+    SetThreadContext, WaitForDebugEventEx, Wow64GetThreadContext, Wow64SetThreadContext,
+    WriteProcessMemory, CONTEXT, DEBUG_EVENT, WOW64_CONTEXT, WOW64_CONTEXT_ALL,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -558,15 +559,112 @@ pub fn set_thread_context(tid: u32, ctx: &CONTEXT) -> Result<()> {
     Ok(())
 }
 
+const X86_CODE_SEGMENT: u16 = 0x23;
+
+fn read_x64_context(thread: HANDLE) -> Option<CONTEXT> {
+    let mut aligned: AlignedContext = unsafe { zeroed() };
+    aligned.0.ContextFlags = CONTEXT_AMD64_ALL;
+    if unsafe { GetThreadContext(thread, &mut aligned.0) } != 0 {
+        Some(aligned.0)
+    } else {
+        None
+    }
+}
+
+fn wow64_context_to_registers(ctx: &WOW64_CONTEXT) -> RegisterState {
+    RegisterState {
+        rax: ctx.Eax as u64,
+        rbx: ctx.Ebx as u64,
+        rcx: ctx.Ecx as u64,
+        rdx: ctx.Edx as u64,
+        rsi: ctx.Esi as u64,
+        rdi: ctx.Edi as u64,
+        rbp: ctx.Ebp as u64,
+        rsp: ctx.Esp as u64,
+        r8: 0,
+        r9: 0,
+        r10: 0,
+        r11: 0,
+        r12: 0,
+        r13: 0,
+        r14: 0,
+        r15: 0,
+        rip: ctx.Eip as u64,
+        rflags: ctx.EFlags as u64,
+        mxcsr: 0,
+    }
+}
+
+fn apply_registers_to_wow64_context(regs: &RegisterState, ctx: &mut WOW64_CONTEXT) {
+    ctx.Eax = regs.rax as u32;
+    ctx.Ebx = regs.rbx as u32;
+    ctx.Ecx = regs.rcx as u32;
+    ctx.Edx = regs.rdx as u32;
+    ctx.Esi = regs.rsi as u32;
+    ctx.Edi = regs.rdi as u32;
+    ctx.Ebp = regs.rbp as u32;
+    ctx.Esp = regs.rsp as u32;
+    ctx.Eip = regs.rip as u32;
+    ctx.EFlags = regs.rflags as u32;
+}
+
+fn read_wow64_context(thread: HANDLE) -> Option<WOW64_CONTEXT> {
+    let mut ctx: WOW64_CONTEXT = unsafe { zeroed() };
+    ctx.ContextFlags = WOW64_CONTEXT_ALL;
+    if unsafe { Wow64GetThreadContext(thread, &mut ctx) } != 0 {
+        Some(ctx)
+    } else {
+        None
+    }
+}
+
+/// A WOW64 process has both 64-bit and 32-bit threads/contexts. The x64
+/// context tells which mode the thread is currently executing in (CS=0x33 is
+/// 64-bit, CS=0x23 is 32-bit); use WOW64 context only in 32-bit mode.
 pub fn get_thread_registers(tid: u32) -> Result<RegisterState> {
-    let ctx = get_thread_context(tid)?;
-    Ok(context_to_registers(&ctx))
+    let th = open_thread_for(tid, THREAD_ALL_ACCESS)?;
+    let x64 = read_x64_context(th);
+    if let Some(ctx) = x64 {
+        if ctx.SegCs == X86_CODE_SEGMENT {
+            if let Some(wow) = read_wow64_context(th) {
+                close_handle(th);
+                return Ok(wow64_context_to_registers(&wow));
+            }
+        }
+        close_handle(th);
+        return Ok(context_to_registers(&ctx));
+    }
+    if let Some(wow) = read_wow64_context(th) {
+        close_handle(th);
+        return Ok(wow64_context_to_registers(&wow));
+    }
+    let err = last_os_error("GetThreadContext");
+    close_handle(th);
+    Err(err)
 }
 
 pub fn set_thread_registers(tid: u32, regs: &RegisterState) -> Result<()> {
-    let mut ctx = get_thread_context(tid)?;
+    let th = open_thread_for(tid, THREAD_ALL_ACCESS)?;
+    let x64 = read_x64_context(th);
+    if x64.map(|ctx| ctx.SegCs == X86_CODE_SEGMENT).unwrap_or(true) {
+        if let Some(mut ctx) = read_wow64_context(th) {
+            apply_registers_to_wow64_context(regs, &mut ctx);
+            let ok = unsafe { Wow64SetThreadContext(th, &ctx) };
+            let err = (ok == 0).then(|| last_os_error("Wow64SetThreadContext"));
+            close_handle(th);
+            return err.map_or(Ok(()), Err);
+        }
+    }
+    let Some(mut ctx) = x64 else {
+        let err = last_os_error("GetThreadContext");
+        close_handle(th);
+        return Err(err);
+    };
     apply_registers_to_context(regs, &mut ctx);
-    set_thread_context(tid, &ctx)
+    let ok = unsafe { SetThreadContext(th, &ctx) };
+    let err = (ok == 0).then(|| last_os_error("SetThreadContext"));
+    close_handle(th);
+    err.map_or(Ok(()), Err)
 }
 
 pub fn write_minidump(process: HANDLE, pid: u32, out_path: &Path, full_memory: bool) -> Result<()> {
