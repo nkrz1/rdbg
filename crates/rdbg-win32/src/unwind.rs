@@ -160,15 +160,23 @@ fn apply_unwind_codes(
     codes: &[u8],
     header: &UnwindHeader,
     regs: &mut RegisterState,
+    prolog_limit: Option<u16>,
 ) -> Option<bool> {
     let mut machframe = false;
     let mut slot = 0usize;
     while slot < header.code_count as usize {
         let off = slot * 2;
+        let code_offset = *codes.get(off)?;
         let info = *codes.get(off + 1)?;
         let op = info & 0xF;
         let op_info = info >> 4;
         let next = slot + 1;
+        if let Some(limit) = prolog_limit {
+            if code_offset as u16 > limit {
+                slot += 1 + extra_slots(op, op_info);
+                continue;
+            }
+        }
         match op {
             0 => {
                 let value = read_u64(mem, regs.rsp)?;
@@ -223,6 +231,7 @@ fn unwind_by_rva(
     regs: &mut RegisterState,
     depth: usize,
     visited: &mut Vec<u32>,
+    prolog_limit: Option<u16>,
 ) -> Option<(bool, Option<u32>)> {
     if depth >= MAX_UNWIND_DEPTH || visited.contains(&unwind_rva) {
         return None;
@@ -239,11 +248,11 @@ fn unwind_by_rva(
     }
     let codes = read_bytes_at(mem, info_addr.checked_add(4)?, codes_len)?;
     visited.push(unwind_rva);
-    if header.frame_reg != 0 {
+    if header.frame_reg != 0 && prolog_limit.is_none() {
         let fp = read_reg(regs, header.frame_reg)?;
         regs.rsp = fp.wrapping_sub(header.frame_offset as u64 * 16);
     }
-    let machframe = apply_unwind_codes(mem, &codes, &header, regs)?;
+    let machframe = apply_unwind_codes(mem, &codes, &header, regs, prolog_limit)?;
     let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
     if unwind_rva as u64 + tail_rva + 12 > module_size {
         return None;
@@ -266,6 +275,7 @@ fn unwind_by_rva(
             regs,
             depth + 1,
             visited,
+            None,
         )?;
         return Some((machframe || chain_mach, None));
     }
@@ -295,6 +305,76 @@ fn find_runtime_function(
         })
 }
 
+/// Decode the remaining epilogue starting at RIP (pops, `add rsp`, `lea rsp`,
+/// `mov rsp, rbp`, then `ret`). Returns the caller context when RIP is inside
+/// a recognizable epilogue.
+fn emulate_epilogue(mem: &dyn MemorySource, regs: &RegisterState) -> Option<RegisterState> {
+    let mut out = regs.clone();
+    let mut pc = regs.rip;
+    let mut total = 0usize;
+    for _ in 0..16 {
+        let b = read_bytes_at(mem, pc, 7)?;
+        let consumed = match b[0] {
+            0x58..=0x5F => {
+                let value = read_u64(mem, out.rsp)?;
+                if !write_reg(&mut out, b[0] - 0x58, value) {
+                    return None;
+                }
+                out.rsp = out.rsp.wrapping_add(8);
+                1
+            }
+            0x41 if (0x58..=0x5F).contains(&b[1]) => {
+                let value = read_u64(mem, out.rsp)?;
+                if !write_reg(&mut out, 8 + (b[1] - 0x58), value) {
+                    return None;
+                }
+                out.rsp = out.rsp.wrapping_add(8);
+                2
+            }
+            0x48 if b[1] == 0x83 && b[2] == 0xC4 => {
+                out.rsp = out.rsp.wrapping_add(b[3] as u64);
+                4
+            }
+            0x48 if b[1] == 0x81 && b[2] == 0xC4 => {
+                let imm = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
+                out.rsp = out.rsp.wrapping_add(imm as u64);
+                7
+            }
+            0x48 if b[1] == 0x8D && b[2] == 0x65 => {
+                out.rsp = out.rbp.wrapping_add((b[3] as i8) as i64 as u64);
+                4
+            }
+            0x48 if b[1] == 0x8D && b[2] == 0xA5 => {
+                let disp = u32::from_le_bytes([b[3], b[4], b[5], b[6]]) as i32 as i64 as u64;
+                out.rsp = out.rbp.wrapping_add(disp);
+                7
+            }
+            0x48 if b[1] == 0x89 && b[2] == 0xEC => {
+                out.rsp = out.rbp;
+                3
+            }
+            0xC3 => {
+                out.rip = read_u64(mem, out.rsp)?;
+                out.rsp = out.rsp.wrapping_add(8);
+                return Some(out);
+            }
+            0xC2 => {
+                let imm = u16::from_le_bytes([b[1], b[2]]) as u64;
+                out.rip = read_u64(mem, out.rsp)?;
+                out.rsp = out.rsp.wrapping_add(8 + imm);
+                return Some(out);
+            }
+            _ => return None,
+        };
+        pc = pc.wrapping_add(consumed as u64);
+        total += consumed;
+        if total > 32 {
+            return None;
+        }
+    }
+    None
+}
+
 pub fn unwind_frame(
     mem: &dyn MemorySource,
     module_base: Address,
@@ -321,6 +401,29 @@ pub fn unwind_frame(
             via: "leaf",
         });
     };
+    let code_offset = rva.saturating_sub(rf.begin_rva as u64);
+    let prolog_size = if rf.unwind_rva == 0 {
+        0u16
+    } else {
+        let info_addr = module_base.checked_add(rf.unwind_rva as u64)?;
+        read_bytes_at(mem, info_addr, 4)
+            .and_then(|bytes| parse_unwind_header(&bytes))
+            .map(|h| h.prolog_size as u16)
+            .unwrap_or(0u16)
+    };
+    if code_offset >= prolog_size as u64 {
+        if let Some(caller) = emulate_epilogue(mem, regs) {
+            return Some(UnwindOutcome {
+                registers: caller,
+                via: "epilogue",
+            });
+        }
+    }
+    let prolog_limit = if code_offset < prolog_size as u64 {
+        Some(code_offset as u16)
+    } else {
+        None
+    };
     let mut caller = regs.clone();
     let (machframe, _) = if rf.unwind_rva == 0 {
         (false, None)
@@ -334,6 +437,7 @@ pub fn unwind_frame(
             &mut caller,
             0,
             &mut visited,
+            prolog_limit,
         )?
     };
     if !machframe {
@@ -692,6 +796,87 @@ mod tests {
         let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
         assert_eq!(out.registers.rsp, rsp + 0x18);
         assert_eq!(out.registers.rip, base + 0x1500);
+    }
+
+    #[test]
+    fn unwind_partial_prologue_skips_unexecuted_codes() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind_addr = base + 0x2400;
+        // prolog size 6; codes in reverse order:
+        // code 0: ALLOC_SMALL 0x20 at offset 6; code 1: PUSH_NONVOL rbx at offset 2.
+        mem.write(unwind_addr, &[0x01, 0x06, 0x02, 0x00]);
+        mem.write(unwind_addr + 4, &[0x06, 0x32, 0x02, 0x30]);
+        let r0 = base + 0x9000;
+        let saved_rbx = 0xABCD_0001_0002_0003u64;
+        mem.write_u64(r0 - 8, saved_rbx);
+        mem.write_u64(r0, base + 0x1500);
+        let funcs = vec![rf(0x1000, 0x1100, 0x2400)];
+        // after `push rbx` only (offset 2): rsp = r0 - 8
+        let mid = RegisterState {
+            rip: base + 0x1002,
+            rsp: r0 - 8,
+            rbx: 0,
+            ..Default::default()
+        };
+        let out = unwind_frame(&mem, base, 0x2500, &funcs, &mid).unwrap();
+        assert_eq!(out.registers.rbx, saved_rbx);
+        assert_eq!(out.registers.rip, base + 0x1500);
+        assert_eq!(out.registers.rsp, r0 + 8);
+        // before the prologue: nothing to undo but the return address is at r0 - 0x28
+        mem.write_u64(r0 - 0x28, base + 0x1600);
+        let at_entry = RegisterState {
+            rip: base + 0x1000,
+            rsp: r0 - 0x28,
+            rbx: 0x1234,
+            ..Default::default()
+        };
+        let out = unwind_frame(&mem, base, 0x2500, &funcs, &at_entry).unwrap();
+        assert_eq!(out.registers.rbx, 0x1234);
+        assert_eq!(out.registers.rip, base + 0x1600);
+        assert_eq!(out.registers.rsp, r0 - 0x20);
+    }
+
+    #[test]
+    fn unwind_detects_epilogue_and_mid_epilogue() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind_addr = base + 0x2410;
+        // prolog 6, codes: ALLOC_SMALL 0x20 @6, PUSH_NONVOL rbx @2
+        mem.write(unwind_addr, &[0x01, 0x06, 0x02, 0x00]);
+        mem.write(unwind_addr + 4, &[0x06, 0x32, 0x02, 0x30]);
+        // epilogue at begin+0x20: add rsp,0x20 ; pop rbx ; ret
+        mem.write(base + 0x1020, &[0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3]);
+        let saved_rbx = 0xFEED_FACE_CAFE_BEEFu64;
+        let ret_addr = base + 0x1700;
+        // at epilogue start rsp points to the 0x20-byte local area; the saved
+        // rbx sits just above it, then the return address.
+        mem.write_u64(base + 0x9030, saved_rbx);
+        mem.write_u64(base + 0x9038, ret_addr);
+        let funcs = vec![rf(0x1000, 0x1100, 0x2410)];
+        let at_epi = RegisterState {
+            rip: base + 0x1020,
+            rsp: base + 0x9010,
+            rbx: 0,
+            ..Default::default()
+        };
+        let out = unwind_frame(&mem, base, 0x2500, &funcs, &at_epi).unwrap();
+        assert_eq!(out.via, "epilogue");
+        assert_eq!(out.registers.rbx, saved_rbx);
+        assert_eq!(out.registers.rip, ret_addr);
+        assert_eq!(out.registers.rsp, base + 0x9040);
+        // mid-epilogue: after `add rsp,0x20`, at the `pop rbx`
+        let mid_epi = RegisterState {
+            rip: base + 0x1024,
+            rsp: base + 0x9030,
+            rbx: 0,
+            ..Default::default()
+        };
+        let out = unwind_frame(&mem, base, 0x2500, &funcs, &mid_epi).unwrap();
+        assert_eq!(out.via, "epilogue");
+        assert_eq!(out.registers.rbx, saved_rbx);
+        assert_eq!(out.registers.rip, ret_addr);
+        assert_eq!(out.registers.rsp, base + 0x9040);
     }
 
     #[test]
