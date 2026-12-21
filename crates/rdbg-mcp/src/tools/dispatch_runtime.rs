@@ -149,9 +149,38 @@ pub(crate) fn dispatch_runtime(
             snapshot_action(sess, Some(action), name, addr, size).map(|lines| lines.join("\n"))
         }
         "debug_api" => {
-            let action = args.get("action").and_then(|v| v.as_str());
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let mut full = action.to_string();
+            if let Some(filter) = args.get("filter").and_then(|v| v.as_str()) {
+                if matches!(action, "list" | "filter") && !filter.trim().is_empty() {
+                    full.push(' ');
+                    full.push_str(filter.trim());
+                }
+            }
+            if matches!(action, "export" | "json" | "csv") {
+                if let Some(format) = args.get("format").and_then(|v| v.as_str()) {
+                    if action == "export" {
+                        full.push(' ');
+                        full.push_str(format.trim());
+                    }
+                }
+                if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+                    if !path.trim().is_empty() {
+                        full.push(' ');
+                        full.push_str(path.trim());
+                    }
+                }
+            }
+            if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
+                if action == "detail" {
+                    full = format!("detail {id}");
+                }
+            }
             let sess = state.session.as_mut().ok_or("no active debug session")?;
-            api_trace_action(sess, action).map(|lines| lines.join("\n"))
+            api_trace_action(sess, Some(full.as_str())).map(|lines| lines.join("\n"))
         }
         "debug_hook" => {
             let action = args.get("action").and_then(|v| v.as_str());

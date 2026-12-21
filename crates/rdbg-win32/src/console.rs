@@ -10,9 +10,14 @@ use crate::guards::{
     apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
 };
 use crate::session::{
-    ApiCall, ApiHook, CallstackFrame, DebugSession, ProcessNode, TlsCallbackInfo, WatchEntry,
+    ApiHook, CallstackFrame, DebugSession, ProcessNode, TlsCallbackInfo, WatchEntry,
 };
 use crate::trace::ReverseHistory;
+pub use crate::api_trace::{
+    api_calls_to_csv, api_calls_to_json, filter_api_call_indices, format_api_call_detail,
+    format_api_call_line, format_api_calls, format_filtered_api_calls, parse_export_format,
+    ApiArgument, ApiCall, ApiExportFormat,
+};
 pub use crate::memory_map::{
     format_memory_map, format_memory_map_header, format_memory_map_row, format_memory_map_summary,
 };
@@ -370,31 +375,6 @@ pub fn api_side_effect(name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn format_api_calls(calls: &[ApiCall]) -> Vec<String> {
-    if calls.is_empty() {
-        return vec![String::from("(no api calls)")];
-    }
-    calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let effect = api_side_effect(&call.name)
-                .map(|kind| format!("  [non-reversible: {kind}]"))
-                .unwrap_or_default();
-            format!(
-                "#{} tid={} {}(rcx=0x{:x}, rdx=0x{:x}, r8=0x{:x}, r9=0x{:x}){effect}",
-                index + 1,
-                call.tid,
-                call.name,
-                call.args[0],
-                call.args[1],
-                call.args[2],
-                call.args[3]
-            )
-        })
-        .collect()
-}
-
 pub fn format_hooks(hooks: &[ApiHook]) -> Vec<String> {
     if hooks.is_empty() {
         return vec![String::from("(no hooks)")];
@@ -517,7 +497,10 @@ pub fn api_trace_action(
     sess: &mut DebugSession,
     action: Option<&str>,
 ) -> std::result::Result<Vec<String>, String> {
-    match action.unwrap_or("list") {
+    let raw = action.unwrap_or("list").trim();
+    let mut parts = raw.split_whitespace();
+    let verb = parts.next().unwrap_or("list").to_ascii_lowercase();
+    match verb.as_str() {
         "on" | "start" => {
             let hooked = sess.start_api_trace().map_err(|e| e.to_string())?;
             Ok(vec![format!("api trace on ({hooked} imports hooked)")])
@@ -530,7 +513,53 @@ pub fn api_trace_action(
             sess.clear_api_calls();
             Ok(vec![String::from("api calls cleared")])
         }
-        "list" => Ok(format_api_calls(&sess.api_calls)),
+        "list" | "filter" => {
+            let query = parts.collect::<Vec<_>>().join(" ");
+            Ok(format_filtered_api_calls(&sess.api_calls, &query))
+        }
+        "detail" => {
+            let token = parts.next().ok_or("usage: apitrace detail <id|index>")?;
+            let wanted: u64 = token
+                .parse()
+                .map_err(|_| format!("invalid api call id: {token}"))?;
+            let position = sess
+                .api_calls
+                .iter()
+                .position(|call| call.id == wanted)
+                .or_else(|| {
+                    (wanted >= 1 && (wanted as usize) <= sess.api_calls.len())
+                        .then_some(wanted as usize - 1)
+                })
+                .ok_or_else(|| format!("api call not found: {wanted}"))?;
+            Ok(format_api_call_detail(position + 1, &sess.api_calls[position]))
+        }
+        "export" | "json" | "csv" => {
+            let (format_token, rest): (&str, Vec<&str>) = if verb == "export" {
+                let token = parts.next().unwrap_or("json");
+                (token, parts.collect())
+            } else {
+                (verb.as_str(), parts.collect())
+            };
+            let format = parse_export_format(format_token)
+                .ok_or_else(|| format!("unknown export format: {format_token} (use json or csv)"))?;
+            let path = rest.join(" ");
+            let content = match format {
+                ApiExportFormat::Json => api_calls_to_json(&sess.api_calls),
+                ApiExportFormat::Csv => api_calls_to_csv(&sess.api_calls),
+            };
+            if path.is_empty() {
+                return Ok(content.lines().map(String::from).collect());
+            }
+            fs::write(&path, content).map_err(|e| e.to_string())?;
+            let label = match format {
+                ApiExportFormat::Json => "json",
+                ApiExportFormat::Csv => "csv",
+            };
+            Ok(vec![format!(
+                "exported {} api calls to {path} ({label})",
+                sess.api_calls.len()
+            )])
+        }
         other => Err(format!("unknown api trace action: {other}")),
     }
 }
@@ -1178,9 +1207,20 @@ mod tests {
         assert_eq!(api_side_effect("NtShutdownSystem"), Some("system shutdown/error"));
         assert_eq!(api_side_effect("GetTickCount64"), None);
         let calls = vec![ApiCall {
+            id: 1,
             tid: 7,
             name: "WriteFile".into(),
-            args: [1, 2, 3, 4],
+            module: "KERNELBASE.dll".into(),
+            address: 0x1000,
+            caller: 0x2000,
+            args: vec![1, 2, 3, 4],
+            decoded_args: Vec::new(),
+            return_value: Some(0),
+            status: "SUCCESS".into(),
+            duration_us: Some(420),
+            callstack: Vec::new(),
+            side_effect: Some("file write"),
+            completed: true,
         }];
         let line = &format_api_calls(&calls)[0];
         assert!(line.contains("WriteFile"), "{line}");

@@ -1,3 +1,4 @@
+pub mod api_trace;
 pub mod breakpoints;
 pub mod commands;
 pub mod console;
@@ -35,6 +36,12 @@ pub use memory_map::{
 pub use monitors::{
     apply_reversible_threat_patch, revert_threat_patch, scan_live_injection, scan_live_iocs,
     scan_memory_threats, AppliedThreatPatch, InjectionFinding, MemoryThreatCandidate,
+};
+pub use api_trace::{
+    api_calls_to_csv, api_calls_to_json, decode_return_status, filter_api_call_indices,
+    format_api_call_detail, format_api_call_line, format_api_calls, format_filtered_api_calls,
+    ApiArgument, ApiCall,
+    ApiExportFormat,
 };
 pub use session::{
     CallstackFrame, DebugSession, FollowedProcess, ProcessNode, TlsCallbackInfo, WatchEntry,

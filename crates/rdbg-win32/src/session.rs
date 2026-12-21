@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Instant;
 
 use rdbg_core::{
     Address, Arch, BreakpointKind, MemoryByteDiff, MemoryRegion, MemorySnapshot, MemorySource,
@@ -16,6 +17,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     OUTPUT_DEBUG_STRING_EVENT, UNLOAD_DLL_DEBUG_EVENT,
 };
 
+use crate::api_trace::{
+    collect_api_call_args, decode_api_call_args, decode_return_status,
+    read_call_return_address,
+};
+pub use crate::api_trace::{ApiArgument, ApiCall};
 use crate::breakpoints::BreakpointManager;
 use crate::events::{exception_name, DiagnosticKind, DiagnosticLog};
 use crate::expr::{eval_condition, eval_expression};
@@ -97,19 +103,26 @@ pub struct WatchEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct ApiCall {
-    pub tid: u32,
-    pub name: String,
-    pub args: [u64; 4],
-}
-
-#[derive(Debug, Clone)]
 pub struct ApiHook {
     pub address: Address,
     pub name: String,
     bp_id: u32,
     owned_bp: bool,
     pub auto: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ApiPendingReturn {
+    call_id: u64,
+    tid: u32,
+    return_address: Address,
+    started: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct ApiReturnSite {
+    original_byte: u8,
+    pending: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +280,10 @@ pub struct DebugSession {
     pub api_calls: Vec<ApiCall>,
     pub api_trace_enabled: bool,
     api_hooks: Vec<ApiHook>,
+    api_next_call_id: u64,
+    api_pending_returns: Vec<ApiPendingReturn>,
+    api_return_sites: HashMap<Address, ApiReturnSite>,
+    api_capture_stack: bool,
     pub live_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub redo_patches: Vec<(Address, Vec<u8>, Vec<u8>, String, u64)>,
     pub debug_strings: Vec<String>,
@@ -359,6 +376,10 @@ impl DebugSession {
             api_calls: Vec::new(),
             api_trace_enabled: false,
             api_hooks: Vec::new(),
+            api_next_call_id: 1,
+            api_pending_returns: Vec::new(),
+            api_return_sites: HashMap::new(),
+            api_capture_stack: true,
             live_patches: Vec::new(),
             redo_patches: Vec::new(),
             debug_strings: Vec::new(),
@@ -823,11 +844,16 @@ impl DebugSession {
         for module in &pe.imports {
             for function in &module.functions {
                 let iat = base.saturating_add(function.iat_rva as u64);
+                let ptr_size = self.pointer_size();
                 let mut raw = [0u8; 8];
-                if ffi::read_memory(self.process, iat, &mut raw).is_err() {
+                if ffi::read_memory(self.process, iat, &mut raw[..ptr_size]).is_err() {
                     continue;
                 }
-                let target = u64::from_le_bytes(raw);
+                let target = if ptr_size == 4 {
+                    u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as u64
+                } else {
+                    u64::from_le_bytes(raw)
+                };
                 if target == 0 || self.api_hooks.iter().any(|h| h.address == target) {
                     continue;
                 }
@@ -943,22 +969,214 @@ impl DebugSession {
             }
         }
         self.api_trace_enabled = false;
+        self.clear_api_return_sites();
         count
     }
 
     pub fn clear_api_calls(&mut self) {
         self.api_calls.clear();
+        self.clear_api_return_sites();
     }
 
-    fn record_api_call(&mut self, tid: u32, name: &str, args: [u64; 4]) {
-        self.api_calls.push(ApiCall {
+    fn clear_api_return_sites(&mut self) {
+        for (address, site) in self.api_return_sites.drain() {
+            let _ = ffi::write_memory_forced(self.process, address, &[site.original_byte]);
+        }
+        self.api_pending_returns.clear();
+    }
+
+    fn build_api_call(
+        &self,
+        tid: u32,
+        name: &str,
+        address: Address,
+        regs: &RegisterState,
+    ) -> ApiCall {
+        let mem = self.memory();
+        let arch = self.arch();
+        let return_address = read_call_return_address(&mem, regs, arch);
+        let args = collect_api_call_args(&mem, regs, arch);
+        let decoded_args = decode_api_call_args(&mem, name, &args, arch);
+        let module = self
+            .find_module_for_addr(address)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let callstack = if self.api_capture_stack {
+            self.callstack_for_registers(regs, 16).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        ApiCall {
+            id: 0,
             tid,
             name: name.to_string(),
+            module,
+            address,
+            caller: return_address,
             args,
-        });
-        if self.api_calls.len() > 500 {
-            self.api_calls.drain(0..self.api_calls.len() - 500);
+            decoded_args,
+            return_value: None,
+            status: String::from("PENDING"),
+            duration_us: None,
+            callstack,
+            side_effect: crate::console::api_side_effect(name),
+            completed: false,
         }
+    }
+
+    fn push_api_call(&mut self, mut call: ApiCall) -> u64 {
+        let id = self.api_next_call_id;
+        self.api_next_call_id += 1;
+        call.id = id;
+        self.api_calls.push(call);
+        if self.api_calls.len() > 2000 {
+            let excess = self.api_calls.len() - 2000;
+            self.api_calls.drain(0..excess);
+        }
+        id
+    }
+
+    fn should_track_api_return(&self, address: Address) -> bool {
+        if address < 0x10000 {
+            return false;
+        }
+        if self
+            .breakpoints
+            .list()
+            .iter()
+            .any(|bp| bp.enabled && bp.address == address)
+        {
+            return false;
+        }
+        if self.api_hooks.iter().any(|hook| hook.address == address) {
+            return false;
+        }
+        !self.api_guards.iter().any(|guard| guard.address == address)
+    }
+
+    fn install_api_return_site(&mut self, address: Address) -> Result<()> {
+        if let Some(site) = self.api_return_sites.get_mut(&address) {
+            site.pending += 1;
+            return Ok(());
+        }
+        let mut original = [0u8; 1];
+        ffi::read_memory(self.process, address, &mut original)?;
+        ffi::write_memory_forced(self.process, address, &[0xCC])?;
+        self.api_return_sites.insert(
+            address,
+            ApiReturnSite {
+                original_byte: original[0],
+                pending: 1,
+            },
+        );
+        Ok(())
+    }
+
+    fn record_api_call_entry(
+        &mut self,
+        tid: u32,
+        name: &str,
+        address: Address,
+        regs: &RegisterState,
+    ) {
+        let call = self.build_api_call(tid, name, address, regs);
+        let return_address = call.caller;
+        let call_id = self.push_api_call(call);
+        if self.should_track_api_return(return_address)
+            && self.install_api_return_site(return_address).is_ok()
+        {
+            self.api_pending_returns.push(ApiPendingReturn {
+                call_id,
+                tid,
+                return_address,
+                started: Instant::now(),
+            });
+        }
+    }
+
+    fn record_api_guard_call(
+        &mut self,
+        tid: u32,
+        name: &str,
+        address: Address,
+        regs: &RegisterState,
+        status: Option<u64>,
+    ) {
+        let mut call = self.build_api_call(tid, name, address, regs);
+        if let Some(status) = status {
+            call.return_value = Some(status);
+            call.status = decode_return_status(name, status, None);
+            call.duration_us = Some(0);
+            call.completed = true;
+        }
+        self.push_api_call(call);
+    }
+
+    fn read_teb_last_error(&self, tid: u32) -> Option<u32> {
+        let thread = self.threads.iter().find(|t| t.tid == tid)?;
+        if thread.teb_address == 0 {
+            return None;
+        }
+        let offset = if self.target_is_x86() { 0x34 } else { 0x68 };
+        let mut raw = [0u8; 4];
+        ffi::read_memory(self.process, thread.teb_address.wrapping_add(offset), &mut raw).ok()?;
+        Some(u32::from_le_bytes(raw))
+    }
+
+    fn complete_api_call_return(&mut self, pid: u32, tid: u32, address: Address) -> Result<bool> {
+        let Some(position) = self
+            .api_pending_returns
+            .iter()
+            .position(|p| p.tid == tid && p.return_address == address)
+        else {
+            return Ok(false);
+        };
+        let pending = self.api_pending_returns.remove(position);
+        let mut regs = ffi::get_thread_registers(tid)?;
+        let ret = if self.target_is_x86() {
+            regs.rax & 0xFFFF_FFFF
+        } else {
+            regs.rax
+        };
+        let last_error = self.read_teb_last_error(tid);
+        let call_name = self
+            .api_calls
+            .iter()
+            .find(|c| c.id == pending.call_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        let status = decode_return_status(&call_name, ret, last_error);
+        let duration = pending.started.elapsed().as_micros() as u64;
+        if let Some(call) = self.api_calls.iter_mut().find(|c| c.id == pending.call_id) {
+            call.return_value = Some(ret);
+            call.status = status;
+            call.duration_us = Some(duration);
+            call.completed = true;
+        }
+        let mut original = None;
+        if let Some(site) = self.api_return_sites.get_mut(&address) {
+            site.pending = site.pending.saturating_sub(1);
+            if site.pending == 0 {
+                original = self.api_return_sites.remove(&address).map(|s| s.original_byte);
+            } else {
+                original = Some(site.original_byte);
+            }
+        }
+        if let Some(byte) = original {
+            ffi::write_memory_forced(self.process, address, &[byte])?;
+            regs.rip = address;
+            if self.api_return_sites.contains_key(&address) {
+                regs.rflags |= 0x100;
+                ffi::set_thread_registers(tid, &regs)?;
+                self.set_rearm(tid, address);
+                self.stop_on_rearm = false;
+            } else {
+                regs.rflags &= !0x100;
+                ffi::set_thread_registers(tid, &regs)?;
+            }
+        }
+        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+        Ok(true)
     }
 
     pub fn evaluate_watches(&self) -> Vec<WatchEntry> {
@@ -991,6 +1209,14 @@ impl DebugSession {
 
     pub fn callstack(&self, max_frames: usize) -> Result<Vec<CallstackFrame>> {
         let regs = self.registers()?;
+        self.callstack_for_registers(&regs, max_frames)
+    }
+
+    fn callstack_for_registers(
+        &self,
+        regs: &RegisterState,
+        max_frames: usize,
+    ) -> Result<Vec<CallstackFrame>> {
         let mem = self.memory();
         let mut frames = vec![CallstackFrame {
             index: 0,
@@ -999,7 +1225,7 @@ impl DebugSession {
             symbol: self.format_symbol(regs.rip),
             via: String::from("context"),
         }];
-        let mut current = regs.clone();
+        let mut current = (*regs).clone();
         let mut visited: Vec<Address> = vec![regs.rip];
         while frames.len() < max_frames {
             let step = self.find_module_for_addr(current.rip).and_then(|module| {
@@ -1474,6 +1700,7 @@ impl DebugSession {
     }
 
     pub fn detach(mut self) -> Result<()> {
+        self.clear_api_return_sites();
         self.cleanup_followed();
         let _ = self.resume_pending();
         ffi::debug_detach(self.pid)?;
@@ -1874,6 +2101,7 @@ impl DebugSession {
         let _ = self.terminate_and_drain();
         self.tls_hits.clear();
         self.tls_bp_ids.clear();
+        self.clear_api_return_sites();
         self.breakpoints = BreakpointManager::default();
         self.api_hooks.clear();
         self.api_trace_enabled = false;
@@ -2489,6 +2717,9 @@ impl DebugSession {
                 let first_chance = ex.dwFirstChance != 0;
 
                 if is_breakpoint_code(code) {
+                    if self.complete_api_call_return(pid, tid, addr)? {
+                        return Ok(None);
+                    }
                     if let Some(guard) = self
                         .api_guards
                         .iter()
@@ -2527,8 +2758,9 @@ impl DebugSession {
                             .find(|hook| hook.address == addr)
                             .map(|hook| hook.name.clone());
                         if let Some(name) = &api_name {
-                            if let Ok(regs) = ffi::get_thread_registers(tid) {
-                                self.record_api_call(tid, name, [regs.rcx, regs.rdx, regs.r8, regs.r9]);
+                            if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                                regs.rip = addr;
+                                self.record_api_call_entry(tid, name, addr, &regs);
                             }
                         }
                         let mut cond_met = hit_count > skip_count as u64 && api_name.is_none();
@@ -2988,15 +3220,16 @@ impl DebugSession {
         guard: ApiGuard,
     ) -> Result<Option<StopReason>> {
         let mut regs = ffi::get_thread_registers(tid)?;
-        if let Some(name) = self
+        regs.rip = guard.address;
+        let hook_name = self
             .api_hooks
             .iter()
             .find(|hook| hook.address == guard.address)
-            .map(|hook| hook.name.clone())
-        {
-            self.record_api_call(tid, &name, [regs.rcx, regs.rdx, regs.r8, regs.r9]);
-        }
+            .map(|hook| hook.name.clone());
         let response = self.build_guard_response(&regs, guard);
+        if let Some(name) = hook_name {
+            self.record_api_guard_call(tid, &name, guard.address, &regs, response.map(|(s, _)| s));
+        }
         ffi::write_memory_forced(self.process, guard.address, &[guard.original_byte])?;
         if let Some((status, out_len)) = response {
             if let Some(len) = out_len {

@@ -232,9 +232,15 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "size": { "type": "integer" }
             }
         })),
-        tool("debug_api", "Trace imported Win32 API calls with register arguments: on, off, list, clear", json!({
+        tool("debug_api", "Trace Win32 API calls with decoded arguments, origin DLL, thread, call address, return value/status, duration, call stack and history: on, off, list [filter], detail <id>, clear, export json|csv [path], json, csv", json!({
             "type": "object",
-            "properties": { "action": { "type": "string" } }
+            "properties": {
+                "action": { "type": "string" },
+                "filter": { "type": "string" },
+                "id": { "type": "number" },
+                "format": { "type": "string" },
+                "path": { "type": "string" }
+            }
         })),
         tool("debug_hook", "Hook any address or module!api API with a traced software breakpoint that logs call arguments and auto-continues, or resolve an API address: add, remove, list, clear, resolve (target: hex address or module!export, optional name)", json!({
             "type": "object",

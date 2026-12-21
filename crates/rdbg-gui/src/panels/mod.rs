@@ -16,7 +16,7 @@ use rdbg_mcp::{ActivityFeed, AiActivity, McpEngineState};
 use rdbg_pe::{extract_iocs, extract_strings, StringEncoding};
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
-    apply_guards, checkpoint_action, format_api_calls, history_action, hook_parts,
+    apply_guards, checkpoint_action, filter_api_call_indices, history_action, hook_parts,
     process_action, resolve_address_lines, resolve_address_token, seh_entries, snapshot_action,
     tls_action,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,

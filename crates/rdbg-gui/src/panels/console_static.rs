@@ -922,7 +922,8 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 push_log(state, "(no active debug session)".into());
                 return true;
             };
-            let action = parts.get(1).copied();
+            let raw = parts[1..].join(" ");
+            let action = (!raw.is_empty()).then_some(raw.as_str());
             match api_trace_action(sess, action) {
                 Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
                 Err(e) => push_log(state, e),

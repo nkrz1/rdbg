@@ -157,7 +157,7 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `events` / `diagnostics [list\|clear\|<kind>] [text]` | Debug event log. |
 | `notify <text>`, `notify push <level> <text>`, `notify list\|clear` | GUI notifications. |
 | `snapshot` / `snap [save <name> [addr] [size]\|list\|diff <name>\|remove <name>\|clear]` | Memory snapshots and diff. |
-| `apitrace` / `api [on\|off\|list\|clear]` | Trace imported API calls with arguments. |
+| `apitrace` / `api [on\|off\|clear\|list [filter]\|detail <id>\|export json\|csv [path]\|json\|csv]` | Trace imported API calls: origin DLL, call/caller address, thread, decoded arguments, return value, status, duration, call stack; filter (`api=`, `dll=`, `tid=`, `arg=`, `status=`, text) and export JSON/CSV. |
 | `label [addr [text]]` / `comment [addr [text]]` | Persistent per-target labels and comments. |
 | `bookmark` / `bm [list\|<addr> [color] [text]\|remove <addr>\|clear]` | Persistent colored bookmarks. |
 | `threats [list\|apply <addr> <hex>\|revert [i]]` | Memory threats and reversible patches. |
@@ -259,7 +259,7 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 | `debug_snapshot` | `action`, `name`, `address`, `size` | save, list, diff, remove, clear. |
 | `debug_coverage` | `action` | start, stop, clear, list. |
 | `debug_trace` | `action` | enable, disable, clear, list. |
-| `debug_api` | `action` | API tracing: on, off, list, clear. |
+| `debug_api` | `action`, `filter`, `id`, `format`, `path` | API tracing: on, off, clear, list [filter], detail <id>, export json/csv [path], json, csv. |
 | `debug_hook` | `action`, `target`, `name` | add, remove, list, clear, resolve. |
 | `debug_events` | `action`, `kind`, `query`, `limit` | Diagnostic log: list, clear. |
 | `debug_notify` | `action`, `message`, `level` | Notifications: push, list, clear. |

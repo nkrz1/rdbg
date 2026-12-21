@@ -1047,7 +1047,9 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "apitrace" | "api" => {
-                match api_trace_action(&mut session, parts.get(1).copied()) {
+                let raw = parts[1..].join(" ");
+                let action = (!raw.is_empty()).then_some(raw.as_str());
+                match api_trace_action(&mut session, action) {
                     Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                     Err(e) => println!("{e}"),
                 }

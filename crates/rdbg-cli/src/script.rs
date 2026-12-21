@@ -558,8 +558,35 @@ impl<'a> HeadlessRunner<'a> {
             "watch" => self.watch_command(&parts),
             "snapshot" | "snap" => self.snapshot_command(&parts),
             "apitrace" | "api" => {
-                let action = parts.first().copied().unwrap_or("list");
-                self.call_and_push("debug_api", json!({ "action": action }));
+                let verb = parts.first().copied().unwrap_or("list");
+                let lower = verb.to_ascii_lowercase();
+                let mut payload = json!({ "action": verb });
+                match lower.as_str() {
+                    "list" | "filter" => {
+                        payload["action"] = json!("list");
+                        payload["filter"] = json!(parts[1..].join(" "));
+                    }
+                    "detail" => {
+                        if let Some(id) = parts.get(1).and_then(|p| p.parse::<u64>().ok()) {
+                            payload["id"] = json!(id);
+                        }
+                    }
+                    "export" => {
+                        if let Some(format) = parts.get(1) {
+                            payload["format"] = json!(format);
+                        }
+                        if parts.len() > 2 {
+                            payload["path"] = json!(parts[2..].join(" "));
+                        }
+                    }
+                    "json" | "csv" => {
+                        if parts.len() > 1 {
+                            payload["path"] = json!(parts[1..].join(" "));
+                        }
+                    }
+                    _ => {}
+                }
+                self.call_and_push("debug_api", payload);
             }
             "hook" => {
                 let (action, target, name) = parse_hook_args(&parts);

@@ -1610,7 +1610,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     .map(|sess| (sess.api_trace_enabled, sess.api_calls.clone()))
                     .unwrap_or_default()
             };
-            let mut api_action: Option<&str> = None;
+            let mut api_action: Option<String> = None;
             let mut messages: Vec<String> = Vec::new();
             ui.horizontal(|ui| {
                 if ui
@@ -1621,18 +1621,31 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     })
                     .clicked()
                 {
-                    api_action = Some(if enabled { "off" } else { "on" });
+                    api_action = Some(if enabled { "off" } else { "on" }.into());
                 }
                 if ui.button("Clear").clicked() {
-                    api_action = Some("clear");
+                    api_action = Some("clear".into());
                 }
-                ui.label(format!("{} call(s)", calls.len()));
+                ui.label("Filter:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.api_filter)
+                        .desired_width(180.0)
+                        .hint_text("api= tid= arg= status="),
+                );
+                let filtered = filter_api_call_indices(&calls, &state.api_filter);
+                ui.label(format!("{} / {} call(s)", filtered.len(), calls.len()));
+                if ui.button("Export JSON").clicked() {
+                    api_action = Some("export json api_calls.json".into());
+                }
+                if ui.button("Export CSV").clicked() {
+                    api_action = Some("export csv api_calls.csv".into());
+                }
             });
             if let Some(action) = api_action {
                 let mcp = mcp_arc(state);
                 let mut guard = lock_mcp(&mcp);
                 match guard.session.as_mut() {
-                    Some(sess) => match api_trace_action(sess, Some(action)) {
+                    Some(sess) => match api_trace_action(sess, Some(action.as_str())) {
                         Ok(lines) => messages.extend(lines),
                         Err(e) => messages.push(e),
                     },
@@ -1642,13 +1655,146 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             for line in messages {
                 push_log(state, line);
             }
+            let indices = filter_api_call_indices(&calls, &state.api_filter);
+            let selected_id = state.api_selected;
+            let mut clicked_id: Option<u64> = None;
             egui::ScrollArea::both()
+                .id_salt("api_calls_table")
+                .max_height(240.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for line in format_api_calls(&calls) {
-                        ui.label(egui::RichText::new(line).monospace());
+                    egui::Grid::new("api_calls_grid")
+                        .striped(true)
+                        .spacing([12.0, 2.0])
+                        .show(ui, |ui| {
+                            for header in [
+                                "#", "ID", "TID", "Module", "API", "Address", "Caller", "Return",
+                                "Status", "Time",
+                            ] {
+                                ui.label(egui::RichText::new(header).strong().small());
+                            }
+                            ui.end_row();
+                            if calls.is_empty() {
+                                ui.label(egui::RichText::new("(no api calls)").monospace());
+                                ui.end_row();
+                            }
+                            for &index in &indices {
+                                let call = &calls[index];
+                                let selected = selected_id == Some(call.id);
+                                if ui
+                                    .selectable_label(selected, format!("#{}", index + 1))
+                                    .clicked()
+                                {
+                                    clicked_id = Some(call.id);
+                                }
+                                let status_color = if call.status.contains("PENDING") {
+                                    egui::Color32::from_rgb(230, 200, 100)
+                                } else if call.status.contains("ERROR")
+                                    || call.status.contains("STATUS_ACCESS")
+                                    || call.status.contains("STATUS_INVALID")
+                                    || call.status.contains("FAILED")
+                                {
+                                    egui::Color32::from_rgb(240, 110, 110)
+                                } else if call.completed {
+                                    egui::Color32::from_rgb(150, 210, 150)
+                                } else {
+                                    egui::Color32::GRAY
+                                };
+                                ui.label(egui::RichText::new(call.id.to_string()).monospace());
+                                ui.label(egui::RichText::new(call.tid.to_string()).monospace());
+                                ui.label(egui::RichText::new(&call.module).monospace());
+                                ui.label(
+                                    egui::RichText::new(&call.name)
+                                        .monospace()
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(130, 190, 240)),
+                                );
+                                ui.label(format!("0x{:x}", call.address));
+                                ui.label(format!("0x{:x}", call.caller));
+                                ui.label(
+                                    call.return_value
+                                        .map(|v| format!("0x{v:x}"))
+                                        .unwrap_or_else(|| String::from("...")),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&call.status).color(status_color),
+                                );
+                                ui.label(call.formatted_duration());
+                                ui.end_row();
+                            }
+                        });
+                });
+            if let Some(id) = clicked_id {
+                state.api_selected = Some(id);
+            }
+            let selected_call = state
+                .api_selected
+                .and_then(|id| calls.iter().find(|c| c.id == id))
+                .or_else(|| indices.first().map(|&index| &calls[index]));
+            if let Some(call) = selected_call {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "id={} {}!{} tid={} status={} ret={} time={}",
+                            call.id,
+                            call.module,
+                            call.name,
+                            call.tid,
+                            call.status,
+                            call.return_value
+                                .map(|v| format!("0x{v:x}"))
+                                .unwrap_or_else(|| String::from("...")),
+                            call.formatted_duration()
+                        ))
+                        .monospace()
+                        .strong(),
+                    );
+                    if let Some(effect) = call.side_effect {
+                        ui.label(
+                            egui::RichText::new(format!("non-reversible: {effect}"))
+                                .small()
+                                .color(egui::Color32::from_rgb(240, 160, 90)),
+                        );
                     }
                 });
+                egui::ScrollArea::vertical()
+                    .id_salt("api_call_detail")
+                    .max_height(190.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("api_args_grid")
+                            .striped(true)
+                            .spacing([12.0, 2.0])
+                            .show(ui, |ui| {
+                                for header in ["#", "Name", "Pre-Call Value", "Decoded"] {
+                                    ui.label(egui::RichText::new(header).strong().small());
+                                }
+                                ui.end_row();
+                                for (arg_index, arg) in call.decoded_args.iter().enumerate() {
+                                    ui.label(format!("arg{}", arg_index + 1));
+                                    ui.label(egui::RichText::new(&arg.name).monospace().strong());
+                                    ui.label(format!("0x{:x}", arg.value));
+                                    ui.label(egui::RichText::new(&arg.decoded).monospace());
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Call stack:").strong().small());
+                        for frame in &call.callstack {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "#{} 0x{:x} {} [{}]",
+                                    frame.index, frame.address, frame.symbol, frame.via
+                                ))
+                                .monospace(),
+                            );
+                        }
+                        if call.callstack.is_empty() {
+                            ui.label(egui::RichText::new("(unavailable)").monospace());
+                        }
+                    });
+            }
         }
         BottomTab::Coverage => {
             let started = std::time::Instant::now();
