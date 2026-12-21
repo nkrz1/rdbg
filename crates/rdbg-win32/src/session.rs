@@ -143,6 +143,7 @@ pub struct DebugSession {
     pub debug_strings: Vec<String>,
     pub events: DiagnosticLog,
     entered_main: bool,
+    initial_break_seen: bool,
     stepping: bool,
     api_guards: Vec<ApiGuard>,
     protected_handles: Vec<u64>,
@@ -220,6 +221,7 @@ impl DebugSession {
             debug_strings: Vec::new(),
             events: DiagnosticLog::new(),
             entered_main: false,
+            initial_break_seen: false,
             stepping: false,
             api_guards: Vec::new(),
             protected_handles: Vec::new(),
@@ -852,6 +854,7 @@ impl DebugSession {
         self.active_tid = tid;
         self.exited = None;
         self.entered_main = false;
+        self.initial_break_seen = false;
         self.pending_continue = None;
         self.rearm_sw_bp.clear();
         self.stop_on_rearm = false;
@@ -1347,7 +1350,9 @@ impl DebugSession {
                     path.clone(),
                 );
                 self.modules = ffi::list_modules(self.pid).unwrap_or_default();
-                self.install_api_guards();
+                if self.initial_break_seen {
+                    self.install_api_guards();
+                }
                 if self.break_on_dll_load {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::DllLoad(path)));
@@ -1526,6 +1531,7 @@ impl DebugSession {
                         "system breakpoint",
                     );
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                    self.initial_break_seen = true;
                     return Ok(Some(StopReason::InitialBreak));
                 }
 
