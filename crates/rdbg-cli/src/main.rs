@@ -21,7 +21,7 @@ use rdbg_pe::{
 };
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
-    coverage_action, snapshot_action,
+    coverage_action, resolve_address_token, snapshot_action,
     export_live_patch_file, format_breakpoints, format_callstack, format_live_patches,
     format_maps, format_modules, format_stack_rows, format_threads, import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
@@ -248,7 +248,23 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 break;
             }
             "regs" => {
-                if let Ok(r) = session.registers() {
+                let frame_index = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                let regs = if frame_index == 0 {
+                    session.registers()
+                } else {
+                    let frames = session.callstack(64).unwrap_or_default();
+                    match frames.get(frame_index) {
+                        Some(frame) => session.frame_registers(frame),
+                        None => {
+                            println!("regs failed: frame index out of range: {frame_index}");
+                            continue;
+                        }
+                    }
+                };
+                if let Ok(r) = regs {
+                    if frame_index > 0 {
+                        println!("frame #{frame_index}");
+                    }
                     println!("RIP=0x{:016x} RSP=0x{:016x} RBP=0x{:016x} RFLAGS=0x{:x}", r.rip, r.rsp, r.rbp, r.rflags);
                     println!("RAX=0x{:016x} RBX=0x{:016x} RCX=0x{:016x} RDX=0x{:016x}", r.rax, r.rbx, r.rcx, r.rdx);
                     println!("RSI=0x{:016x} RDI=0x{:016x} R8 =0x{:016x} R9 =0x{:016x}", r.rsi, r.rdi, r.r8, r.r9);
@@ -368,42 +384,46 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     println!("{line}");
                 }
             }
-            "bp" => {
-                if let Some(addr) = parts.get(1).and_then(|s| parse_hex_u64(s)) {
-                    match add_software_breakpoint(&mut session, addr) {
+            "bp" => match parts.get(1) {
+                Some(token) => match resolve_address_token(&session.modules, token) {
+                    Ok(addr) => match add_software_breakpoint(&mut session, addr) {
                         Ok(id) => println!("Breakpoint #{id} (software) set at 0x{addr:x}"),
                         Err(e) => println!("bp failed: {e}"),
+                    },
+                    Err(e) => println!("bp failed: {e}"),
+                },
+                None => println!("usage: bp <addr|module!api>"),
+            },
+            "bph" => match parts.get(1) {
+                Some(token) => match resolve_address_token(&session.modules, token) {
+                    Ok(addr) => {
+                        let slot = parts.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                        let size = parts.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
+                        match add_hardware_breakpoint(&mut session, addr, slot, size) {
+                            Ok(id) => println!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
+                            Err(e) => println!("bph failed: {e}"),
+                        }
                     }
-                } else {
-                    println!("usage: bp 0xADDR");
-                }
-            }
-            "bph" => {
-                if let Some(addr) = parts.get(1).and_then(|s| parse_hex_u64(s)) {
-                    let slot = parts.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                    let size = parts.get(3).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
-                    match add_hardware_breakpoint(&mut session, addr, slot, size) {
-                        Ok(id) => println!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
-                        Err(e) => println!("bph failed: {e}"),
+                    Err(e) => println!("bph failed: {e}"),
+                },
+                None => println!("usage: bph <addr|module!api> [slot] [size]"),
+            },
+            "bpm" => match parts.get(1) {
+                Some(token) => match resolve_address_token(&session.modules, token) {
+                    Ok(addr) => {
+                        let size = parts
+                            .get(2)
+                            .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex_u64(s)))
+                            .unwrap_or(0x1000);
+                        match add_memory_breakpoint(&mut session, addr, size) {
+                            Ok(id) => println!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
+                            Err(e) => println!("bpm failed: {e}"),
+                        }
                     }
-                } else {
-                    println!("usage: bph 0xADDR [slot] [size]");
-                }
-            }
-            "bpm" => {
-                if let Some(addr) = parts.get(1).and_then(|s| parse_hex_u64(s)) {
-                    let size = parts
-                        .get(2)
-                        .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex_u64(s)))
-                        .unwrap_or(0x1000);
-                    match add_memory_breakpoint(&mut session, addr, size) {
-                        Ok(id) => println!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
-                        Err(e) => println!("bpm failed: {e}"),
-                    }
-                } else {
-                    println!("usage: bpm 0xADDR [size]");
-                }
-            }
+                    Err(e) => println!("bpm failed: {e}"),
+                },
+                None => println!("usage: bpm <addr|module!api> [size]"),
+            },
             "bl" => {
                 for line in format_breakpoints(&session.breakpoints.list()) {
                     println!("{line}");
@@ -473,6 +493,14 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "label" | "comment" => run_live_annotation(&session, parts[0], &parts[1..]),
+            "bookmark" | "bookmarks" | "bm" => run_live_bookmark(&session, &parts[1..]),
+            "shortcut" | "shortcuts" => {
+                let args = build_shortcut_args(&parts[1..]);
+                let mut guard = mcp_state.lock().unwrap_or_else(|p| p.into_inner());
+                let value = rdbg_mcp::call_tool(&mut guard, "debug_shortcuts", &args);
+                let text = value["content"][0]["text"].as_str().unwrap_or("");
+                println!("{text}");
+            }
             "patch" => {
                 match parse_patch_action(parts.get(1).copied()) {
                     Some(PatchAction::List) => {
@@ -904,14 +932,82 @@ fn run_live_annotation(session: &DebugSession, head: &str, args: &[&str]) {
     }
 }
 
+fn build_shortcut_args(parts: &[&str]) -> serde_json::Value {
+    match parts.first().copied().unwrap_or("list").to_ascii_lowercase().as_str() {
+        "list" | "get" => serde_json::json!({ "action": "get" }),
+        "reset" => serde_json::json!({ "action": "reset" }),
+        "set" => serde_json::json!({
+            "action": "set",
+            "shortcut": parts.get(1).copied().unwrap_or(""),
+            "keys": parts.get(2..).map(|p| p.join(" ")).unwrap_or_default()
+        }),
+        other => serde_json::json!({
+            "action": "set",
+            "shortcut": other,
+            "keys": parts.get(1..).map(|p| p.join(" ")).unwrap_or_default()
+        }),
+    }
+}
+
+fn run_live_bookmark(session: &DebugSession, args: &[&str]) {
+    let Some(target) = session.executable_path().map(str::to_string) else {
+        println!("bookmarks: no executable path for this session");
+        return;
+    };
+    let mut bookmarks = rdbg_core::Bookmarks::load(&target);
+    let token = args.first().copied().unwrap_or("list");
+    let (action, addr, text, color) = match token.to_ascii_lowercase().as_str() {
+        "list" => ("list", None, String::new(), None),
+        "clear" => ("clear", None, String::new(), None),
+        "remove" | "delete" => {
+            let Some(addr) = args.get(1).and_then(|s| parse_hex_u64(s)) else {
+                println!("usage: bookmark remove <addr>");
+                return;
+            };
+            ("remove", Some(addr), String::new(), None)
+        }
+        _ => {
+            let Some(addr) = parse_hex_u64(token) else {
+                println!("usage: bookmark [list | <addr> [color] [text] | remove <addr> | clear]");
+                return;
+            };
+            let next = args.get(1).copied();
+            let (color, text_start) = match next {
+                Some(c) if rdbg_core::normalize_bookmark_color(c).is_some() => (Some(c), 2),
+                Some(_) => (None, 1),
+                None => (None, 1),
+            };
+            let text = args
+                .get(text_start..)
+                .map(|parts| parts.join(" "))
+                .unwrap_or_default();
+            ("set", Some(addr), text, color)
+        }
+    };
+    match rdbg_core::bookmark_action(&mut bookmarks, Some(action), addr, &text, color) {
+        Ok(lines) => {
+            for line in &lines {
+                println!("{line}");
+            }
+            if action != "list" {
+                if let Err(e) = bookmarks.save(&target) {
+                    println!("bookmarks save failed: {e}");
+                }
+            }
+        }
+        Err(e) => println!("{e}"),
+    }
+}
+
 fn print_console_help() {
     println!("Execution: c, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
-    println!("Views:     regs, stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
+    println!("Views:     regs [frame], stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
     println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
     println!("Modules:   loadlib <dll_path>, freelib <module>");
-    println!("Breakpoints: bp <addr>, bph <addr> [slot] [size], bpm <addr> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
+    println!("Breakpoints: bp <addr|module!api>, bph <addr|module!api> [slot] [size], bpm <addr|module!api> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>");
     println!("Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]");
-    println!("Notes:     label [addr [text]] | comment [addr [text]] | setrip 0xADDR");
+    println!("Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR");
+    println!("Shortcuts: shortcut [list | set <action> <keys> | reset]");
     println!("Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|magic> <q>");
     println!("Security:  guards, guards-revert, inj, threats, iocs-live, msgbox, input, dump [file]");
     println!("Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false");

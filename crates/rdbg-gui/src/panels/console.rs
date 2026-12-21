@@ -16,6 +16,14 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         run_annotation_command(state, head, rest);
         return;
     }
+    if matches!(head, "bookmark" | "bookmarks" | "bm") {
+        run_bookmark_command(state, head, rest);
+        return;
+    }
+    if matches!(head, "shortcut" | "shortcuts") {
+        settings::run_shortcuts_command(state, head, rest);
+        return;
+    }
     if state.mode == GuiMode::Static && is_runtime_console_cmd(head) {
         push_log(state, format!("{head}: runtime only"));
         return;
@@ -99,14 +107,34 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             Err(e) => push_log(state, format!("restart failed: {e}")),
         },
         "regs" => {
-            if let Ok(r) = sess.registers() {
-                push_log(
-                    state,
-                    format!(
-                        "RIP=0x{:x} RSP=0x{:x} RAX=0x{:x} RFLAGS=0x{:x}",
-                        r.rip, r.rsp, r.rax, r.rflags
-                    ),
-                );
+            let frame_index = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let regs = if frame_index == 0 {
+                sess.registers()
+            } else {
+                let frames = sess.callstack(64).unwrap_or_default();
+                match frames.get(frame_index) {
+                    Some(frame) => sess.frame_registers(frame),
+                    None => Err(rdbg_core::RdbgError::Unsupported(format!(
+                        "frame index out of range: {frame_index}"
+                    ))),
+                }
+            };
+            match regs {
+                Ok(r) => {
+                    let prefix = if frame_index == 0 {
+                        String::new()
+                    } else {
+                        format!("frame #{frame_index} ")
+                    };
+                    push_log(
+                        state,
+                        format!(
+                            "{prefix}RIP=0x{:x} RSP=0x{:x} RAX=0x{:x} RFLAGS=0x{:x}",
+                            r.rip, r.rsp, r.rax, r.rflags
+                        ),
+                    );
+                }
+                Err(e) => push_log(state, format!("regs failed: {e}")),
             }
         }
         "bt" => {
@@ -119,48 +147,57 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 push_log(state, line);
             }
         }
-        "bp" => match parts.get(1).and_then(|s| parse_hex(s)) {
-            Some(addr) => match add_software_breakpoint(sess, addr) {
-                Ok(id) => push_log(state, format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
-                Err(e) => push_log(state, format!("bp at 0x{addr:x} failed: {e}")),
+        "bp" => match parts.get(1) {
+            Some(token) => match resolve_address_token(&sess.modules, token) {
+                Ok(addr) => match add_software_breakpoint(sess, addr) {
+                    Ok(id) => push_log(state, format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
+                    Err(e) => push_log(state, format!("bp at 0x{addr:x} failed: {e}")),
+                },
+                Err(e) => push_log(state, format!("bp {token} failed: {e}")),
             },
-            None => push_log(state, "usage: bp 0xADDR".into()),
+            None => push_log(state, "usage: bp <addr|module!api>".into()),
         },
-        "bph" => match parts.get(1).and_then(|s| parse_hex(s)) {
-            Some(addr) => {
-                let slot = parts
-                    .get(2)
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(0);
-                let size = parts
-                    .get(3)
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(1);
-                match add_hardware_breakpoint(sess, addr, slot, size) {
-                    Ok(id) => push_log(
-                        state,
-                        format!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
-                    ),
-                    Err(e) => push_log(state, format!("bph at 0x{addr:x} failed: {e}")),
+        "bph" => match parts.get(1) {
+            Some(token) => match resolve_address_token(&sess.modules, token) {
+                Ok(addr) => {
+                    let slot = parts
+                        .get(2)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(0);
+                    let size = parts
+                        .get(3)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(1);
+                    match add_hardware_breakpoint(sess, addr, slot, size) {
+                        Ok(id) => push_log(
+                            state,
+                            format!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
+                        ),
+                        Err(e) => push_log(state, format!("bph at 0x{addr:x} failed: {e}")),
+                    }
                 }
-            }
-            None => push_log(state, "usage: bph 0xADDR [slot] [size]".into()),
+                Err(e) => push_log(state, format!("bph {token} failed: {e}")),
+            },
+            None => push_log(state, "usage: bph <addr|module!api> [slot] [size]".into()),
         },
-        "bpm" => match parts.get(1).and_then(|s| parse_hex(s)) {
-            Some(addr) => {
-                let size = parts
-                    .get(2)
-                    .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex(s)))
-                    .unwrap_or(0x1000);
-                match add_memory_breakpoint(sess, addr, size) {
-                    Ok(id) => push_log(
-                        state,
-                        format!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
-                    ),
-                    Err(e) => push_log(state, format!("bpm at 0x{addr:x} failed: {e}")),
+        "bpm" => match parts.get(1) {
+            Some(token) => match resolve_address_token(&sess.modules, token) {
+                Ok(addr) => {
+                    let size = parts
+                        .get(2)
+                        .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex(s)))
+                        .unwrap_or(0x1000);
+                    match add_memory_breakpoint(sess, addr, size) {
+                        Ok(id) => push_log(
+                            state,
+                            format!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
+                        ),
+                        Err(e) => push_log(state, format!("bpm at 0x{addr:x} failed: {e}")),
+                    }
                 }
-            }
-            None => push_log(state, "usage: bpm 0xADDR [size]".into()),
+                Err(e) => push_log(state, format!("bpm {token} failed: {e}")),
+            },
+            None => push_log(state, "usage: bpm <addr|module!api> [size]".into()),
         },
         "bl" => {
             let lines = format_breakpoints(&sess.breakpoints.list());
@@ -357,6 +394,7 @@ pub(crate) fn take_session_from_state(state: &GuiState) -> Option<rdbg_win32::De
 
 pub(crate) fn reset_view_after_live_session(state: &mut GuiState) {
     state.last_live_rip = 0;
+    state.selected_frame = None;
     state.disasm_lines.clear();
     state.disasm_key.clear();
     let entry = {
@@ -424,6 +462,7 @@ pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "btab.breakpoints",
         BottomTab::Patches => "btab.patches",
         BottomTab::Watch => "btab.watch",
+        BottomTab::Bookmarks => "btab.bookmarks",
         BottomTab::ApiCalls => "btab.apicalls",
         BottomTab::Coverage => "btab.coverage",
         BottomTab::Trace => "btab.trace",

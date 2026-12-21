@@ -96,6 +96,7 @@ fn hex_layout_job(
 }
 
 pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
+    let bookmarks = bookmark_marks(state);
     ui.horizontal(|ui| {
         let input = ui.add(
             egui::TextEdit::singleline(&mut state.hex_addr_input)
@@ -308,6 +309,13 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                     if addr_resp.clicked() {
                                         nav = Some(row_addr);
                                     }
+                                    if let Some((color, _)) = bookmarks.get(&row_addr) {
+                                        ui.label(
+                                            egui::RichText::new("★")
+                                                .monospace()
+                                                .color(*color),
+                                        );
+                                    }
                                     addr_resp.context_menu(|ui| {
                                         if ui.button("Copy address").clicked() {
                                             ui.ctx().copy_text(format!("0x{row_addr:x}"));
@@ -332,6 +340,10 @@ pub(crate) fn render_hex_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                         }
                                         if ui.button("Add to Watch").clicked() {
                                             bp_action = Some(RowMenuAction::AddWatch(row_addr));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Add / edit bookmark").clicked() {
+                                            bp_action = Some(RowMenuAction::Bookmark(row_addr));
                                             ui.close_menu();
                                         }
                                         if ui.button("Edit bytes...").clicked() {

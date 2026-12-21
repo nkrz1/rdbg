@@ -46,6 +46,7 @@ pub enum BottomTab {
     Breakpoints,
     Patches,
     Watch,
+    Bookmarks,
     ApiCalls,
     Coverage,
     Trace,
@@ -250,6 +251,9 @@ pub struct GuiState {
     pub graph_pan: egui::Vec2,
     pub graph_zoom: f32,
     pub editing_reg: Option<(String, String)>,
+    pub selected_frame: Option<usize>,
+    pub bookmark_edit: Option<(Address, String, String)>,
+    pub shortcuts_revision: u64,
 }
 
 impl Default for GuiState {
@@ -369,6 +373,9 @@ impl Default for GuiState {
             patch_1337_path: String::from("patch.1337"),
             graph_pan: egui::Vec2::ZERO,
             graph_zoom: 1.0,
+            selected_frame: None,
+            bookmark_edit: None,
+            shortcuts_revision: 0,
         }
     }
 }

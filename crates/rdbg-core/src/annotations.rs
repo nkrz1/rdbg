@@ -45,21 +45,25 @@ fn sanitize_name(target: &str) -> String {
     }
 }
 
-pub fn annotations_path(target: &str) -> PathBuf {
-    PathBuf::from("annotations").join(format!(
-        "{}_{:016x}.txt",
+pub(crate) fn target_data_path(dir: &str, extension: &str, target: &str) -> PathBuf {
+    PathBuf::from(dir).join(format!(
+        "{}_{:016x}.{extension}",
         sanitize_name(target),
         path_hash(target)
     ))
 }
 
-fn escape_text(text: &str) -> String {
+pub fn annotations_path(target: &str) -> PathBuf {
+    target_data_path("annotations", "txt", target)
+}
+
+pub(crate) fn escape_text(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\t', "\\t")
         .replace(['\n', '\r'], "\\n")
 }
 
-fn unescape_text(text: &str) -> String {
+pub(crate) fn unescape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

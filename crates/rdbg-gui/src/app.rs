@@ -90,6 +90,7 @@ impl RdbgApp {
                         "disassembler" => settings::SettingsTab::Disassembler,
                         "interface" => settings::SettingsTab::Interface,
                         "fonts" => settings::SettingsTab::Fonts,
+                        "shortcuts" => settings::SettingsTab::Shortcuts,
                         "theme" => settings::SettingsTab::Theme,
                         _ => settings::SettingsTab::Events,
                     };
@@ -141,6 +142,7 @@ impl eframe::App for RdbgApp {
         poll_continue(state);
         settings::sync_session(state);
         settings::sync_fonts(state, ctx);
+        settings::sync_shortcuts(state);
         let title = if state.settings.interface.full_executable_path_in_title {
             format!("rdbg {} — {}", state.mode.label(), state.target_path)
         } else {
@@ -164,122 +166,10 @@ impl eframe::App for RdbgApp {
             || state.shortcuts_open
             || state.bp_condition_edit.is_some()
             || state.hex_edit.is_some()
+            || state.bookmark_edit.is_some()
             || state.pdb_prompt.is_some();
-        let open_palette = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::P)
-        }) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K));
-        if open_palette && !locked {
-            state.palette_open = true;
-            state.palette_query.clear();
-            state.palette_focus = true;
-        }
         if !locked && !modal_open && !ctx.wants_keyboard_input() {
-            let f1 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1));
-            let f2 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
-            let f3 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3));
-            let f4 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4));
-            let f5 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5));
-            let f7 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F7));
-            let f8 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8));
-            let f9 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9));
-            let ctrl_f9 = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F9));
-            let x = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::X));
-            let g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::G));
-            let h = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::H));
-            let m = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::M));
-            let b = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::B));
-            let c_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::C));
-            let d = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D));
-            let ctrl_g = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::G));
-            let ctrl_z = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z));
-            let ctrl_y = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Y));
-            let space = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
-            let semi = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Semicolon));
-            let colon = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Colon));
-            if f1 {
-                state.shortcuts_open = true;
-            }
-            if f2 && state.cursor_addr != 0 {
-                panels::toggle_breakpoint_at(state, state.cursor_addr);
-            }
-            if f3 {
-                goto_next_breakpoint(state);
-            }
-            let has_session = mcp_lock(state).session.is_some();
-            if f4 && has_session && state.cursor_addr != 0 {
-                let cursor = state.cursor_addr;
-                run_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
-            }
-            if f5 {
-                panels::decompile_shortcut(state);
-            }
-            if (f7 || f8 || f9 || ctrl_f9) && has_session {
-                let polling = mcp_lock(state)
-                    .session
-                    .as_ref()
-                    .map(|sess| sess.is_polling())
-                    .unwrap_or(false);
-                if !polling {
-                    if f7 {
-                        run_control_action(state, "Step Into", |sess| sess.step_into());
-                    }
-                    if f8 {
-                        run_control_action(state, "Step Over", |sess| sess.step_over());
-                    }
-                    if f9 {
-                        start_continue(state);
-                    }
-                    if ctrl_f9 {
-                        run_control_action(state, "Until Return", |sess| sess.until_return());
-                    }
-                }
-            }
-            if x {
-                panels::open_xrefs_at_cursor(state);
-            }
-            if g {
-                state.center_tab = CenterTab::Cfg;
-                state.main_open = true;
-            }
-            if h {
-                if state.cursor_addr != 0 {
-                    state.hex_addr_input = format!("0x{:x}", state.cursor_addr);
-                }
-                state.center_tab = CenterTab::Hex;
-                state.main_open = true;
-            }
-            if m {
-                state.bottom_tab = panels::BottomTab::Maps;
-            }
-            if b {
-                state.bottom_tab = panels::BottomTab::Breakpoints;
-            }
-            if c_key {
-                state.center_tab = CenterTab::Cpu;
-                state.main_open = true;
-            }
-            if d {
-                state.center_tab = CenterTab::Disassembly;
-                state.main_open = true;
-            }
-            if ctrl_g {
-                panels::open_goto_dialog(state);
-            }
-            if ctrl_z || ctrl_y {
-                apply_patch_history_shortcut(state, ctrl_z);
-            }
-            let asm_view = state.main_open
-                && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
-            if space && asm_view {
-                panels::open_assemble_dialog(state);
-            }
-            if semi && asm_view {
-                panels::open_comment_editor_at_cursor(state);
-            }
-            if colon && asm_view {
-                panels::open_label_editor_at_cursor(state);
-            }
+            handle_shortcuts(ctx, state);
         }
         state.action_targets.clear();
         overlay::sync_ai_console(&mut state.console_log, &mut state.ai_seen_sequence, &entries);
@@ -340,6 +230,7 @@ impl eframe::App for RdbgApp {
         if !locked {
             panels::render_comment_dialog(ctx, state);
             panels::render_label_dialog(ctx, state);
+            panels::render_bookmark_dialog(ctx, state);
             panels::render_goto_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
             panels::render_bp_condition_dialog(ctx, state);
@@ -707,6 +598,7 @@ fn timed_session_action<R>(
 }
 
 fn record_stop(state: &mut GuiState, reason: &str) {
+    state.selected_frame = None;
     let info = {
         let guard = mcp_lock(state);
         guard.session.as_ref().map(|sess| {
@@ -791,6 +683,137 @@ pub(crate) fn run_control_action(
     let result = with_session(state, action);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     finish_control_result(state, label, result, elapsed);
+}
+
+fn shortcut_triggered(ctx: &egui::Context, spec: &str) -> bool {
+    let Some(chords) = rdbg_core::parse_binding_list(spec) else {
+        return false;
+    };
+    let mut fired = false;
+    for chord in chords {
+        let Some(key) = egui::Key::from_name(&chord.key) else {
+            continue;
+        };
+        let modifiers = egui::Modifiers {
+            alt: chord.alt,
+            ctrl: chord.ctrl,
+            shift: chord.shift,
+            mac_cmd: false,
+            command: chord.ctrl,
+        };
+        if ctx.input_mut(|i| i.consume_key(modifiers, key)) {
+            fired = true;
+        }
+    }
+    fired
+}
+
+fn handle_shortcuts(ctx: &egui::Context, state: &mut GuiState) {
+    for action in rdbg_core::SHORTCUT_ACTIONS {
+        let spec = state
+            .settings
+            .shortcuts
+            .bindings
+            .get(action.id)
+            .cloned()
+            .unwrap_or_else(|| action.default_binding.to_string());
+        if shortcut_triggered(ctx, &spec) {
+            apply_shortcut_action(state, action.id);
+        }
+    }
+}
+
+fn apply_shortcut_action(state: &mut GuiState, action: &str) {
+    match action {
+        "help" => state.shortcuts_open = true,
+        "toggle_breakpoint" => {
+            if state.cursor_addr != 0 {
+                panels::toggle_breakpoint_at(state, state.cursor_addr);
+            }
+        }
+        "next_breakpoint" => goto_next_breakpoint(state),
+        "run_to_cursor" => {
+            let has_session = mcp_lock(state).session.is_some();
+            if has_session && state.cursor_addr != 0 {
+                let cursor = state.cursor_addr;
+                run_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+            }
+        }
+        "decompile" => panels::decompile_shortcut(state),
+        "step_into" | "step_over" | "continue_run" | "until_return" => {
+            let has_session = mcp_lock(state).session.is_some();
+            if !has_session {
+                return;
+            }
+            let polling = mcp_lock(state)
+                .session
+                .as_ref()
+                .map(|sess| sess.is_polling())
+                .unwrap_or(false);
+            if polling {
+                return;
+            }
+            match action {
+                "step_into" => run_control_action(state, "Step Into", |sess| sess.step_into()),
+                "step_over" => run_control_action(state, "Step Over", |sess| sess.step_over()),
+                "continue_run" => start_continue(state),
+                _ => run_control_action(state, "Until Return", |sess| sess.until_return()),
+            }
+        }
+        "xrefs" => panels::open_xrefs_at_cursor(state),
+        "cfg" => {
+            state.center_tab = CenterTab::Cfg;
+            state.main_open = true;
+        }
+        "hex" => {
+            if state.cursor_addr != 0 {
+                state.hex_addr_input = format!("0x{:x}", state.cursor_addr);
+            }
+            state.center_tab = CenterTab::Hex;
+            state.main_open = true;
+        }
+        "maps" => state.bottom_tab = panels::BottomTab::Maps,
+        "breakpoints" => state.bottom_tab = panels::BottomTab::Breakpoints,
+        "cpu" => {
+            state.center_tab = CenterTab::Cpu;
+            state.main_open = true;
+        }
+        "disassembly" => {
+            state.center_tab = CenterTab::Disassembly;
+            state.main_open = true;
+        }
+        "goto" => panels::open_goto_dialog(state),
+        "palette" => {
+            state.palette_open = true;
+            state.palette_query.clear();
+            state.palette_focus = true;
+        }
+        "patch_undo" => apply_patch_history_shortcut(state, true),
+        "patch_redo" => apply_patch_history_shortcut(state, false),
+        "assemble" => {
+            let asm_view = state.main_open
+                && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
+            if asm_view {
+                panels::open_assemble_dialog(state);
+            }
+        }
+        "comment" => {
+            let asm_view = state.main_open
+                && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
+            if asm_view {
+                panels::open_comment_editor_at_cursor(state);
+            }
+        }
+        "label" => {
+            let asm_view = state.main_open
+                && matches!(state.center_tab, CenterTab::Disassembly | CenterTab::Cpu);
+            if asm_view {
+                panels::open_label_editor_at_cursor(state);
+            }
+        }
+        "bookmark" => panels::open_bookmark_editor_at_cursor(state),
+        _ => {}
+    }
 }
 
 fn apply_patch_history_shortcut(state: &mut GuiState, undo: bool) {
@@ -964,6 +987,7 @@ pub(crate) fn launch_debug(state: &mut GuiState) {
             Ok(sess) => {
                 let rip = sess.registers().map(|r| r.rip).unwrap_or(0);
                 guard.session = Some(sess);
+                guard.sync_bookmarks();
                 Ok(rip)
             }
             Err(e) => Err(e.to_string()),
@@ -1007,6 +1031,7 @@ pub(crate) fn load_static_pe(state: &mut GuiState) {
                     let mut guard = mcp_lock(state);
                     guard.pe_path = Some(state.target_path.clone());
                     guard.pe = Some(pe);
+                    guard.sync_bookmarks();
                 }
                 state.pdb_prompt = pdb_prompt;
                 state.pdb_loading = false;

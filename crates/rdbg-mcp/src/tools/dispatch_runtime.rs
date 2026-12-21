@@ -79,6 +79,28 @@ pub(crate) fn dispatch_runtime(
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             trace_action(sess, Some(action)).map(|lines| lines.join("\n"))
         }
+        "debug_shortcuts" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("get");
+            match action {
+                "get" | "list" => Ok(state.shortcuts.summary()),
+                "set" => {
+                    let id = req_str(args, "shortcut")?;
+                    let keys = req_str(args, "keys")?;
+                    state.shortcuts.set_binding(id, keys)?;
+                    state.shortcuts_revision = state.shortcuts_revision.wrapping_add(1);
+                    Ok(state.shortcuts.summary())
+                }
+                "reset" => {
+                    state.shortcuts.reset();
+                    state.shortcuts_revision = state.shortcuts_revision.wrapping_add(1);
+                    Ok(state.shortcuts.summary())
+                }
+                _ => Err(format!("unknown debug_shortcuts action: {action}")),
+            }
+        }
         "debug_fonts" => {
             let action = args
                 .get("action")

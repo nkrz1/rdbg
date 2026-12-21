@@ -15,7 +15,7 @@ use rdbg_disasm::{
 use rdbg_pe::{extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer};
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
-    apply_guards, snapshot_action,
+    apply_guards, resolve_address_token, snapshot_action,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
     import_live_patch_file, redo_live_patches, revert_guards, revert_live_patches,
@@ -47,7 +47,7 @@ pub use dispatch::call_tool;
 pub use schema::list_tools;
 pub use state::{
     address_translation, apply_address_translation, discover_pe_functions, pe_static_address,
-    resolve_function_name, FontConfig, FunctionInfo, McpEngineState, Notification,
+    resolve_function_name, FontConfig, FunctionInfo, McpEngineState, Notification, ShortcutConfig,
 };
 
 pub(crate) use dispatch_analysis::*;
@@ -113,7 +113,10 @@ fn resolve_breakpoint_ids(
     if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
         return Ok(vec![id as u32]);
     }
-    if let Some(addr) = args.get("address").and_then(|v| v.as_str()).and_then(parse_hex) {
+    if let Some(addr_text) = args.get("address").and_then(|v| v.as_str()) {
+        let addr = parse_hex(addr_text.trim())
+            .or_else(|| resolve_address_token(&sess.modules, addr_text).ok())
+            .ok_or_else(|| format!("invalid address: {addr_text}"))?;
         let ids = sess.breakpoints.ids_for_address(addr);
         if ids.is_empty() {
             return Err(format!("no breakpoint at 0x{addr:x}"));

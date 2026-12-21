@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::panels::GuiState;
+use crate::panels::{run_mcp_call, GuiState};
 use crate::theme::{self, ThemeColors};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,7 @@ pub enum SettingsTab {
     Disassembler,
     Interface,
     Fonts,
+    Shortcuts,
     Theme,
 }
 
@@ -308,6 +309,34 @@ pub fn apply_fonts(ctx: &egui::Context, settings: &FontSettings) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutSettings {
+    pub bindings: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            bindings: rdbg_core::default_shortcut_bindings(),
+        }
+    }
+}
+
+impl ShortcutSettings {
+    pub fn from_config(config: &rdbg_mcp::ShortcutConfig) -> Self {
+        Self {
+            bindings: config.bindings.clone(),
+        }
+    }
+
+    pub fn to_config(&self) -> rdbg_mcp::ShortcutConfig {
+        rdbg_mcp::ShortcutConfig {
+            bindings: self.bindings.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -317,6 +346,7 @@ pub struct Settings {
     pub disassembler: DisassemblerSettings,
     pub interface: InterfaceSettings,
     pub fonts: FontSettings,
+    pub shortcuts: ShortcutSettings,
     pub theme: ThemeColors,
 }
 
@@ -483,6 +513,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     (SettingsTab::Disassembler, "Disassembler"),
                     (SettingsTab::Interface, "Interface"),
                     (SettingsTab::Fonts, "Fonts"),
+                    (SettingsTab::Shortcuts, "Shortcuts"),
                     (SettingsTab::Theme, "Theme"),
                 ] {
                     ui.selectable_value(&mut state.settings_tab, tab, label);
@@ -501,6 +532,7 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
                     SettingsTab::Disassembler => render_disassembler_tab(ui, &mut draft),
                     SettingsTab::Interface => render_interface_tab(ui, &mut draft),
                     SettingsTab::Fonts => render_fonts_tab(ui, state, &mut draft),
+                    SettingsTab::Shortcuts => render_shortcuts_tab(ui, &mut draft),
                     SettingsTab::Theme => render_theme_tab(ui, &mut draft),
                 });
             ui.separator();
@@ -528,21 +560,30 @@ pub fn render_settings_window(ctx: &egui::Context, state: &mut GuiState) {
         draft = Settings::default();
     }
     if save {
-        let new_theme = draft.theme;
-        state.settings = draft;
-        theme::set_active(new_theme);
-        theme::apply(ctx);
-        apply_fonts(ctx, &state.settings.fonts);
-        if let Err(e) = save_settings(&state.settings) {
-            state
-                .console_log
-                .push(format!("[settings] save error: {e}"));
-        } else {
-            state.console_log.push("[settings] saved".into());
+        match rdbg_core::normalize_shortcut_bindings(&draft.shortcuts.bindings) {
+            Ok(bindings) => {
+                draft.shortcuts.bindings = bindings;
+                let new_theme = draft.theme;
+                state.settings = draft;
+                theme::set_active(new_theme);
+                theme::apply(ctx);
+                apply_fonts(ctx, &state.settings.fonts);
+                if let Err(e) = save_settings(&state.settings) {
+                    state
+                        .console_log
+                        .push(format!("[settings] save error: {e}"));
+                } else {
+                    state.console_log.push("[settings] saved".into());
+                }
+                apply_to_session(state);
+                state.settings_open = false;
+                state.settings_draft = None;
+            }
+            Err(e) => {
+                state.console_log.push(format!("[settings] {e}"));
+                state.settings_draft = Some(draft);
+            }
         }
-        apply_to_session(state);
-        state.settings_open = false;
-        state.settings_draft = None;
     } else if cancel || !window_open {
         state.settings_open = false;
         state.settings_draft = None;
@@ -970,6 +1011,130 @@ fn render_fonts_tab(ui: &mut egui::Ui, state: &GuiState, draft: &mut Settings) {
     );
 }
 
+fn render_shortcuts_tab(ui: &mut egui::Ui, draft: &mut Settings) {
+    ui.label(
+        egui::RichText::new(
+            "Type keys like F2, Ctrl+Shift+P or Ctrl+K. Separate alternatives with commas. Leave empty to disable an action.",
+        )
+        .small(),
+    );
+    ui.add_space(4.0);
+    egui::Grid::new("shortcuts_settings_grid")
+        .num_columns(3)
+        .striped(true)
+        .spacing([12.0, 5.0])
+        .show(ui, |ui| {
+            for action in rdbg_core::SHORTCUT_ACTIONS {
+                ui.label(format!("{} ({})", action.label, action.id));
+                let spec = draft
+                    .shortcuts
+                    .bindings
+                    .entry(action.id.to_string())
+                    .or_insert_with(|| action.default_binding.to_string());
+                ui.add(
+                    egui::TextEdit::singleline(spec)
+                        .desired_width(180.0)
+                        .hint_text(action.default_binding),
+                );
+                let valid = spec.trim().is_empty()
+                    || rdbg_core::normalize_shortcut_spec(spec).is_ok();
+                if valid {
+                    ui.label(
+                        egui::RichText::new(if spec.trim().is_empty() {
+                            "disabled"
+                        } else {
+                            "ok"
+                        })
+                        .small()
+                        .weak(),
+                    );
+                } else {
+                    ui.label(egui::RichText::new("invalid").small().color(theme::red()));
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    if ui.button("Reset shortcuts to defaults").clicked() {
+        draft.shortcuts.bindings = rdbg_core::default_shortcut_bindings();
+    }
+}
+
+pub fn shortcut_rows(shortcuts: &ShortcutSettings) -> Vec<(String, String)> {
+    rdbg_core::SHORTCUT_ACTIONS
+        .iter()
+        .filter_map(|action| {
+            let spec = shortcuts
+                .bindings
+                .get(action.id)
+                .map(String::as_str)
+                .unwrap_or(action.default_binding);
+            if spec.trim().is_empty() {
+                None
+            } else {
+                Some((spec.to_string(), action.label.to_string()))
+            }
+        })
+        .collect()
+}
+
+pub fn run_shortcuts_command(state: &mut GuiState, _head: &str, rest: &str) {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let payload = match tokens.first().copied().unwrap_or("list").to_ascii_lowercase().as_str() {
+        "list" | "get" => serde_json::json!({ "action": "get" }),
+        "reset" => serde_json::json!({ "action": "reset" }),
+        "set" => match tokens.get(1) {
+            Some(id) => serde_json::json!({
+                "action": "set",
+                "shortcut": id,
+                "keys": tokens.get(2..).map(|parts| parts.join(" ")).unwrap_or_default()
+            }),
+            None => {
+                state.console_log.push(
+                    "usage: shortcut [list | set <action> <keys> | reset] | shortcut <action> <keys>".into(),
+                );
+                return;
+            }
+        },
+        other => serde_json::json!({
+            "action": "set",
+            "shortcut": other,
+            "keys": tokens.get(1..).map(|parts| parts.join(" ")).unwrap_or_default()
+        }),
+    };
+    let is_err;
+    let text;
+    {
+        let (err, out) = run_mcp_call(state, "debug_shortcuts", &payload);
+        is_err = err;
+        text = out;
+    }
+    for line in text.lines() {
+        state.console_log.push(if is_err {
+            format!("shortcut: {line}")
+        } else {
+            line.to_string()
+        });
+    }
+}
+
+pub fn sync_shortcuts(state: &mut GuiState) {
+    let mcp = std::sync::Arc::clone(&state.mcp);
+    let mut guard = mcp.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.shortcuts_revision != state.shortcuts_revision {
+        state.settings.shortcuts = ShortcutSettings::from_config(&guard.shortcuts);
+        state.shortcuts_revision = guard.shortcuts_revision;
+        let _ = save_settings(&state.settings);
+        return;
+    }
+    let config = state.settings.shortcuts.to_config();
+    if guard.shortcuts != config {
+        guard.shortcuts = config;
+        guard.shortcuts_revision = guard.shortcuts_revision.wrapping_add(1);
+        state.shortcuts_revision = guard.shortcuts_revision;
+    }
+}
+
 pub fn sync_fonts(state: &mut GuiState, ctx: &egui::Context) {
     let mcp = std::sync::Arc::clone(&state.mcp);
     let mut guard = mcp.lock().unwrap_or_else(|p| p.into_inner());
@@ -1026,6 +1191,11 @@ mod tests {
         assert_eq!(settings.disassembler.max_module_name_size, -1);
         assert_eq!(settings.interface, InterfaceSettings::default());
         assert_eq!(settings.fonts, FontSettings::default());
+        assert_eq!(settings.shortcuts, ShortcutSettings::default());
+        assert_eq!(
+            settings.shortcuts.bindings.get("toggle_breakpoint").map(String::as_str),
+            Some("F2")
+        );
         assert_eq!(settings.theme, ThemeColors::default());
         assert!(settings.disassembler.show_address);
     }
@@ -1033,6 +1203,19 @@ mod tests {
     #[test]
     fn settings_tab_default_is_events() {
         assert_eq!(SettingsTab::default(), SettingsTab::Events);
+    }
+
+    #[test]
+    fn shortcut_settings_roundtrip_and_rows_skip_disabled() {
+        let mut shortcuts = ShortcutSettings::default();
+        shortcuts.bindings.insert(String::from("help"), String::new());
+        shortcuts.bindings.insert(String::from("goto"), String::from("Ctrl+J"));
+        let text = serde_json::to_string(&shortcuts).expect("serialize");
+        let decoded: ShortcutSettings = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(decoded, shortcuts);
+        let rows = shortcut_rows(&shortcuts);
+        assert!(rows.iter().any(|(keys, label)| keys == "Ctrl+J" && label.contains("Go to")));
+        assert!(!rows.iter().any(|(keys, _)| keys == "F1"));
     }
 
     #[test]

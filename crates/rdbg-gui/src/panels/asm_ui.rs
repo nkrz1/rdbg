@@ -116,6 +116,207 @@ pub(crate) fn open_label_editor_at_cursor(state: &mut GuiState) {
     state.label_edit = Some((addr, current));
 }
 
+pub(crate) fn open_bookmark_editor_at_cursor(state: &mut GuiState) {
+    let addr = state.cursor_addr;
+    if addr == 0 {
+        return;
+    }
+    apply_row_action(state, RowMenuAction::Bookmark(addr));
+}
+
+pub(crate) fn run_bookmark_command(state: &mut GuiState, _head: &str, rest: &str) {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let first = tokens.first().copied().unwrap_or("list");
+    let (action, addr, text, color) = match first.to_ascii_lowercase().as_str() {
+        "list" => ("list", None, String::new(), None),
+        "clear" => ("clear", None, String::new(), None),
+        "remove" | "delete" => {
+            let addr = tokens
+                .get(1)
+                .and_then(|token| {
+                    if token.eq_ignore_ascii_case("cursor") {
+                        Some(state.cursor_addr)
+                    } else {
+                        parse_hex(token)
+                    }
+                });
+            match addr {
+                Some(addr) if addr != 0 => ("remove", Some(addr), String::new(), None),
+                _ => {
+                    push_log(state, "usage: bookmark remove <addr>".into());
+                    return;
+                }
+            }
+        }
+        _ => {
+            let addr = if first.eq_ignore_ascii_case("cursor") {
+                state.cursor_addr
+            } else {
+                parse_hex(first).unwrap_or(0)
+            };
+            if addr == 0 {
+                push_log(state, "usage: bookmark [list | <addr> [color] [text] | remove <addr> | clear]".into());
+                return;
+            }
+            let next = tokens.get(1).copied();
+            let (color, text_start) = match next {
+                Some(token) if rdbg_core::normalize_bookmark_color(token).is_some() => {
+                    (Some(token), 2usize)
+                }
+                Some(_) => (None, 1usize),
+                None => (None, 1usize),
+            };
+            let text = tokens
+                .get(text_start..)
+                .map(|parts| parts.join(" "))
+                .unwrap_or_default();
+            ("set", Some(addr), text, color)
+        }
+    };
+    let outcome = {
+        let mcp = mcp_arc(state);
+        let mut guard = lock_mcp(&mcp);
+        guard.sync_bookmarks();
+        let result = rdbg_core::bookmark_action(
+            &mut guard.bookmarks,
+            Some(action),
+            addr,
+            &text,
+            color,
+        );
+        let lines = match result {
+            Ok(lines) => lines,
+            Err(e) => vec![format!("bookmark: {e}")],
+        };
+        if action != "list" {
+            if let Err(e) = guard.save_bookmarks() {
+                push_log(state, format!("bookmark: {e}"));
+            }
+        }
+        lines
+    };
+    for line in outcome {
+        push_log(state, line);
+    }
+}
+
+pub(crate) fn render_bookmark_dialog(ctx: &egui::Context, state: &mut GuiState) {
+    let Some((addr, mut text, mut color)) = state.bookmark_edit.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut save = false;
+    let mut cancel = false;
+    let mut remove = false;
+    egui::Window::new(format!("Bookmark at 0x{addr:x}"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Text:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(320.0)
+                        .hint_text("note for this address..."),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Color:");
+                let current = rdbg_core::normalize_bookmark_color(&color).unwrap_or("yellow");
+                egui::ComboBox::from_id_salt("bookmark_color_combo")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for name in rdbg_core::BOOKMARK_COLORS {
+                            ui.selectable_value(&mut color, (*name).to_string(), *name);
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new("★")
+                        .monospace()
+                        .color(bookmark_color(&color)),
+                );
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+                if ui.button("Remove").clicked() {
+                    remove = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new("Shortcut: Ctrl+D on the selected instruction")
+                    .weak()
+                    .small(),
+            );
+        });
+    if save {
+        let outcome = {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            guard.sync_bookmarks();
+            let result = rdbg_core::bookmark_action(
+                &mut guard.bookmarks,
+                Some("set"),
+                Some(addr),
+                &text,
+                Some(&color),
+            );
+            match result {
+                Ok(lines) => {
+                    if let Err(e) = guard.save_bookmarks() {
+                        push_log(state, format!("bookmark: {e}"));
+                    }
+                    lines
+                }
+                Err(e) => vec![format!("bookmark: {e}")],
+            }
+        };
+        for line in outcome {
+            push_log(state, line);
+        }
+        state.bookmark_edit = None;
+    } else if remove {
+        let outcome = {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            guard.sync_bookmarks();
+            let result = rdbg_core::bookmark_action(
+                &mut guard.bookmarks,
+                Some("remove"),
+                Some(addr),
+                "",
+                None,
+            );
+            match result {
+                Ok(lines) => {
+                    if let Err(e) = guard.save_bookmarks() {
+                        push_log(state, format!("bookmark: {e}"));
+                    }
+                    lines
+                }
+                Err(e) => vec![format!("bookmark: {e}")],
+            }
+        };
+        for line in outcome {
+            push_log(state, line);
+        }
+        state.bookmark_edit = None;
+    } else if cancel || !open {
+        state.bookmark_edit = None;
+    } else {
+        state.bookmark_edit = Some((addr, text, color));
+    }
+}
+
 pub(crate) fn render_label_dialog(ctx: &egui::Context, state: &mut GuiState) {
     let Some((addr, mut text)) = state.label_edit.clone() else {
         return;

@@ -2,18 +2,28 @@ use super::*;
 
 pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     let started = std::time::Instant::now();
+    let selected_frame = state.selected_frame;
     let (mut regs, frames, stack, has_session, is_32bit) = {
         let mcp = mcp_arc(state);
         let guard = lock_mcp(&mcp);
         let is_32bit = guard.pe.as_ref().map(|p| !p.info.is_64bit).unwrap_or(false);
         match &guard.session {
-            Some(sess) => (
-                sess.registers().unwrap_or_default(),
-                sess.callstack(12).unwrap_or_default(),
-                sess.read_stack(12).unwrap_or_default(),
-                true,
-                is_32bit,
-            ),
+            Some(sess) => {
+                let frames = sess.callstack(12).unwrap_or_default();
+                let regs = match selected_frame.and_then(|i| frames.get(i)) {
+                    Some(frame) if frame.index > 0 => {
+                        sess.frame_registers(frame).unwrap_or_default()
+                    }
+                    _ => sess.registers().unwrap_or_default(),
+                };
+                (
+                    regs,
+                    frames,
+                    sess.read_stack(12).unwrap_or_default(),
+                    true,
+                    is_32bit,
+                )
+            }
             None => (
                 rdbg_core::RegisterState::default(),
                 Vec::new(),
@@ -77,6 +87,22 @@ pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             }
         }
     });
+    if let Some(frame) = state.selected_frame.and_then(|i| frames.get(i)).cloned() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Viewing frame #{} at 0x{:x} ({})",
+                    frame.index, frame.address, frame.symbol
+                ))
+                .monospace()
+                .strong()
+                .color(theme::orange()),
+            );
+            if ui.small_button("Current frame").clicked() {
+                state.selected_frame = None;
+            }
+        });
+    }
     ui.separator();
 
     egui::ScrollArea::both()
@@ -199,18 +225,33 @@ pub fn render_registers_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             ui.separator();
             ui.heading("Callstack");
             if has_session {
+                ui.label(
+                    egui::RichText::new("Click a frame to view its registers and code")
+                        .weak()
+                        .small(),
+                );
                 for f in frames {
+                    let is_selected = state.selected_frame == Some(f.index) && f.index > 0;
+                    let color = if is_selected {
+                        theme::orange()
+                    } else {
+                        theme::text()
+                    };
                     if ui
                         .link(
                             egui::RichText::new(format!(
                                 "#{}  0x{:x}  sp 0x{:x}  {}",
                                 f.index, f.address, f.sp, f.symbol
                             ))
-                            .monospace(),
+                            .monospace()
+                            .color(color),
                         )
                         .clicked()
                     {
+                        state.selected_frame = if f.index == 0 { None } else { Some(f.index) };
                         state.cursor_addr = f.address;
+                        state.cursor_input = format!("0x{:x}", f.address);
+                        state.scroll_to_cursor = true;
                     }
                 }
             }
@@ -1075,6 +1116,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Breakpoints, "Breakpoints"),
             (BottomTab::Patches, "Patches"),
             (BottomTab::Watch, "Watch"),
+            (BottomTab::Bookmarks, "Bookmarks"),
             (BottomTab::ApiCalls, "API Calls"),
             (BottomTab::Coverage, "Coverage"),
             (BottomTab::Trace, "Trace"),
@@ -1469,6 +1511,93 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     sess.watches.clear();
                 }
                 push_log(state, "watches cleared".into());
+            }
+        }
+        BottomTab::Bookmarks => {
+            let entries: Vec<(Address, String, String)> = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                guard.sync_bookmarks();
+                guard
+                    .bookmarks
+                    .entries
+                    .iter()
+                    .map(|(addr, bm)| (*addr, bm.color.clone(), bm.text.clone()))
+                    .collect()
+            };
+            let mut remove_addr: Option<Address> = None;
+            let mut clear_all = false;
+            let mut nav_addr: Option<Address> = None;
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} bookmark(s)", entries.len()))
+                        .strong()
+                        .monospace(),
+                );
+                if ui.button("Clear all").clicked() {
+                    clear_all = true;
+                }
+                ui.label(
+                    egui::RichText::new("Right-click an address > Add / edit bookmark, or Ctrl+D")
+                        .weak()
+                        .small(),
+                );
+            });
+            egui::ScrollArea::both()
+                .id_salt("bookmarks_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if entries.is_empty() {
+                        ui.label(egui::RichText::new("(no bookmarks)").weak());
+                    }
+                    for (addr, color, text) in &entries {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("★")
+                                    .monospace()
+                                    .color(bookmark_color(color)),
+                            );
+                            if ui.link(format!("0x{addr:x}")).clicked() {
+                                nav_addr = Some(*addr);
+                            }
+                            ui.label(egui::RichText::new(text).monospace());
+                            if ui.small_button("Remove").clicked() {
+                                remove_addr = Some(*addr);
+                            }
+                        });
+                    }
+                });
+            if let Some(addr) = nav_addr {
+                navigate_to(state, addr);
+                state.center_tab = CenterTab::Disassembly;
+                state.main_open = true;
+            }
+            if remove_addr.is_some() || clear_all {
+                let messages = {
+                    let mcp = mcp_arc(state);
+                    let mut guard = lock_mcp(&mcp);
+                    guard.sync_bookmarks();
+                    let action = if clear_all { "clear" } else { "remove" };
+                    match rdbg_core::bookmark_action(
+                        &mut guard.bookmarks,
+                        Some(action),
+                        remove_addr,
+                        "",
+                        None,
+                    ) {
+                        Ok(lines) => {
+                            if let Err(e) = guard.save_bookmarks() {
+                                vec![format!("bookmark: {e}")]
+                            } else {
+                                lines
+                            }
+                        }
+                        Err(e) => vec![format!("bookmark: {e}")],
+                    }
+                };
+                for line in messages {
+                    push_log(state, line);
+                }
             }
         }
         BottomTab::ApiCalls => {

@@ -88,6 +88,54 @@ fn normalize_font_size(size: f32, key: &str) -> std::result::Result<f32, String>
     Ok(size.round())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutConfig {
+    pub bindings: BTreeMap<String, String>,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            bindings: rdbg_core::default_shortcut_bindings(),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    pub fn summary(&self) -> String {
+        rdbg_core::SHORTCUT_ACTIONS
+            .iter()
+            .map(|action| {
+                let spec = self
+                    .bindings
+                    .get(action.id)
+                    .map(String::as_str)
+                    .unwrap_or(action.default_binding);
+                format!("{}={spec}", action.id)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn set_binding(
+        &mut self,
+        action_id: &str,
+        spec: &str,
+    ) -> std::result::Result<(), String> {
+        let action = rdbg_core::SHORTCUT_ACTIONS
+            .iter()
+            .find(|action| action.id == action_id.trim())
+            .ok_or_else(|| format!("unknown shortcut action: {action_id}"))?;
+        let normalized = rdbg_core::normalize_shortcut_spec(spec)?;
+        self.bindings.insert(action.id.to_string(), normalized);
+        Ok(())
+    }
+
+    pub fn reset(&mut self) {
+        self.bindings = rdbg_core::default_shortcut_bindings();
+    }
+}
+
 #[derive(Default)]
 pub struct McpEngineState {
     pub pe: Option<PeImage>,
@@ -104,6 +152,10 @@ pub struct McpEngineState {
     pub next_notification_id: u64,
     pub fonts: FontConfig,
     pub fonts_revision: u64,
+    pub bookmarks: rdbg_core::Bookmarks,
+    pub bookmarks_target: Option<String>,
+    pub shortcuts: ShortcutConfig,
+    pub shortcuts_revision: u64,
 }
 
 impl McpEngineState {
@@ -155,6 +207,30 @@ impl McpEngineState {
         self.annotations
             .save(target)
             .map_err(|e| format!("annotations save failed: {e}"))
+    }
+
+    pub fn sync_bookmarks(&mut self) {
+        let target = self
+            .session
+            .as_ref()
+            .and_then(|sess| sess.executable_path().map(str::to_string))
+            .or_else(|| self.pe_path.clone());
+        if self.bookmarks_target == target {
+            return;
+        }
+        self.bookmarks_target = target.clone();
+        self.bookmarks = target
+            .map(|path| rdbg_core::Bookmarks::load(&path))
+            .unwrap_or_default();
+    }
+
+    pub fn save_bookmarks(&self) -> std::result::Result<(), String> {
+        let Some(target) = self.bookmarks_target.as_deref() else {
+            return Err(String::from("no PE target loaded"));
+        };
+        self.bookmarks
+            .save(target)
+            .map_err(|e| format!("bookmarks save failed: {e}"))
     }
 }
 

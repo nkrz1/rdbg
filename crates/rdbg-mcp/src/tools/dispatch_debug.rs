@@ -195,7 +195,19 @@ pub(crate) fn dispatch_debug(
             let sess = state.session.as_ref().ok_or("no active debug session")?;
             match view {
                 "registers" => {
-                    let r = sess.registers().map_err(|e| e.to_string())?;
+                    let frame_index = args
+                        .get("frame")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as usize;
+                    let r = if frame_index == 0 {
+                        sess.registers().map_err(|e| e.to_string())?
+                    } else {
+                        let frames = sess.callstack(64).map_err(|e| e.to_string())?;
+                        let frame = frames.get(frame_index).ok_or_else(|| {
+                            format!("frame index out of range: {frame_index}")
+                        })?;
+                        sess.frame_registers(frame).map_err(|e| e.to_string())?
+                    };
                     Ok(json!({
                         "rip": format!("0x{:x}", r.rip),
                         "rsp": format!("0x{:x}", r.rsp),
@@ -228,10 +240,10 @@ pub(crate) fn dispatch_debug(
             }
         }
         "debug_bp_add" => {
-            let addr = req_str(args, "address")
-                .and_then(|s| parse_hex(s).ok_or_else(|| "invalid hex address".to_string()))?;
+            let addr_text = req_str(args, "address")?.to_string();
             let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("software");
             let sess = state.session.as_mut().ok_or("no active debug session")?;
+            let addr = resolve_address_token(&sess.modules, &addr_text)?;
             let (id, label) = match kind.to_ascii_lowercase().as_str() {
                 "software" | "sw" => (add_software_breakpoint(sess, addr)?, "software"),
                 "hardware" | "hw" => {

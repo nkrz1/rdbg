@@ -27,14 +27,17 @@ pub(crate) fn dispatch_tool(
         }
         "disassemble" | "decompile" | "cfg" | "search" | "functions" | "callgraph"
         | "references" | "seh" | "symbols" => dispatch_analysis(state, name, args),
-        "patch_apply_1337" | "debug_patch" | "debug_annotation" => dispatch_patch(state, name, args),
+        "patch_apply_1337" | "debug_patch" | "debug_annotation" | "debug_bookmark" => {
+            dispatch_patch(state, name, args)
+        }
         "debug_launch" | "debug_attach" | "debug_control" | "debug_state" | "debug_bp_add"
         | "debug_bp_list" | "debug_bp_remove" | "debug_bp_toggle" | "debug_eval"
         | "debug_security" | "debug_minidump" | "debug_thread" | "debug_module" | "debug_pdb" => {
             dispatch_debug(state, name, args)
         }
         "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
-        | "debug_events" | "debug_notify" | "debug_fonts" | "debug_snapshot" | "debug_api" => {
+        | "debug_events" | "debug_notify" | "debug_fonts" | "debug_shortcuts" | "debug_snapshot"
+        | "debug_api" => {
             dispatch_runtime(state, name, args)
         }
         _ => Err(format!("unknown tool: {name}")),

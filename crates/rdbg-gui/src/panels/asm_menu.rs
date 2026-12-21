@@ -6,6 +6,7 @@ pub(crate) enum RowMenuAction {
     Assemble(Address),
     Comment(Address),
     Label(Address),
+    Bookmark(Address),
     Xrefs(Address),
     Hex(Address),
     Decompile(Address),
@@ -46,6 +47,29 @@ pub(crate) fn format_copy_line(line: &DisasmLine) -> String {
         format_copy_bytes(&line.hex),
         line.text
     )
+}
+
+pub(crate) fn bookmark_color(name: &str) -> egui::Color32 {
+    match rdbg_core::normalize_bookmark_color(name).unwrap_or("yellow") {
+        "red" => theme::red(),
+        "orange" => theme::orange(),
+        "green" => theme::green(),
+        "cyan" => theme::cyan(),
+        "blue" => theme::blue(),
+        "purple" => theme::purple(),
+        _ => theme::yellow(),
+    }
+}
+
+pub(crate) fn bookmark_marks(state: &GuiState) -> std::collections::HashMap<Address, (egui::Color32, String)> {
+    let mcp = mcp_arc(state);
+    let guard = lock_mcp(&mcp);
+    guard
+        .bookmarks
+        .entries
+        .iter()
+        .map(|(addr, bm)| (*addr, (bookmark_color(&bm.color), bm.text.clone())))
+        .collect()
 }
 
 pub(crate) fn breakpoint_addresses(state: &GuiState) -> std::collections::HashSet<Address> {
@@ -113,6 +137,18 @@ pub(crate) fn apply_row_action(state: &mut GuiState, action: RowMenuAction) {
                 .cloned()
                 .unwrap_or_default();
             state.label_edit = Some((addr, current));
+        }
+        RowMenuAction::Bookmark(addr) => {
+            let existing = {
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                guard.sync_bookmarks();
+                guard.bookmarks.entries.get(&addr).cloned()
+            };
+            let (text, color) = existing
+                .map(|bm| (bm.text, bm.color))
+                .unwrap_or_else(|| (String::new(), String::from("yellow")));
+            state.bookmark_edit = Some((addr, text, color));
         }
         RowMenuAction::Xrefs(addr) => {
             navigate_to(state, addr);
@@ -416,6 +452,10 @@ pub(crate) fn disasm_row_context_menu(
     }
     if ui.button("Set / edit label (:)").clicked() {
         action = Some(RowMenuAction::Label(line.address));
+        ui.close_menu();
+    }
+    if ui.button("Add / edit bookmark (Ctrl+D)").clicked() {
+        action = Some(RowMenuAction::Bookmark(line.address));
         ui.close_menu();
     }
     ui.menu_button("Breakpoints", |ui| {

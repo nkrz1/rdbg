@@ -607,9 +607,9 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
                 "  cmd <debugger console command> | <any console command>",
                 "  mcp <tool> <json args> (all MCP tools, same as AI/MCP clients)",
                 "  plugin <name> [action] | script <name> [action]",
-                "  pdb auto | pdb <file.pdb> | settings [events|engine|exceptions|disassembler|interface]",
+                "  pdb auto | pdb <file.pdb> | settings [events|engine|exceptions|disassembler|interface|fonts|shortcuts|theme]",
                 "  log <text>",
-                "console commands: c, si, so, sout, sb, untilret, untilsyscall, runtouser, runtocursor <addr>, restart, refresh, detach, stop, regs, bt, stack, bp/bph/bpm/bl/bpc/bc/bd/be, suspend/resume/kill/select <tid>, loadlib <path>, freelib <module>, pdb [auto|file], label <addr> [text], comment <addr> [text], patch, guards, watch, coverage, trace, e dbg.*, disasm, functions, decompile, cfg, refs, search, hex, write, info, sections, imports, exports, strings, iocs, symbols, seh, maps, modules, threads, open, goto, tab, bottom, clear, help",
+                "console commands: c, si, so, sout, sb, untilret, untilsyscall, runtouser, runtocursor <addr>, restart, refresh, detach, stop, regs, bt, stack, bp/bph/bpm/bl/bpc/bc/bd/be, suspend/resume/kill/select <tid>, loadlib <path>, freelib <module>, pdb [auto|file], label <addr> [text], comment <addr> [text], bookmark <addr> [color] [text], patch, guards, watch, coverage, trace, snapshot, apitrace, bindiff, shortcut, e dbg.*, disasm, functions, decompile, cfg, refs, search, hex, write, info, sections, imports, exports, strings, iocs, symbols, seh, maps, modules, threads, open, goto, tab, bottom, clear, help",
             ] {
                 state.console_log.push(help_line.to_string());
             }
@@ -720,6 +720,7 @@ fn run_settings_command(state: &mut GuiState, rest: &str) {
         "disassembler" => settings::SettingsTab::Disassembler,
         "interface" => settings::SettingsTab::Interface,
         "fonts" => settings::SettingsTab::Fonts,
+        "shortcuts" => settings::SettingsTab::Shortcuts,
         "theme" => settings::SettingsTab::Theme,
         _ => settings::SettingsTab::Events,
     };

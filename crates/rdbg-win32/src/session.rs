@@ -590,6 +590,15 @@ impl DebugSession {
         Ok(frames)
     }
 
+    pub fn frame_registers(&self, frame: &CallstackFrame) -> Result<RegisterState> {
+        let mut regs = self.registers()?;
+        if frame.index > 0 {
+            regs.rip = frame.address;
+            regs.rsp = frame.sp;
+        }
+        Ok(regs)
+    }
+
     pub fn is_polling(&self) -> bool {
         self.polling
     }

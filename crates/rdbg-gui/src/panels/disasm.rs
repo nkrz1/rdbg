@@ -243,6 +243,7 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let labels = state.asm_labels.clone();
     let copy_ctx = RowCopyContext::from_state(state);
     let bp_addrs = breakpoint_addresses(state);
+    let bookmarks = bookmark_marks(state);
     egui::ScrollArea::both()
         .id_salt("disasm_main")
         .auto_shrink([false, false])
@@ -295,6 +296,8 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 );
                                 if is_cursor {
                                     ui.painter().rect_filled(sel_rect, 0.0, theme::blue());
+                                } else if let Some((color, _)) = bookmarks.get(&line.address) {
+                                    ui.painter().rect_filled(sel_rect, 0.0, *color);
                                 }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(62.0, 18.0),
@@ -380,6 +383,15 @@ pub(crate) fn render_disasm_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             .monospace()
                                             .color(theme::yellow()),
                                     );
+                                }
+                                if let Some((color, bookmark_text)) = bookmarks.get(&line.address) {
+                                    if !bookmark_text.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(format!("★ {bookmark_text}"))
+                                                .monospace()
+                                                .color(*color),
+                                        );
+                                    }
                                 }
                                 if let Some(dst) = line.target {
                                     let (label, btn_color) = if line.is_call {

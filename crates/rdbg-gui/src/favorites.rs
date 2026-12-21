@@ -108,6 +108,7 @@ pub fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "breakpoints",
         BottomTab::Patches => "patches",
         BottomTab::Watch => "watch",
+        BottomTab::Bookmarks => "bookmarks",
         BottomTab::ApiCalls => "apicalls",
         BottomTab::Coverage => "coverage",
         BottomTab::Trace => "trace",
@@ -127,6 +128,7 @@ pub fn bottom_tab_from_key(key: &str) -> Option<BottomTab> {
         "breakpoints" | "bp" => BottomTab::Breakpoints,
         "patches" | "patch" => BottomTab::Patches,
         "watch" => BottomTab::Watch,
+        "bookmarks" | "bookmark" | "bm" => BottomTab::Bookmarks,
         "apicalls" | "api" | "apitrace" => BottomTab::ApiCalls,
         "coverage" => BottomTab::Coverage,
         "trace" => BottomTab::Trace,
@@ -148,6 +150,7 @@ pub fn bottom_tab_label(tab: BottomTab) -> &'static str {
         BottomTab::Breakpoints => "Breakpoints",
         BottomTab::Patches => "Patches",
         BottomTab::Watch => "Watch",
+        BottomTab::Bookmarks => "Bookmarks",
         BottomTab::ApiCalls => "API Calls",
         BottomTab::Coverage => "Coverage",
         BottomTab::Trace => "Trace",
@@ -256,10 +259,11 @@ mod tests {
         CenterTab::Security,
     ];
 
-    const BOTTOM_TABS: [BottomTab; 14] = [
+    const BOTTOM_TABS: [BottomTab; 15] = [
         BottomTab::Breakpoints,
         BottomTab::Patches,
         BottomTab::Watch,
+        BottomTab::Bookmarks,
         BottomTab::ApiCalls,
         BottomTab::Coverage,
         BottomTab::Trace,

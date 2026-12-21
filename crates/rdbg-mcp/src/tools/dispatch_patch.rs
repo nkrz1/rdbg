@@ -55,6 +55,7 @@ pub(crate) fn dispatch_patch(
             }
         }
         "debug_annotation" => dispatch_annotation(state, args),
+        "debug_bookmark" => dispatch_bookmark(state, args),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -104,4 +105,30 @@ pub(crate) fn dispatch_annotation(
         }
         other => Err(format!("unknown annotation action: {other}")),
     }
+}
+
+pub(crate) fn dispatch_bookmark(
+    state: &mut McpEngineState,
+    args: &Value,
+) -> std::result::Result<String, String> {
+    state.sync_bookmarks();
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let addr = match args.get("address").and_then(|v| v.as_str()) {
+        Some(text) => Some(
+            parse_hex(text.trim()).ok_or_else(|| format!("invalid address: {text}"))?,
+        ),
+        None => None,
+    };
+    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let color = args.get("color").and_then(|v| v.as_str());
+    let lines = rdbg_core::bookmark_action(&mut state.bookmarks, Some(&action), addr, text, color)?;
+    if matches!(action.as_str(), "set" | "add" | "remove" | "delete" | "clear") {
+        state.save_bookmarks()?;
+    }
+    Ok(lines.join("\n"))
 }

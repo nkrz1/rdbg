@@ -5,7 +5,7 @@ use rdbg_core::{
     format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemoryRegion, MemorySource,
     ModuleInfo, ThreadInfo,
 };
-use rdbg_pe::{export_1337, parse_1337};
+use rdbg_pe::{export_1337, parse_1337, PeImage};
 
 use crate::commands::{parse_coverage_action, parse_trace_action};
 use crate::guards::{
@@ -126,6 +126,86 @@ pub fn format_watches(entries: &[WatchEntry]) -> Vec<String> {
         .collect()
 }
 
+fn symbol_module_matches(module_name: &str, requested: &str) -> bool {
+    if module_name.eq_ignore_ascii_case(requested) {
+        return true;
+    }
+    let with_dll = format!("{requested}.dll");
+    let with_exe = format!("{requested}.exe");
+    module_name.eq_ignore_ascii_case(&with_dll) || module_name.eq_ignore_ascii_case(&with_exe)
+}
+
+fn parse_symbol_spec(spec: &str) -> Option<(&str, &str)> {
+    let (module, export) = spec.split_once('!')?;
+    let module = module.trim();
+    let export = export.trim();
+    if module.is_empty() || export.is_empty() {
+        return None;
+    }
+    Some((module, export))
+}
+
+fn resolve_symbol_in_module(
+    modules: &[ModuleInfo],
+    module_name: &str,
+    export_name: &str,
+    depth: u8,
+) -> Option<Address> {
+    if depth > 8 {
+        return None;
+    }
+    let module = modules
+        .iter()
+        .find(|m| symbol_module_matches(&m.name, module_name))?;
+    let bytes = fs::read(&module.path).ok()?;
+    let pe = PeImage::parse(bytes).ok()?;
+    let exp = pe
+        .exports
+        .iter()
+        .find(|e| e.name.as_deref() == Some(export_name))
+        .or_else(|| {
+            pe.exports.iter().find(|e| {
+                e.name
+                    .as_deref()
+                    .map(|name| name.eq_ignore_ascii_case(export_name))
+                    .unwrap_or(false)
+            })
+        })?;
+    if let Some(forwarder) = &exp.forwarder {
+        let (dll, name) = forwarder.rsplit_once('.')?;
+        return resolve_symbol_in_module(modules, dll, name, depth + 1);
+    }
+    Some(module.base + exp.rva as u64)
+}
+
+pub fn resolve_symbol_address(modules: &[ModuleInfo], spec: &str) -> Option<Address> {
+    if let Some((module, export)) = parse_symbol_spec(spec) {
+        return resolve_symbol_in_module(modules, module, export, 0);
+    }
+    let export = spec.trim();
+    if export.is_empty() {
+        return None;
+    }
+    modules
+        .iter()
+        .find_map(|m| resolve_symbol_in_module(modules, &m.name, export, 0))
+}
+
+pub fn resolve_address_token(
+    modules: &[ModuleInfo],
+    token: &str,
+) -> std::result::Result<Address, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(String::from("missing address or module!api symbol"));
+    }
+    if let Some(addr) = rdbg_core::parse_hex_u64(token) {
+        return Ok(addr);
+    }
+    resolve_symbol_address(modules, token)
+        .ok_or_else(|| format!("cannot resolve address or symbol: {token}"))
+}
+
 pub fn resolve_breakpoint_ids(
     sess: &DebugSession,
     token: Option<&str>,
@@ -133,9 +213,16 @@ pub fn resolve_breakpoint_ids(
     let Some(token) = token else {
         return Err("usage: <breakpoint id|address>".into());
     };
-    sess.breakpoints
-        .ids_from_token(token)
-        .map_err(|e| e.to_string())
+    if let Ok(ids) = sess.breakpoints.ids_from_token(token) {
+        return Ok(ids);
+    }
+    let addr = resolve_address_token(&sess.modules, token)?;
+    let ids = sess.breakpoints.ids_for_address(addr);
+    if ids.is_empty() {
+        Err(format!("no breakpoint at 0x{addr:x}"))
+    } else {
+        Ok(ids)
+    }
 }
 
 pub fn add_software_breakpoint(sess: &mut DebugSession, addr: Address) -> std::result::Result<u32, String> {
@@ -539,6 +626,27 @@ mod tests {
             sp: 0x2000,
             symbol: "mod+0x10".into(),
         }
+    }
+
+    #[test]
+    fn symbol_spec_and_module_matching_accept_short_dll_names() {
+        assert_eq!(parse_symbol_spec("KERNEL32!CreateFileW"), Some(("KERNEL32", "CreateFileW")));
+        assert_eq!(parse_symbol_spec("kernel32.dll!CreateFileW"), Some(("kernel32.dll", "CreateFileW")));
+        assert_eq!(parse_symbol_spec("CreateFileW"), None);
+        assert_eq!(parse_symbol_spec("KERNEL32!"), None);
+        assert_eq!(parse_symbol_spec("!CreateFileW"), None);
+        assert!(symbol_module_matches("KERNEL32.DLL", "kernel32"));
+        assert!(symbol_module_matches("kernel32.dll", "KERNEL32.DLL"));
+        assert!(symbol_module_matches("app.exe", "app"));
+        assert!(!symbol_module_matches("kernelbase.dll", "kernel32"));
+    }
+
+    #[test]
+    fn resolve_address_token_parses_hex_and_rejects_unknown_symbols() {
+        assert_eq!(resolve_address_token(&[], "0x401000"), Ok(0x401000));
+        assert_eq!(resolve_address_token(&[], "401000"), Ok(0x401000));
+        assert!(resolve_address_token(&[], "missing.dll!Nope").is_err());
+        assert!(resolve_address_token(&[], "").is_err());
     }
 
     #[test]

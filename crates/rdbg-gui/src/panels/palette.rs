@@ -11,32 +11,9 @@ pub(crate) enum PaletteAction {
     Label,
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("F1", "Shortcut help"),
-    ("F2", "Toggle software breakpoint at cursor"),
-    ("F3", "Go to next breakpoint"),
-    ("F4", "Run to cursor"),
-    ("F5", "Decompile at cursor"),
-    ("F7", "Step into"),
-    ("F8", "Step over"),
-    ("F9", "Continue"),
-    ("Ctrl+F9", "Until return"),
-    ("Space", "Assemble at cursor"),
-    (";", "Add / edit comment"),
-    (":", "Set / edit label"),
-    ("Ctrl+Z / Ctrl+Y", "Revert / redo the last live patch"),
+const FIXED_SHORTCUTS: &[(&str, &str)] = &[
     ("Double-click", "Edit instruction (Disassembly/CPU) or bytes (Hex)"),
-    ("Right-click", "Copy, assemble, label, comment, breakpoints, Set RIP here"),
-    ("Ctrl+G", "Go to address / expression"),
-    ("Ctrl+P / Ctrl+K", "Command palette"),
-    ("Ctrl+Shift+P", "Command palette"),
-    ("X", "Xrefs to cursor"),
-    ("G", "Open Control Flow graph"),
-    ("H", "Follow in Hex"),
-    ("M", "Open Maps panel"),
-    ("B", "Open Breakpoints panel"),
-    ("C", "Open CPU view"),
-    ("D", "Open Disassembly view"),
+    ("Right-click", "Copy, assemble, label, comment, bookmark, breakpoints, Set RIP here"),
 ];
 
 pub(crate) fn render_shortcuts_dialog(ctx: &egui::Context, state: &mut GuiState) {
@@ -58,14 +35,21 @@ pub(crate) fn render_shortcuts_dialog(ctx: &egui::Context, state: &mut GuiState)
                         .num_columns(2)
                         .spacing([18.0, 6.0])
                         .show(ui, |ui| {
-                            for (key, action) in SHORTCUTS {
+                            for (keys, action) in settings::shortcut_rows(&state.settings.shortcuts)
+                                .into_iter()
+                                .chain(
+                                    FIXED_SHORTCUTS
+                                        .iter()
+                                        .map(|(k, a)| ((*k).to_string(), (*a).to_string())),
+                                )
+                            {
                                 ui.label(
-                                    egui::RichText::new(*key)
+                                    egui::RichText::new(keys)
                                         .monospace()
                                         .strong()
                                         .color(theme::orange()),
                                 );
-                                ui.label(*action);
+                                ui.label(action);
                                 ui.end_row();
                             }
                         });
@@ -106,10 +90,11 @@ const ALL_CENTER_TABS: [CenterTab; 20] = [
     CenterTab::Security,
 ];
 
-const ALL_BOTTOM_TABS: [BottomTab; 13] = [
+const ALL_BOTTOM_TABS: [BottomTab; 14] = [
     BottomTab::Breakpoints,
     BottomTab::Patches,
     BottomTab::Watch,
+    BottomTab::Bookmarks,
     BottomTab::ApiCalls,
     BottomTab::Coverage,
     BottomTab::Trace,

@@ -81,12 +81,12 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "action": { "type": "string" }, "address": { "type": "string" } },
             "required": ["action"]
         })),
-        tool("debug_state", "Inspect live registers, callstack, stack, modules, threads, maps, or breakpoints", json!({
+        tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, or breakpoints", json!({
             "type": "object",
-            "properties": { "view": { "type": "string" } },
+            "properties": { "view": { "type": "string" }, "frame": { "type": "integer" } },
             "required": ["view"]
         })),
-        tool("debug_bp_add", "Set a breakpoint at hex address (kind: software, hardware, memory, optional condition and skip count of ignored first hits)", json!({
+        tool("debug_bp_add", "Set a breakpoint at hex address or module!export symbol like KERNEL32!CreateFileW (kind: software, hardware, memory, optional condition and skip count of ignored first hits)", json!({
             "type": "object",
             "properties": {
                 "address": { "type": "string" },
@@ -221,6 +221,14 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "mono_size": { "type": "number" }
             }
         })),
+        tool("debug_shortcuts", "Get or set configurable keyboard shortcuts: get, set (shortcut id + keys like 'Ctrl+Shift+P'), reset", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "shortcut": { "type": "string" },
+                "keys": { "type": "string" }
+            }
+        })),
         tool("debug_patch", "Inspect, import, export, revert or redo live patches: list, import, export, revert, redo", json!({
             "type": "object",
             "properties": {
@@ -237,6 +245,16 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "action": { "type": "string" },
                 "address": { "type": "string" },
                 "text": { "type": "string" }
+            },
+            "required": ["action"]
+        })),
+        tool("debug_bookmark", "List, set or remove persistent colored bookmarks per target: list, set, remove, clear", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "address": { "type": "string" },
+                "text": { "type": "string" },
+                "color": { "type": "string" }
             },
             "required": ["action"]
         })),
@@ -321,8 +339,10 @@ mod tests {
         "debug_snapshot",
         "debug_api",
         "debug_fonts",
+        "debug_shortcuts",
         "debug_patch",
         "debug_annotation",
+        "debug_bookmark",
         "debug_thread",
         "debug_module",
         "debug_pdb",

@@ -496,6 +496,7 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     let mut nav: Option<Address> = None;
     let mut row_action: Option<RowMenuAction> = None;
     let bp_addrs = breakpoint_addresses(state);
+    let bookmarks = bookmark_marks(state);
     egui::ScrollArea::both()
         .id_salt("cpu_main")
         .auto_shrink([false, false])
@@ -573,6 +574,8 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                 );
                                 if is_cursor {
                                     ui.painter().rect_filled(sel_rect, 0.0, theme::blue());
+                                } else if let Some((color, _)) = bookmarks.get(&line.address) {
+                                    ui.painter().rect_filled(sel_rect, 0.0, *color);
                                 }
                                 let (gutter_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(gutter_w, row_h - 2.0),
@@ -670,6 +673,15 @@ pub(crate) fn render_cpu_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                                             .monospace()
                                             .color(theme::yellow()),
                                     );
+                                }
+                                if let Some((color, bookmark_text)) = bookmarks.get(&line.address) {
+                                    if !bookmark_text.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(format!("★ {bookmark_text}"))
+                                                .monospace()
+                                                .color(*color),
+                                        );
+                                    }
                                 }
                             });
                         });

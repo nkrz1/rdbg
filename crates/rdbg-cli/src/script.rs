@@ -383,6 +383,8 @@ impl<'a> HeadlessRunner<'a> {
             "write" => self.write_command(rest),
             "patch" => self.patch_command(&parts),
             "label" | "comment" => self.annotation_command(head, &parts),
+            "bookmark" | "bookmarks" | "bm" => self.bookmark_command(&parts),
+            "shortcut" | "shortcuts" => self.shortcut_command(&parts),
             "guards" => self.call_and_push("debug_security", json!({ "action": "anti_bsod" })),
             "guards-revert" | "revert-guards" => {
                 self.call_and_push("debug_security", json!({ "action": "revert_anti_bsod" }))
@@ -410,7 +412,7 @@ impl<'a> HeadlessRunner<'a> {
             "restart" => self.control("restart"),
             "detach" => self.control("detach"),
             "stop" => self.control("stop"),
-            "regs" => self.view("registers"),
+            "regs" => self.registers_command(&parts),
             "bt" | "callstack" => self.view("callstack"),
             "stack" => self.view("stack"),
             "maps" => self.view("maps"),
@@ -753,6 +755,71 @@ impl<'a> HeadlessRunner<'a> {
         self.call_and_push("debug_state", json!({ "view": view }));
     }
 
+    fn registers_command(&mut self, parts: &[&str]) {
+        let mut args = json!({ "view": "registers" });
+        if let Some(frame) = parts.first().and_then(|s| s.parse::<u64>().ok()) {
+            args["frame"] = json!(frame);
+        }
+        self.call_and_push("debug_state", args);
+    }
+
+    fn bookmark_command(&mut self, parts: &[&str]) {
+        let first = parts.first().copied().unwrap_or("list");
+        let mut args = json!({});
+        match first.to_ascii_lowercase().as_str() {
+            "list" => args["action"] = json!("list"),
+            "clear" => args["action"] = json!("clear"),
+            "remove" | "delete" => {
+                args["action"] = json!("remove");
+                if let Some(addr) = parts.get(1) {
+                    args["address"] = json!(addr);
+                }
+            }
+            "set" | "add" => {
+                args["action"] = json!("set");
+                if let Some(addr) = parts.get(1) {
+                    args["address"] = json!(addr);
+                }
+                let (color, text_start) = bookmark_color_split(parts.get(2).copied());
+                if let Some(color) = color {
+                    args["color"] = json!(color);
+                }
+                args["text"] = json!(parts.get(text_start..).map(|p| p.join(" ")).unwrap_or_default());
+            }
+            address => {
+                args["action"] = json!("set");
+                args["address"] = json!(address);
+                let (color, text_start) = bookmark_color_split(parts.get(1).copied());
+                if let Some(color) = color {
+                    args["color"] = json!(color);
+                }
+                args["text"] = json!(parts.get(text_start..).map(|p| p.join(" ")).unwrap_or_default());
+            }
+        }
+        self.call_and_push("debug_bookmark", args);
+    }
+
+    fn shortcut_command(&mut self, parts: &[&str]) {
+        let mut args = json!({ "action": "get" });
+        match parts.first().copied().unwrap_or("list").to_ascii_lowercase().as_str() {
+            "list" | "get" => {}
+            "reset" => args["action"] = json!("reset"),
+            "set" => {
+                args["action"] = json!("set");
+                if let Some(id) = parts.get(1) {
+                    args["shortcut"] = json!(id);
+                }
+                args["keys"] = json!(parts.get(2..).map(|p| p.join(" ")).unwrap_or_default());
+            }
+            other => {
+                args["action"] = json!("set");
+                args["shortcut"] = json!(other);
+                args["keys"] = json!(parts.get(1..).map(|p| p.join(" ")).unwrap_or_default());
+            }
+        }
+        self.call_and_push("debug_shortcuts", args);
+    }
+
     fn eval_command(&mut self, rest: &str) {
         let trimmed = rest.trim();
         if let Some(value) = trimmed.strip_prefix("dbg.trace=") {
@@ -883,6 +950,14 @@ impl<'a> HeadlessRunner<'a> {
     fn session_action_command(&mut self, tool: &str, parts: &[&str]) {
         let action = parts.first().copied().unwrap_or("list");
         self.call_and_push(tool, json!({ "action": action }));
+    }
+}
+
+fn bookmark_color_split(next: Option<&str>) -> (Option<&str>, usize) {
+    match next {
+        Some(token) if rdbg_core::normalize_bookmark_color(token).is_some() => (Some(token), 2),
+        Some(_) => (None, 1),
+        None => (None, 1),
     }
 }
 
