@@ -355,6 +355,34 @@ pub fn watch_action(
     }
 }
 
+/// Classify APIs that change state outside the debuggee (files, registry,
+/// processes, network). Reverse debugging and step_back cannot undo them.
+pub fn api_side_effect(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    let base = lower.rsplit('!').next().unwrap_or(&lower);
+    match base {
+        "writefile" | "writefileex" | "setfilepointer" | "setfilepointerex" | "flushfilebuffers"
+        | "setendoffile" | "setfileattributesw" | "setfileattributesa" | "setfiletime"
+        | "removefilew" | "removefilea" => Some("file write"),
+        "createfilew" | "createfilea" | "createfile2" | "openfile" => Some("file open/create"),
+        "deletefilew" | "deletefilea" | "deletefile2w" | "movefilew" | "movefilea"
+        | "movefileexw" | "copyfilew" | "copyfilea" | "copyfile2" => Some("file delete/move"),
+        "regsetvalueexw" | "regsetvalueexa" | "regsetvaluew" | "regsetvaluea"
+        | "regcreatekeyexw" | "regcreatekeyexa" | "regdeletevaluew" | "regdeletevaluea"
+        | "regdeletekeyexw" | "regdeletekeyexa" => Some("registry write"),
+        "createprocessw" | "createprocessa" | "createprocessasusera" | "winexec"
+        | "shellexecutew" | "shellexecutea" | "shellexecuteexw" | "shellexecuteexa" => {
+            Some("process launch")
+        }
+        "urldownloadtofilew" | "urldownloadtofilea" | "internetopenw" | "internetopena"
+        | "internetopenurlw" | "internetopenurla" | "winhttpopen" | "wsastartup" | "send"
+        | "sendto" => Some("network"),
+        "ntshutdownsystem" | "ntsetsystempowerstate" | "exitwindowsex" | "initiateshutdownexw"
+        | "initiateshutdownw" | "ntraiseharderror" => Some("system shutdown/error"),
+        _ => None,
+    }
+}
+
 pub fn format_api_calls(calls: &[ApiCall]) -> Vec<String> {
     if calls.is_empty() {
         return vec![String::from("(no api calls)")];
@@ -363,8 +391,11 @@ pub fn format_api_calls(calls: &[ApiCall]) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(index, call)| {
+            let effect = api_side_effect(&call.name)
+                .map(|kind| format!("  [non-reversible: {kind}]"))
+                .unwrap_or_default();
             format!(
-                "#{} tid={} {}(rcx=0x{:x}, rdx=0x{:x}, r8=0x{:x}, r9=0x{:x})",
+                "#{} tid={} {}(rcx=0x{:x}, rdx=0x{:x}, r8=0x{:x}, r9=0x{:x}){effect}",
                 index + 1,
                 call.tid,
                 call.name,
@@ -915,6 +946,24 @@ mod tests {
             symbol: "mod+0x10".into(),
             via: "unwind".into(),
         }
+    }
+
+    #[test]
+    fn classifies_irreversible_api_side_effects() {
+        assert_eq!(api_side_effect("WriteFile"), Some("file write"));
+        assert_eq!(api_side_effect("kernel32.dll!WriteFile"), Some("file write"));
+        assert_eq!(api_side_effect("RegSetValueExW"), Some("registry write"));
+        assert_eq!(api_side_effect("CreateProcessW"), Some("process launch"));
+        assert_eq!(api_side_effect("NtShutdownSystem"), Some("system shutdown/error"));
+        assert_eq!(api_side_effect("GetTickCount64"), None);
+        let calls = vec![ApiCall {
+            tid: 7,
+            name: "WriteFile".into(),
+            args: [1, 2, 3, 4],
+        }];
+        let line = &format_api_calls(&calls)[0];
+        assert!(line.contains("WriteFile"), "{line}");
+        assert!(line.contains("[non-reversible: file write]"), "{line}");
     }
 
     #[test]

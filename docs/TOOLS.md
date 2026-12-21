@@ -84,9 +84,9 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `breaknow` / `break` | Pause the process. |
 | `si` / `so` / `sout` | Step into, step over, step out. |
 | `sb` / `stepback` | Step back one recorded instruction: restores registers and reverts the recorded stack-window memory changes. |
-| `sf` / `step-forward` | Step forward along the reverse-debug history (registers + memory replay). |
+| `sf` / `step-forward` | Step forward along the reverse-debug history. It replays the recorded registers and memory values; it does not re-execute the instruction. |
 | `history [list\|clear\|goto <index>]` | List the reverse-debug history (marked `*` at the cursor), clear it, or jump to an entry. |
-| `checkpoint [save <name>\|list\|restore <name>\|clear]` / `restore <name>` | Save/restore a full checkpoint: registers plus all writable memory regions. |
+| `checkpoint [save <name>\|list\|restore <name>\|clear]` / `restore <name>` | Save/restore a full checkpoint: registers plus all writable memory regions. History is cleared when you continue, hit an exception, switch thread, or select another thread. Calls such as `WriteFile`, `RegSetValueExW` or `CreateProcessW` are marked `[non-reversible: ...]` in `api` output because reverse debugging cannot undo them. |
 | `untilret` | Run until the current function returns. |
 | `untilsyscall` | Run until the next system call. |
 | `runtouser` | Run until user code. |

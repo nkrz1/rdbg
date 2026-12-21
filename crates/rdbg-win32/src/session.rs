@@ -354,6 +354,10 @@ impl DebugSession {
         if !self.threads.iter().any(|t| t.tid == tid) {
             return Err(RdbgError::InvalidAddress(tid as u64));
         }
+        let changed = self.active_tid != tid;
+        if changed {
+            self.history.clear();
+        }
         self.active_tid = tid;
         self.events.record(
             self.pid,
@@ -900,6 +904,7 @@ impl DebugSession {
         }
         self.stop_on_rearm = false;
         self.stepping = false;
+        self.history.clear();
         self.resume_pending()?;
         let reason = self.wait_until_pause(u32::MAX)?;
         self.refresh_state()?;
@@ -913,6 +918,7 @@ impl DebugSession {
         if !self.polling {
             self.stop_on_rearm = false;
             self.stepping = false;
+            self.history.clear();
             self.resume_pending()?;
             self.polling = true;
         }
@@ -1665,6 +1671,9 @@ impl DebugSession {
     }
 
     fn record_stop_event(&mut self, reason: &StopReason) {
+        if matches!(reason, StopReason::Exception { .. }) {
+            self.history.clear();
+        }
         if matches!(reason, StopReason::SingleStep | StopReason::ProcessExit(_)) {
             return;
         }
@@ -1699,6 +1708,9 @@ impl DebugSession {
         if pid != self.pid {
             let _ = ffi::continue_debug_event(pid, tid, DBG_CONTINUE);
             return Ok(None);
+        }
+        if self.active_tid != 0 && self.active_tid != tid {
+            self.history.clear();
         }
         self.active_tid = tid;
 

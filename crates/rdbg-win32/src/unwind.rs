@@ -218,31 +218,61 @@ fn apply_unwind_codes(
 fn unwind_by_rva(
     mem: &dyn MemorySource,
     module_base: Address,
+    module_size: u64,
     unwind_rva: u32,
     regs: &mut RegisterState,
     depth: usize,
+    visited: &mut Vec<u32>,
 ) -> Option<(bool, Option<u32>)> {
-    if depth >= MAX_UNWIND_DEPTH {
+    if depth >= MAX_UNWIND_DEPTH || visited.contains(&unwind_rva) {
+        return None;
+    }
+    if unwind_rva == 0 || unwind_rva as u64 >= module_size {
         return None;
     }
     let info_addr = module_base.checked_add(unwind_rva as u64)?;
     let bytes = read_bytes_at(mem, info_addr, 4)?;
     let header = parse_unwind_header(&bytes)?;
     let codes_len = (header.code_count as usize + 1) * 2;
+    if unwind_rva as u64 + 4 + codes_len as u64 > module_size {
+        return None;
+    }
     let codes = read_bytes_at(mem, info_addr.checked_add(4)?, codes_len)?;
+    visited.push(unwind_rva);
     if header.frame_reg != 0 {
         let fp = read_reg(regs, header.frame_reg)?;
         regs.rsp = fp.wrapping_sub(header.frame_offset as u64 * 16);
     }
     let machframe = apply_unwind_codes(mem, &codes, &header, regs)?;
     let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
+    if unwind_rva as u64 + tail_rva + 12 > module_size {
+        return None;
+    }
     if header.flags & UNW_FLAG_CHAININFO != 0 {
+        let begin_rva = read_u32(mem, info_addr.checked_add(tail_rva)?)?;
+        let end_rva = read_u32(mem, info_addr.checked_add(tail_rva + 4)?)?;
         let chained_rva = read_u32(mem, info_addr.checked_add(tail_rva + 8)?)?;
-        let (chain_mach, _) = unwind_by_rva(mem, module_base, chained_rva, regs, depth + 1)?;
+        if begin_rva >= end_rva || end_rva as u64 > module_size {
+            return None;
+        }
+        if chained_rva == 0 || chained_rva as u64 >= module_size {
+            return None;
+        }
+        let (chain_mach, _) = unwind_by_rva(
+            mem,
+            module_base,
+            module_size,
+            chained_rva,
+            regs,
+            depth + 1,
+            visited,
+        )?;
         return Some((machframe || chain_mach, None));
     }
     let handler_rva = if header.flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) != 0 {
-        read_u32(mem, info_addr.checked_add(tail_rva)?)
+        read_u32(mem, info_addr.checked_add(tail_rva)?).filter(|rva| {
+            *rva != 0 && *rva as u64 <= module_size
+        })
     } else {
         None
     };
@@ -295,7 +325,16 @@ pub fn unwind_frame(
     let (machframe, _) = if rf.unwind_rva == 0 {
         (false, None)
     } else {
-        unwind_by_rva(mem, module_base, rf.unwind_rva, &mut caller, 0)?
+        let mut visited = Vec::new();
+        unwind_by_rva(
+            mem,
+            module_base,
+            module_size,
+            rf.unwind_rva,
+            &mut caller,
+            0,
+            &mut visited,
+        )?
     };
     if !machframe {
         caller.rip = read_u64(mem, caller.rsp)?;
@@ -333,9 +372,15 @@ pub fn module_seh_handlers(
             continue;
         }
         let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
+        if rf.unwind_rva as u64 + tail_rva + 12 > module_size {
+            continue;
+        }
         let Some(handler_rva) = read_u32(mem, info_addr.wrapping_add(tail_rva)) else {
             continue;
         };
+        if handler_rva == 0 || handler_rva as u64 >= module_size {
+            continue;
+        }
         let handler_addr = module_base.wrapping_add(handler_rva as u64);
         let function = module_base.wrapping_add(rf.begin_rva as u64);
         let scope_addr = match info_addr.checked_add(tail_rva + 4) {
@@ -630,8 +675,8 @@ mod tests {
         let inner = base + 0x2320;
         // outer: chain info, 0 codes; chained runtime function {begin, end, unwind rva}
         mem.write(outer, &[0x01 | (UNW_FLAG_CHAININFO << 3), 0x08, 0x00, 0x00]);
-        mem.write_u32(outer + 4, 0);
-        mem.write_u32(outer + 8, 0);
+        mem.write_u32(outer + 4, 0x1000);
+        mem.write_u32(outer + 8, 0x1100);
         mem.write_u32(outer + 12, (inner - base) as u32);
         // inner: alloc small 8 -> rsp += 0x10? op_info 1 => 1*8+8 = 0x10
         mem.write(inner, &[0x01, 0x08, 0x01, 0x00]);
@@ -647,6 +692,35 @@ mod tests {
         let out = unwind_frame(&mem, base, 0x5000, &funcs, &regs).unwrap();
         assert_eq!(out.registers.rsp, rsp + 0x18);
         assert_eq!(out.registers.rip, base + 0x1500);
+    }
+
+    #[test]
+    fn unwind_rejects_out_of_range_or_self_chained_info() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let outer = base + 0x2300;
+        mem.write(outer, &[0x01 | (UNW_FLAG_CHAININFO << 3), 0x08, 0x00, 0x00]);
+        // self-chained unwind info must be rejected
+        mem.write_u32(outer + 4, 0x1000);
+        mem.write_u32(outer + 8, 0x1100);
+        mem.write_u32(outer + 12, (outer - base) as u32);
+        let rsp = base + 0x9000;
+        mem.write_u64(rsp, base + 0x1500);
+        let regs = RegisterState {
+            rip: base + 0x10A0,
+            rsp,
+            ..Default::default()
+        };
+        let funcs = vec![rf(0x1000, 0x1100, 0x2300)];
+        assert!(unwind_frame(&mem, base, 0x2500, &funcs, &regs).is_none());
+        // chained begin >= end is rejected too
+        let mut mem2 = TestMem::new(base, 0x10000);
+        mem2.write(outer, &[0x01 | (UNW_FLAG_CHAININFO << 3), 0x08, 0x00, 0x00]);
+        mem2.write_u32(outer + 4, 0x1100);
+        mem2.write_u32(outer + 8, 0x1000);
+        mem2.write_u32(outer + 12, (outer - base + 0x20) as u32);
+        mem2.write_u64(rsp, base + 0x1500);
+        assert!(unwind_frame(&mem2, base, 0x2500, &funcs, &regs).is_none());
     }
 
     #[test]
