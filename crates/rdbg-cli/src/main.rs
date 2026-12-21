@@ -13,7 +13,8 @@ use rdbg_disasm::{
 };
 use rdbg_mcp::{
     address_translation, apply_address_translation, default_mcp_addr, discover_pe_functions,
-    resolve_function_name, run_stdio_server, spawn_auto_mcp, spawn_tcp_server, McpEngineState,
+    mcp_token, resolve_function_name, run_stdio_server, spawn_auto_mcp, spawn_tcp_server,
+    McpEngineState,
 };
 
 mod script;
@@ -60,6 +61,10 @@ fn main() {
         match spawn_tcp_server(state, &addr) {
             Ok(bound) => {
                 println!("rdbg-mcp headless TCP listening on {bound}");
+                println!("MCP token: {} (JSON-RPC \"token\" field)", mcp_token());
+                if rdbg_mcp::security::read_only_enabled() {
+                    println!("MCP read-only mode enabled");
+                }
                 loop {
                     std::thread::park();
                 }
@@ -190,6 +195,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
     let mcp_state = Arc::new(Mutex::new(McpEngineState::default()));
     if let Some(bound) = spawn_auto_mcp(Arc::clone(&mcp_state)) {
         println!("MCP server listening on {bound}");
+        println!("MCP token: {} (JSON-RPC \"token\" field)", mcp_token());
     }
     let env_block = enable_tls.then(|| build_sslkeylogfile_env(Path::new("sslkeylog_session.log")));
     let mut session = match DebugSession::launch(exe_path, "", env_block.as_deref()) {

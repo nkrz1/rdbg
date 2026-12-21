@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use rdbg_core::StopReason;
-use rdbg_mcp::{spawn_auto_mcp, McpEngineState};
+use rdbg_mcp::{mcp_token, spawn_auto_mcp, McpEngineState};
 use rdbg_pe::{export_1337, parse_1337, PeImage};
 use rdbg_win32::{build_sslkeylogfile_env, DebugSession};
 
@@ -107,6 +107,12 @@ impl RdbgApp {
             let bound = spawn_auto_mcp(Arc::clone(&shared));
             if let Some(ref addr) = bound {
                 state.console_log.push(format!("MCP auto-started on {addr}"));
+                state
+                    .console_log
+                    .push(format!("MCP token: {} (JSON-RPC \"token\" field)", mcp_token()));
+                if rdbg_mcp::security::read_only_enabled() {
+                    state.console_log.push(String::from("MCP read-only mode enabled"));
+                }
             }
             bound
         } else {
@@ -1160,6 +1166,7 @@ pub fn run(mode: GuiMode) -> eframe::Result<()> {
         let shared = Arc::new(Mutex::new(mcp_state));
         if let Some(bound) = spawn_auto_mcp(shared) {
             println!("rdbg-gui-{} headless MCP listening on {bound}", mode.label());
+            println!("MCP token: {}", mcp_token());
             loop {
                 std::thread::park();
             }

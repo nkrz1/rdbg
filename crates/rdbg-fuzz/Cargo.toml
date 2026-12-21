@@ -1,0 +1,11 @@
+[package]
+name = "rdbg-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic mutation fuzzing harness for rdbg file parsers."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }
+rdbg-pe = { path = "../rdbg-pe" }
+rdbg-decompiler = { path = "../rdbg-decompiler" }

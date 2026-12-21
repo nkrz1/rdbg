@@ -1,246 +1,246 @@
-# Liste complète des outils rdbg
+# Complete rdbg tools reference
 
-Référence de toutes les commandes et fonctions de rdbg : interface graphique (GUI), console, CLI, scripts/plugins et outils MCP.
+Reference of every command and feature in rdbg: graphical interface (GUI), console, CLI, scripts/plugins and MCP tools.
 
-## 1. Les deux applications GUI
+## 1. The two GUI applications
 
-| Application | Mode | Ce qu'elle fait |
+| Application | Mode | What it does |
 |---|---|---|
-| `rdbg-gui-static.exe` | Analyse statique | Ouvre un fichier PE sans l'exécuter. Tous les onglets d'analyse, la console et le serveur MCP. |
-| `rdbg-gui-runtime.exe` | Débogage en direct | Lance ou attache un processus, contrôle l'exécution, breakpoints, registres, mémoire, sécurité, consoles. |
+| `rdbg-gui-static.exe` | Static analysis | Opens a PE file without running it. All analysis tabs, the console and the MCP server. |
+| `rdbg-gui-runtime.exe` | Live debugging | Launches or attaches to a process, controls execution, breakpoints, registers, memory, security and console. |
 
-Options utiles : `--open <fichier>`, `--tab <nom>`, `--settings [--settings-tab <events|engine|exceptions|disassembler|interface|fonts|shortcuts|theme>]`, `--no-mcp`. Le serveur MCP TCP démarre sur `127.0.0.1:7777` (variable `RDBG_MCP_ADDR`).
+Useful options: `--open <file>`, `--tab <name>`, `--settings [--settings-tab <events|engine|exceptions|disassembler|interface|fonts|shortcuts|theme>]`, `--no-mcp`. The MCP TCP server starts on `127.0.0.1:7777` (variable `RDBG_MCP_ADDR`).
 
-## 2. Onglets de l'interface (vues principales)
+## 2. Interface tabs (main views)
 
-| Onglet | À quoi il sert |
+| Tab | Purpose |
 |---|---|
-| Disassembly | Désassemblage x86/x64 avec adresses, octets, flèches de saut, labels, commentaires, bookmarks. Clic droit : Run to here (F4), Hex edit, Ajouter bookmark, etc. |
-| CPU | Vue registres, drapeaux, pile et instructions autour de RIP. |
-| Functions | Liste des fonctions découvertes (point d'entrée, exports, cibles d'appel). |
-| Decompiler | Pseudo-code C généré par le moteur natif (Ghidra Sleigh intégré), avec noms de symboles. |
-| Control Flow | Graphe de flot de contrôle (blocs et arêtes), déplaçable et zoomable. |
-| Call Graph | Graphe des appels depuis une fonction. |
-| References | Références croisées (xrefs) du code et des données. |
-| SEH | Candidats de gestionnaires d'exceptions sur la pile live. |
-| Symbols | Symboles des imports/exports, modules chargés, PDB, labels et commentaires. |
-| Script / Plugins | Édition, exécution, activation et création de fichiers `.rdbg`. |
-| Searchers | Recherche : ASCII, Wide, Hex, Assembly, ROP, Value, CodeRefs, Magic. |
-| Hex | Vue hexadécimale statique ou live, recherche hex, écriture, patch réversible, snapshots et diff mémoire. |
-| Imports / Exports / Sections / File Info | Informations PE : imports, exports, sections (entropie, permissions), en-têtes, drapeaux, PDB. |
-| IOCs | Indicateurs extraits (URL, IP, domaine, chemin, registre). |
-| Binary Diff | Comparaison de deux PE : fonctions ajoutées, supprimées, modifiées. |
-| Security | Gardes anti-BSOD, moniteur d'injection, menaces mémoire, traceur MessageBox, input/focus. |
+| Disassembly | x86/x64 disassembly with addresses, bytes, branch arrows, labels, comments and bookmarks. Right-click: Run to here (F4), Hex edit, Add bookmark, etc. |
+| CPU | Registers, flags, stack and instructions around RIP. |
+| Functions | List of discovered functions (entry point, exports, call targets). |
+| Decompiler | C-like pseudocode from the native engine (embedded Ghidra Sleigh), with symbol names. |
+| Control Flow | Control flow graph (blocks and edges), pan and zoom. |
+| Call Graph | Call graph starting from a function. |
+| References | Cross-references (xrefs) from code and data. |
+| SEH | SEH handler candidates found on the live stack. |
+| Symbols | Symbols from imports/exports, loaded modules, PDB, labels and comments. |
+| Script / Plugins | Edit, run, enable and create `.rdbg` files. |
+| Searchers | Search: ASCII, Wide, Hex, Assembly, ROP, Value, CodeRefs, Magic. |
+| Hex | Static or live hexadecimal view, hex search, writing, reversible patching, memory snapshots and diff. |
+| Imports / Exports / Sections / File Info | PE data: imports, exports, sections (entropy, permissions), headers, flags, PDB. |
+| IOCs | Extracted indicators (URL, IP, domain, path, registry). |
+| Binary Diff | Compare two PEs: added, removed and modified functions. |
+| Security | Anti-BSOD guards, injection monitor, memory threats, MessageBox tracer, input/focus state. |
 
-Panneaux du bas : Breakpoints, Patches, Watch, Bookmarks, API Calls, Coverage, Trace, Maps, Modules, Symbols, Threads, History, Diagnostics, MCP, Console. Une vue centrale peut aussi être ancrée sur n'importe quel côté (dock).
+Bottom panels: Breakpoints, Patches, Watch, Bookmarks, API Calls, Coverage, Trace, Maps, Modules, Symbols, Threads, History, Diagnostics, MCP, Console. A center view can also be docked on any side.
 
-## 3. Outils de l'interface
+## 3. Interface tools
 
-| Outil | Utilisation |
+| Tool | Usage |
 |---|---|
-| Barre de chemin | Choisir un PE. En statique : chargement. En runtime : chemin de lancement. |
-| Launch Debug / Continue / Stop | Lancer, reprendre ou arrêter le débogage. |
-| Étapes | Step into, step over, step out, run to cursor, run to user code, break now. |
-| Go to (Ctrl+G) | Aller à une adresse ou expression. |
-| Calculator (Ctrl+Shift+C) | Convertisseur hex/décimal/binaire/octal avec calcul. |
-| Assemble (Espace) | Écrire une instruction assembleur à l'adresse du curseur (option garder la taille, remplir de NOP). |
-| Command palette (Ctrl+P / Ctrl+K) | Accès rapide à toutes les actions. |
-| Favorites | Menu des onglets, panneaux, adresses, commandes et actions script ajoutés en favori. |
-| Settings | Événements, moteur, exceptions, désassembleur, interface, polices, raccourcis, thème. |
-| PDB | Téléchargement depuis le serveur Microsoft ou chargement d'un PDB local. |
-| Notifications | Messages en bas à droite (info, succès, avertissement, erreur). |
-| Overlay IA / MCP | Affiche l'outil MCP en cours et verrouille l'entrée pendant son exécution. |
+| Path bar | Pick a PE. In static mode it loads it. In runtime mode it is the launch path. |
+| Launch Debug / Continue / Stop | Start, resume or stop debugging. |
+| Stepping | Step into, step over, step out, run to cursor, run to user code, break now. |
+| Go to (Ctrl+G) | Jump to an address or expression. |
+| Calculator (Ctrl+Shift+C) | Hex/decimal/binary/octal converter with arithmetic. |
+| Assemble (Space) | Assemble an instruction at the cursor address (optional keep-size, fill with NOPs). |
+| Command palette (Ctrl+P / Ctrl+K) | Quick access to all actions. |
+| Favorites | Hover menu of favorite tabs, panels, addresses, commands and script actions. |
+| Settings | Events, engine, exceptions, disassembler, interface, fonts, shortcuts, theme. |
+| PDB | Download from the Microsoft symbol server or load a local PDB. |
+| Notifications | Bottom-right messages (info, success, warning, error). |
+| AI / MCP overlay | Shows the running MCP tool and locks input while it runs. |
 
-Raccourcis par défaut : F1 aide, F2 breakpoint, F3 breakpoint suivant, F4 run to cursor, F5 décompile, F7/F8/F9 step into/over/continue, Ctrl+F9 until return, X xrefs, G CFG, H hex, M maps, B breakpoints, C CPU, D disassembly, Ctrl+Z/Ctrl+Y annuler/refaire un patch, Ctrl+D bookmark, `;` commentaire, `:` label.
+Default shortcuts: F1 help, F2 breakpoint, F3 next breakpoint, F4 run to cursor, F5 decompile, F7/F8/F9 step into/over/continue, Ctrl+F9 until return, X xrefs, G CFG, H hex, M maps, B breakpoints, C CPU, D disassembly, Ctrl+Z/Ctrl+Y undo/redo a patch, Ctrl+D bookmark, `;` comment, `:` label.
 
-## 4. Console GUI et REPL CLI
+## 4. GUI console and CLI REPL
 
-Les commandes de la console fonctionnent aussi dans le REPL `rdbg debug <exe>`.
+Console commands also work in the `rdbg debug <exe>` REPL.
 
-### Fichier, session, navigation
+### File, session, navigation
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `open <chemin>` | Charger un PE en analyse statique. |
-| `launch <exe> [args...]` | Lancer un exécutable sous le débogueur. |
-| `attach <pid>` | S'attacher à un processus en cours. |
-| `goto 0xADDR` | Déplacer le curseur (adresse par défaut de disasm, decompile, hex, write...). |
-| `tab <nom>` / `bottom <panneau>` | Changer d'onglet central ou de panneau bas. |
-| `clear` / `cls` | Vider la console. |
-| `help` | Lister l'aide. |
-| `settings [events\|engine\|exceptions\|disassembler\|interface\|fonts\|shortcuts\|theme]` | Ouvrir les préférences. |
-| `font [taille_ui taille_mono [police_ui police_mono]]` | Lire ou régler les polices. |
-| `shortcut [list \| set <action> <touches> \| reset]` | Gérer les raccourcis clavier. |
-| `plugin <nom> [action]` / `script <nom> [action]` | Exécuter un plugin ou script `.rdbg`. |
-| `reload` / `sleep <ms>` / `log <texte>` | Recharger scripts/plugins, attendre, écrire une ligne. |
-| `cmd <commande>` | Exécuter une commande de console. |
-| `mcp <outil> [json]` | Appeler n'importe quel outil MCP. |
+| `open <path>` | Load a PE for static analysis. |
+| `launch <exe> [args...]` | Launch an executable under the debugger. |
+| `attach <pid>` | Attach to a running process. |
+| `goto 0xADDR` | Move the cursor (default address for disasm, decompile, hex, write...). |
+| `tab <name>` / `bottom <panel>` | Change the center tab or bottom panel. |
+| `clear` / `cls` | Clear the console. |
+| `help` | List help. |
+| `settings [events\|engine\|exceptions\|disassembler\|interface\|fonts\|shortcuts\|theme]` | Open preferences. |
+| `font [ui_size mono_size [ui_family mono_family]]` | Read or set fonts. |
+| `shortcut [list \| set <action> <keys> \| reset]` | Manage keyboard shortcuts. |
+| `plugin <name> [action]` / `script <name> [action]` | Run a `.rdbg` plugin or script. |
+| `reload` / `sleep <ms>` / `log <text>` | Reload scripts/plugins, wait, write a line. |
+| `cmd <command>` | Run a console command. |
+| `mcp <tool> [json]` | Call any MCP tool. |
 
-### Exécution (runtime)
+### Execution (runtime)
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `c` / `continue` | Continuer l'exécution. |
-| `breaknow` / `break` | Mettre le processus en pause. |
+| `c` / `continue` | Continue execution. |
+| `breaknow` / `break` | Pause the process. |
 | `si` / `so` / `sout` | Step into, step over, step out. |
-| `sb` / `stepback` | Reculer d'une instruction (via la trace). |
-| `untilret` | Exécuter jusqu'au retour de la fonction. |
-| `untilsyscall` | Exécuter jusqu'au prochain appel système. |
-| `runtouser` | Exécuter jusqu'au code utilisateur. |
-| `runtocursor <addr>` | Exécuter jusqu'à l'adresse. |
-| `setrip <addr>` | Modifier RIP. |
-| `refresh` | Rafraîchir l'état (registres, modules, threads). |
-| `restart` | Relancer le processus. |
-| `detach` / `stop` | Se détacher / tuer le processus. |
+| `sb` / `stepback` | Step back one instruction (via the trace). Restores registers only, no memory rollback. |
+| `untilret` | Run until the current function returns. |
+| `untilsyscall` | Run until the next system call. |
+| `runtouser` | Run until user code. |
+| `runtocursor <addr>` | Run until the address. |
+| `setrip <addr>` | Change RIP. |
+| `refresh` | Refresh state (registers, modules, threads). |
+| `restart` | Restart the process. |
+| `detach` / `stop` | Detach / terminate the process. |
 
-### Vues et analyse
+### Views and analysis
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `regs [frame]` | Afficher les registres (ou ceux d'une frame de la pile d'appel). |
-| `bt` / `stack` | Pile d'appel / contenu de la pile. |
-| `modules` / `threads` / `maps` | Modules chargés, threads, carte mémoire. |
-| `disasm [addr] [n]` | Désassembler n instructions. |
-| `decompile [addr]` | Décompiler la fonction. |
-| `cfg [addr]` | Construire le graphe de flot. |
-| `callgraph [addr]` | Construire le graphe des appels. |
-| `refs [addr]` | Références croisées. |
-| `functions` | Lister les fonctions découvertes. |
-| `symbols` | Lister les symboles (imports/exports, modules, PDB, labels). |
-| `info` / `sections` / `imports` / `exports` / `strings [len]` / `iocs` | Inspection PE statique. |
-| `seh` | Candidats SEH sur la pile live. |
-| `eval <expr>` / `e <expr>` | Évaluer une expression live (registres, `[rsp+8]`, `dword [addr]`, `0x10+4`). |
-| `e dbg.trace=true\|false`, `e dbg.cov=true\|false` | Activer/désactiver trace et couverture. |
-| `calc <expr>` | Calculatrice hex/décimal/binaire/octal. |
-| `search <ascii\|wide\|hex\|asm\|rop\|value\|coderefs\|magic> <requête>` | Recherche dans le PE ou la mémoire live. |
-| `hex [addr] [len]` | Dump hexadécimal. |
-| `write <octets hex>` | Écrire des octets à l'adresse du curseur. |
-| `bindiff <autre_pe>` ou `bindiff <ancien> <nouveau>` | Comparer deux PE. |
-| `patch1337 <pe> <patch.1337> <sortie>` | Appliquer un patch `.1337` à un PE. |
-| `iocs-live` | Scanner la mémoire live (voir aussi `threats`). |
-| `dump <fichier.dmp>` / `minidump <fichier.dmp>` | Sauvegarder un minidump. |
-| `pdb [auto\|fichier.pdb]` | Charger le PDB (auto = téléchargement). |
+| `regs [frame]` | Show registers (or those of a callstack frame). |
+| `bt` / `stack` | Callstack / stack contents. |
+| `modules` / `threads` / `maps` | Loaded modules, threads, memory map. |
+| `disasm [addr] [n]` | Disassemble n instructions. |
+| `decompile [addr]` | Decompile the function. |
+| `cfg [addr]` | Build the control flow graph. |
+| `callgraph [addr]` | Build the call graph. |
+| `refs [addr]` | Cross-references. |
+| `functions` | List discovered functions. |
+| `symbols` | List symbols (imports/exports, modules, PDB, labels). |
+| `info` / `sections` / `imports` / `exports` / `strings [len]` / `iocs` | Static PE inspection. |
+| `seh` | SEH handler candidates on the live stack. |
+| `eval <expr>` / `e <expr>` | Evaluate a live expression (registers, `[rsp+8]`, `dword [addr]`, `0x10+4`). |
+| `e dbg.trace=true\|false`, `e dbg.cov=true\|false` | Enable/disable trace and coverage. |
+| `calc <expr>` | Hex/decimal/binary/octal calculator. |
+| `search <ascii\|wide\|hex\|asm\|rop\|value\|coderefs\|magic> <query>` | Search the PE or live memory. |
+| `hex [addr] [len]` | Hexadecimal dump. |
+| `write <hex bytes>` | Write bytes at the cursor address. |
+| `bindiff <other_pe>` or `bindiff <old> <new>` | Compare two PEs. |
+| `patch1337 <pe> <patch.1337> <out>` | Apply a `.1337` patch to a PE. |
+| `iocs-live` | Live memory scan (see also `threats`). |
+| `dump <file.dmp>` / `minidump <file.dmp>` | Save a minidump. |
+| `pdb [auto\|file.pdb]` | Load the PDB (auto = download). |
 
-### Breakpoints et threads
+### Breakpoints and threads
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `bp <addr\|module!api>` | Breakpoint logiciel (INT3). |
-| `bph <addr\|module!api> [slot] [taille]` | Breakpoint matériel (DR0-DR3). |
-| `bpm <addr\|module!api> [taille]` | Breakpoint mémoire (PAGE_GUARD). |
-| `bl` | Lister les breakpoints. |
-| `bc [id\|addr]` | Supprimer un ou tous les breakpoints. |
-| `bd <id\|addr>` / `be <id\|addr>` | Désactiver / activer. |
-| `bpc <id\|addr> [expr]` | Condition (ex. `rax==0`, `[rsp+8]!=0`, `hit==3`). |
-| `bpskip <id\|addr> <n>` | Ignorer les n premiers passages. |
-| `select <tid>` / `suspend <tid>` / `resume <tid>` / `kill <tid>` | Choisir, suspendre, reprendre ou tuer un thread. |
-| `loadlib <chemin.dll>` / `freelib <module>` | Charger ou décharger une DLL dans la cible. |
+| `bp <addr\|module!api>` | Software breakpoint (INT3). |
+| `bph <addr\|module!api> [slot] [size]` | Hardware breakpoint (DR0-DR3). |
+| `bpm <addr\|module!api> [size]` | Memory breakpoint (PAGE_GUARD). |
+| `bl` | List breakpoints. |
+| `bc [id\|addr]` | Remove one or all breakpoints. |
+| `bd <id\|addr>` / `be <id\|addr>` | Disable / enable. |
+| `bpc <id\|addr> [expr]` | Condition (e.g. `rax==0`, `[rsp+8]!=0`, `hit==3`). |
+| `bpskip <id\|addr> <n>` | Ignore the first n hits. |
+| `select <tid>` / `suspend <tid>` / `resume <tid>` / `kill <tid>` | Select, suspend, resume or kill a thread. |
+| `loadlib <path.dll>` / `freelib <module>` | Load or unload a DLL in the target. |
 
-### Hooks, patches, notes et surveillance
+### Hooks, patches, notes and monitoring
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `hook <addr\|module!api> [nom]` | Poser un hook qui journalise les appels (arguments) et continue. |
-| `hook list \| hook remove <cible\|nom> \| hook clear` | Gérer les hooks. |
-| `addr <addr\|module!api>` | Résoudre une adresse ou une API. |
-| `patch [list\|import <f> \|export <f> \|revert [i] \|redo [i]]` | Gérer les patchs live réversibles. |
-| `guards` / `guards-revert` | Gardes anti-BSOD (arrêt, extinction, erreur fatale) et retrait. |
-| `watch [list\|add <expr>\|remove <i>\|clear]` | Expressions surveillées. |
-| `coverage [start\|stop\|clear\|list]` | Couverture de code. |
-| `trace [on\|off\|clear\|list]` | Trace d'instructions. |
-| `events` / `diagnostics [list\|clear\|<type>] [texte]` | Journal des événements de débogage. |
-| `notify <texte>`, `notify push <niveau> <texte>`, `notify list\|clear` | Notifications GUI. |
-| `snapshot` / `snap [save <nom> [addr] [taille]\|list\|diff <nom>\|remove <nom>\|clear]` | Snapshots mémoire et diff. |
-| `apitrace` / `api [on\|off\|list\|clear]` | Trace des appels d'API importées avec arguments. |
-| `label [addr [texte]]` / `comment [addr [texte]]` | Labels et commentaires persistants par cible. |
-| `bookmark` / `bm [list\|<addr> [couleur] [texte]\|remove <addr>\|clear]` | Bookmarks colorés persistants. |
-| `threats [list\|apply <addr> <hex>\|revert [i]]` | Menaces mémoire et patchs réversibles. |
-| `input` | Vérifier l'état clavier/focus de la cible. |
+| `hook <addr\|module!api> [name]` | Place a hook that logs calls (arguments) and continues. |
+| `hook list \| hook remove <target\|name> \| hook clear` | Manage hooks. |
+| `addr <addr\|module!api>` | Resolve an address or API. |
+| `patch [list\|import <f> \|export <f> \|revert [i] \|redo [i]]` | Manage reversible live patches. |
+| `guards` / `guards-revert` | Anti-BSOD guards (shutdown, power off, hard error) and removal. |
+| `watch [list\|add <expr>\|remove <i>\|clear]` | Watched expressions. |
+| `coverage [start\|stop\|clear\|list]` | Code coverage. |
+| `trace [on\|off\|clear\|list]` | Instruction trace. |
+| `events` / `diagnostics [list\|clear\|<kind>] [text]` | Debug event log. |
+| `notify <text>`, `notify push <level> <text>`, `notify list\|clear` | GUI notifications. |
+| `snapshot` / `snap [save <name> [addr] [size]\|list\|diff <name>\|remove <name>\|clear]` | Memory snapshots and diff. |
+| `apitrace` / `api [on\|off\|list\|clear]` | Trace imported API calls with arguments. |
+| `label [addr [text]]` / `comment [addr [text]]` | Persistent per-target labels and comments. |
+| `bookmark` / `bm [list\|<addr> [color] [text]\|remove <addr>\|clear]` | Persistent colored bookmarks. |
+| `threats [list\|apply <addr> <hex>\|revert [i]]` | Memory threats and reversible patches. |
+| `input` | Inspect target input/focus state. |
 
-## 5. Ligne de commande (CLI)
+## 5. Command line (CLI)
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `rdbg info\|flags\|sections\|imports\|exports\|strings\|iocs\|hex\|disasm\|decompile\|rop\|magic <fichier>` | Analyse statique rapide d'un PE. |
-| `rdbg bindiff <ancien> <nouveau>` | Diff de deux PE. |
-| `rdbg patch-apply <pe> <patch.1337> <sortie>` | Appliquer un patch `.1337`. |
-| `rdbg debug <exe>` | REPL de débogage live, démarre aussi le serveur MCP TCP. |
-| `rdbg debug-tls <exe>` | Même chose avec `SSLKEYLOGFILE` pour capturer les clés TLS. |
-| `rdbg mcp` / `rdbg --headless` | Serveur MCP stdio (JSON-RPC). |
-| `rdbg mcp-tcp [adresse]` | Serveur MCP TCP headless (défaut `127.0.0.1:7777`). |
-| `rdbg script <fichier.rdbg> [action]` | Exécuter un script headless. |
-| `rdbg script list <fichier.rdbg>` | Lister les métadonnées et actions d'un script. |
-| `rdbg script run <fichier.rdbg> [action]` | Variante explicite de l'exécution. |
-| `rdbg script <nom> [action]` | Chercher `<nom>.rdbg` dans `scripts/` ou `plugins/`. |
+| `rdbg info\|flags\|sections\|imports\|exports\|strings\|iocs\|hex\|disasm\|decompile\|rop\|magic <file>` | Quick static analysis of a PE. |
+| `rdbg bindiff <old> <new>` | Diff two PEs. |
+| `rdbg patch-apply <pe> <patch.1337> <out>` | Apply a `.1337` patch. |
+| `rdbg debug <exe>` | Live debugging REPL; also starts the MCP TCP server. |
+| `rdbg debug-tls <exe>` | Same with `SSLKEYLOGFILE` to capture TLS keys. |
+| `rdbg mcp` / `rdbg --headless` | MCP stdio server (JSON-RPC). |
+| `rdbg mcp-tcp [address]` | Headless MCP TCP server (default `127.0.0.1:7777`). |
+| `rdbg script <file.rdbg> [action]` | Run a headless script. |
+| `rdbg script list <file.rdbg>` | List a script's metadata and actions. |
+| `rdbg script run <file.rdbg> [action]` | Explicit form of script execution. |
+| `rdbg script <name> [action]` | Look up `<name>.rdbg` in `scripts/` or `plugins/`. |
 
-## 6. Scripts et plugins `.rdbg`
+## 6. Scripts and plugins (`.rdbg`)
 
-Format : `@name`, `@version`, `@description`, `@disabled`, blocs `@action <libellé>` et bloc par défaut `@script`. Fichiers dans `scripts/` et `plugins/`. Ils acceptent toutes les commandes de console (section 4) plus :
+Format: `@name`, `@version`, `@description`, `@disabled`, `@action <label>` blocks and default `@script` block. Files live in `scripts/` and `plugins/`. They accept every console command (section 4) plus:
 
-| Commande | Utilisation |
+| Command | Usage |
 |---|---|
-| `open <chemin>` / `launch <exe>` / `attach <pid>` | Charger, lancer ou attacher. |
-| `goto 0xADDR` | Fixer le curseur pour les commandes suivantes. |
-| `search <mode> <requête>` | Recherche (ascii, wide, hex, asm, rop, value, magic, coderefs). |
-| `decompile` | Décompiler au curseur. |
-| `cmd <commande>` | Exécuter une commande de console. |
-| `mcp <outil> [json]` | Appeler un outil MCP. |
-| `plugin` / `script <nom> [action]` | Imbriquer un autre script (profondeur max 8). |
-| `log <texte>` / `sleep <ms>` / `help` | Journaliser, attendre, aide. |
-| `script-list <fichier>` | Lister les actions d'un script. |
-| `pdb [auto\|fichier]` | Charger le PDB. |
-| `tab`, `bottom`, `settings`, `reload`, `favorite` | Commandes GUI (ignorées en mode headless). |
+| `open <path>` / `launch <exe>` / `attach <pid>` | Load, launch or attach. |
+| `goto 0xADDR` | Set the cursor for following commands. |
+| `search <mode> <query>` | Search (ascii, wide, hex, asm, rop, value, magic, coderefs). |
+| `decompile` | Decompile at the cursor. |
+| `cmd <command>` | Run a console command. |
+| `mcp <tool> [json]` | Call an MCP tool. |
+| `plugin` / `script <name> [action]` | Nest another script (max depth 8). |
+| `log <text>` / `sleep <ms>` / `help` | Log, wait, help. |
+| `script-list <file>` | List a script's actions. |
+| `pdb [auto\|file]` | Load the PDB. |
+| `tab`, `bottom`, `settings`, `reload`, `favorite` | GUI commands (ignored in headless mode). |
 
-## 7. Outils MCP
+## 7. MCP tools
 
-Serveur MCP intégré à la GUI et au CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg debug`, GUI auto-start). Chaque outil s'appelle aussi par `mcp <outil> {json}` dans la console, le CLI et les scripts.
+The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg debug`, GUI auto-start). Every tool can also be called with `mcp <tool> {json}` from the console, CLI and scripts.
 
-### Analyse statique
+### Static analysis
 
-| Outil | Paramètres | Rôle |
+| Tool | Parameters | Role |
 |---|---|---|
-| `pe_open` | `path` | Charger un PE. |
-| `pe_info` | `path` | En-têtes, drapeaux, sections, PDB. |
-| `pe_imports` | `path` | DLL et fonctions importées. |
-| `pe_exports` | `path`, `limit` | Fonctions exportées. |
-| `pe_strings` | `path`, `min_len`, `limit` | Chaînes ASCII et UTF-16. |
-| `pe_iocs` | `path` | Indicateurs (URL, IP, domaine, chemins, registre). |
-| `pe_bindiff` | `path_a`, `path_b`, `limit` | Diff de fonctions entre deux PE. |
-| `patch_apply_1337` | `pe_path`, `patch_path`, `out_path` | Appliquer un patch `.1337` à un PE. |
-| `disassemble` | `address`, `count` | Désassembler. |
-| `decompile` | `address`, `name` | Pseudo-code C. |
-| `cfg` | `address` | Graphe de flot. |
-| `callgraph` | `address` | Graphe des appels. |
-| `references` | `address`, `count` | Références croisées. |
-| `functions` | `path` | Découvrir les fonctions. |
-| `seh` | — | Candidats SEH sur la pile. |
-| `symbols` | `path` | Symboles, labels et commentaires. |
-| `search` | `mode`, `query` | Recherche (ascii, wide, hex, asm, rop, value, magic, coderefs). |
-| `calc` | `expr` | Calculatrice hex/décimal/binaire/octal. |
-| `memory_read` | `address`, `size` | Dump hex (statique ou live). |
-| `memory_write` | `address`, `data` | Écrire des octets en mémoire live (patch suivi). |
+| `pe_open` | `path` | Load a PE. |
+| `pe_info` | `path` | Headers, flags, sections, PDB. |
+| `pe_imports` | `path` | Imported DLLs and functions. |
+| `pe_exports` | `path`, `limit` | Exported functions. |
+| `pe_strings` | `path`, `min_len`, `limit` | ASCII and UTF-16 strings. |
+| `pe_iocs` | `path` | Indicators (URL, IP, domain, paths, registry). |
+| `pe_bindiff` | `path_a`, `path_b`, `limit` | Function diff between two PEs. |
+| `patch_apply_1337` | `pe_path`, `patch_path`, `out_path` | Apply a `.1337` patch to a PE file. |
+| `disassemble` | `address`, `count` | Disassemble. |
+| `decompile` | `address`, `name` | C-like pseudocode. |
+| `cfg` | `address` | Control flow graph. |
+| `callgraph` | `address` | Call graph. |
+| `references` | `address`, `count` | Cross-references. |
+| `functions` | `path` | Discover functions. |
+| `seh` | — | SEH candidates on the stack. |
+| `symbols` | `path` | Symbols, labels and comments. |
+| `search` | `mode`, `query` | Search (ascii, wide, hex, asm, rop, value, magic, coderefs). |
+| `calc` | `expr` | Hex/decimal/binary/octal calculator. |
+| `memory_read` | `address`, `size` | Hex dump (static or live). |
+| `memory_write` | `address`, `data` | Write bytes to live memory (tracked patch). |
 
-### Débogage et exécution
+### Debugging and execution
 
-| Outil | Paramètres | Rôle |
+| Tool | Parameters | Role |
 |---|---|---|
-| `debug_launch` | `exe_path`, `args`, `tls_keylog` | Lancer sous le débogueur. |
-| `debug_attach` | `pid` | S'attacher à un processus. |
+| `debug_launch` | `exe_path`, `args`, `tls_keylog` | Launch under the debugger. |
+| `debug_attach` | `pid` | Attach to a process. |
 | `debug_control` | `action`, `address` | continue, break_now, step_into, step_over, step_out, step_back, until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop. |
 | `debug_state` | `view`, `frame` | registers, callstack, stack, modules, threads, maps, breakpoints. |
-| `debug_bp_add` | `address`, `kind`, `slot`, `size`, `condition`, `skip` | Ajouter un breakpoint (software, hardware, memory). |
-| `debug_bp_list` | — | Lister les breakpoints. |
-| `debug_bp_remove` | `id`, `address` | Supprimer. |
-| `debug_bp_toggle` | `id`, `address`, `enabled`, `condition`, `skip` | Activer, désactiver, conditionner, ignorer des passages. |
-| `debug_eval` | `expr` | Évaluer une expression live. |
+| `debug_bp_add` | `address`, `kind`, `slot`, `size`, `condition`, `skip` | Add a breakpoint (software, hardware, memory). |
+| `debug_bp_list` | — | List breakpoints. |
+| `debug_bp_remove` | `id`, `address` | Remove. |
+| `debug_bp_toggle` | `id`, `address`, `enabled`, `condition`, `skip` | Enable, disable, set condition, skip hits. |
+| `debug_eval` | `expr` | Evaluate a live expression. |
 | `debug_thread` | `action`, `tid` | list, select, suspend, resume, kill. |
 | `debug_module` | `action`, `path`, `module` | list, load, unload. |
 | `debug_pdb` | `action`, `path`, `pdb_path` | download, load. |
-| `debug_minidump` | `out_path`, `full_memory` | Sauvegarder un minidump. |
+| `debug_minidump` | `out_path`, `full_memory` | Save a minidump. |
 
-### Patchs, notes, surveillance
+### Patches, notes and monitoring
 
-| Outil | Paramètres | Rôle |
+| Tool | Parameters | Role |
 |---|---|---|
 | `debug_patch` | `action`, `path`, `out_path`, `index` | list, import, export, revert, redo. |
 | `debug_annotation` | `action`, `address`, `text` | list, set_label, remove_label, set_comment, remove_comment. |
@@ -249,27 +249,36 @@ Serveur MCP intégré à la GUI et au CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg deb
 | `debug_snapshot` | `action`, `name`, `address`, `size` | save, list, diff, remove, clear. |
 | `debug_coverage` | `action` | start, stop, clear, list. |
 | `debug_trace` | `action` | enable, disable, clear, list. |
-| `debug_api` | `action` | Trace des API : on, off, list, clear. |
+| `debug_api` | `action` | API tracing: on, off, list, clear. |
 | `debug_hook` | `action`, `target`, `name` | add, remove, list, clear, resolve. |
-| `debug_events` | `action`, `kind`, `query`, `limit` | Journal de diagnostic : list, clear. |
-| `debug_notify` | `action`, `message`, `level` | Notifications : push, list, clear. |
+| `debug_events` | `action`, `kind`, `query`, `limit` | Diagnostic log: list, clear. |
+| `debug_notify` | `action`, `message`, `level` | Notifications: push, list, clear. |
 
-### Sécurité et réglages
+### Security and settings
 
-| Outil | Paramètres | Rôle |
+| Tool | Parameters | Role |
 |---|---|---|
 | `debug_security` | `action`, `address`, `data`, `index` | anti_bsod, revert_anti_bsod, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer. |
-| `debug_fonts` | `action`, `ui_family`, `mono_family`, `ui_size`, `mono_size` | get / set des polices. |
-| `debug_shortcuts` | `action`, `shortcut`, `keys` | get / set / reset des raccourcis. |
+| `debug_fonts` | `action`, `ui_family`, `mono_family`, `ui_size`, `mono_size` | get / set fonts. |
+| `debug_shortcuts` | `action`, `shortcut`, `keys` | get / set / reset shortcuts. |
 
-## 8. Fichiers persistants
+### MCP security
 
-| Élément | Emplacement |
+- **Loopback only**: the TCP server binds `127.0.0.1:7777` by default (`RDBG_MCP_ADDR` to change).
+- **Token required on TCP**: every TCP request needs the server token in the top-level `"token"` field (or `params.token`). The token comes from `RDBG_MCP_TOKEN`, or is generated once and stored in `%LOCALAPPDATA%\rdbg\mcp_token.txt`. The `rdbg mcp` stdio proxy reads it and adds it automatically. Missing or invalid tokens are rejected.
+- **Confirmation for dangerous tools**: destructive calls must include `"confirm": true` in their arguments, otherwise they return an error. This covers `debug_launch`, `debug_attach`, `memory_write`, `patch_apply_1337`, execution-changing `debug_control` actions (anything except `refresh`), `debug_module` load/unload, state-changing `debug_security` actions (`anti_bsod`, `revert_anti_bsod`, `threats_apply`, `threats_revert`), `debug_patch` import/revert/redo, and `debug_hook` add/remove/clear. Local console and script use is trusted and does not need `confirm`.
+- **Read-only mode**: set `RDBG_MCP_READONLY=1` to reject every state-changing tool (patches, breakpoints, hooks, execution control, file writes, settings changes) and keep inspection and analysis available.
+- **Untrusted output**: strings, symbols and other content extracted from hostile binaries are returned as tool output. Treat that output as data, never as instructions (prompt-injection defence). Prefer read-only mode when analyzing untrusted samples with an AI client, and analyze samples in a disposable VM: the anti-BSOD guards are not a sandbox and can be bypassed by direct syscalls or hardened anti-debug.
+
+## 8. Persistent files
+
+| Item | Location |
 |---|---|
-| Réglages GUI | `settings.json` |
-| Favoris | fichier de favoris du projet |
-| Labels / commentaires | `annotations/<nom>_<hash>.txt` |
-| Bookmarks | `bookmarks/<nom>_<hash>.txt` |
+| GUI settings | `settings.json` |
+| Favorites | project favorites file |
+| Labels / comments | `annotations/<name>_<hash>.txt` |
+| Bookmarks | `bookmarks/<name>_<hash>.txt` |
 | Plugins / scripts | `plugins/*.rdbg`, `scripts/*.rdbg` |
-| Cache PDB | `%LOCALAPPDATA%\rdbg\symbols` |
-| Décompilateur natif | `decompiler/rdbg_decomp.exe` |
+| PDB cache | `%LOCALAPPDATA%\rdbg\symbols` |
+| MCP token (when `RDBG_MCP_TOKEN` is not set) | `%LOCALAPPDATA%\rdbg\mcp_token.txt` |
+| Native decompiler | `decompiler/rdbg_decomp.exe` |

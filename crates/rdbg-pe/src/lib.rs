@@ -4,7 +4,9 @@ pub mod patch1337;
 pub mod strings;
 
 pub use iocs::{extract_iocs, IocFinding, IocKind};
-pub use parser::{PeExport, PeFileInfo, PeImage, PeImportFunction, PeImportModule, PeSection};
+pub use parser::{
+    PeExport, PeFileInfo, PeImage, PeImportFunction, PeImportModule, PeRuntimeFunction, PeSection,
+};
 pub use patch1337::{export_1337, parse_1337, StaticHexBuffer};
 pub use strings::{extract_raw_strings, extract_strings, ExtractedString, StringEncoding};
 

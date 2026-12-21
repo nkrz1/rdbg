@@ -11,6 +11,7 @@ members = [
     "crates/rdbg-gui",
     "crates/rdbg-gui-static",
     "crates/rdbg-gui-runtime",
+    "crates/rdbg-fuzz",
     "crates/rdbg-testbin",
 ]
 

@@ -1,12 +1,16 @@
 pub mod activity;
 pub mod protocol;
+pub mod security;
 pub mod server;
 pub mod tools;
 
 use std::sync::{Arc, Mutex};
 
 pub use activity::{summarize_text, ActivityFeed, ActivityStatus, AiActivity};
-pub use server::{handle_json_line, run_stdio_server, spawn_tcp_server};
+pub use security::{mcp_token, McpPolicy, READ_ONLY_ENV, TOKEN_ENV};
+pub use server::{
+    handle_json_line, handle_json_line_with_policy, run_stdio_server, spawn_tcp_server,
+};
 pub use tools::{
     address_translation, apply_address_translation, call_tool, discover_pe_functions, list_tools,
     pe_static_address, resolve_function_name, diff_pe_files, diff_pe_images, format_bin_diff,

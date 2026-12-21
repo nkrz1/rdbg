@@ -6,7 +6,7 @@
 
 ## Phase 0 — Project Foundation & Architecture
 - [x] Cargo workspace (`rdbg-core`, `rdbg-pe`, `rdbg-disasm`, `rdbg-decompiler`, `rdbg-win32`, `rdbg-cli`)
-- [x] [README.md](file:///c:/Users/nkrz/Documents/repos/rdbg/README.md), [ARCHITECTURE.md](file:///c:/Users/nkrz/Documents/repos/rdbg/docs/ARCHITECTURE.md), [ROADMAP.md](file:///c:/Users/nkrz/Documents/repos/rdbg/docs/ROADMAP.md)
+- [x] [README.md](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md), [TOOLS.md](TOOLS.md)
 - [x] Core data models (`Address`, `Arch`, `RegisterState`, `MemoryRegion`, `ModuleInfo`, `ThreadInfo`, `Breakpoint`, `PatchRecord`, `StopReason`)
 - [x] Unified `MemorySource` trait for static + live memory parity
 
@@ -129,3 +129,33 @@
   - [x] Searchers panel (String, Wide, Hex, Assembly, ROP gadgets, Value, Code refs, Magic)
   - [x] Security & Monitors panel (Anti-BSOD Guards, Live Injection Monitor, Memory Threats, MessageBox Tracer, Input Tracer, IOCs, TLS Key Logging)
   - [x] Interactive Console
+
+---
+
+## Known limits & future work
+
+This section lists what is **not** done or only partially done today.
+
+### Safety and security
+- **Anti-BSOD API guards are not a sandbox.** They are user-mode hooks on a known set of shutdown/hard-error APIs and anti-debug checks. Malware using direct syscalls, hardened or custom anti-debug tricks, kernel drivers, or APIs outside the guarded set can bypass them. Analyze untrusted samples in a disposable VM with snapshots.
+- **MCP is a local control surface.** TCP binds loopback only and requires a token; dangerous tools require `confirm: true`; `RDBG_MCP_READONLY=1` gives a read-only mode. Output extracted from hostile binaries (strings, symbols) reaches MCP clients as untrusted data and must never be treated as instructions by an AI client.
+- **Anti-debug behaviour is automatic, not configurable.** There is no toggle to disable individual anti-debug guard emulations per target yet.
+- **Parsers are not continuously fuzzed.** PE, PDB and `.1337` readers are written defensively, but a `cargo-fuzz` harness is planned rather than running in CI.
+
+### Debugging engine
+- **Step back restores registers only.** It pops a `RegisterState` snapshot recorded by the trace recorder (when tracing is enabled) and does not roll back memory, heap, files, registry or other side effects.
+- **No follow of child processes.** Processes spawned by the debuggee are not attached, followed, or debugged recursively.
+- **No TLS callback breakpoints yet.** TLS callbacks are parsed and shown statically, but there is no dedicated option to stop at them before the entry point.
+- **No `.pdata` / unwind-based callstack or native SEH view.** Function discovery uses entry point, exports and call targets; callstack and SEH candidates rely on stack scanning and return-address heuristics.
+- **No kernel debugging**, no time-travel recording/debugging, and no memory rollback on reverse stepping.
+- **Native x86/x64 PE only.** No .NET managed assembly analysis, no ARM/ARM64, no ELF/Mach-O.
+
+### Decompiler and symbols
+- **Decompiler variable renaming/typing is not persisted.** There is no project file storing renamed or typed local variables; only annotations (labels/comments) and bookmarks persist per target.
+- **PDB types are shown as names, not applied to memory or pseudocode.** Loaded PDB symbols name functions/data, but structure layouts are not rendered in the decompiler view.
+- **Native decompiler engine is an external helper binary** (`decompiler/rdbg_decomp.exe`) built from vendored Ghidra decompiler sources; rebuilding it requires the C++ toolchain script in `crates/rdbg-decompiler/cpp`.
+
+### Frontend / tooling
+- **No installer, code signing, or release packaging pipeline.**
+- **GUI dialogs and visual layout are not covered by automated UI tests**; only console/dialog logic is unit-tested.
+- **MCP transport is newline-delimited JSON-RPC over stdio/TCP**, not the streamable HTTP MCP transport.

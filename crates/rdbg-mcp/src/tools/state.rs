@@ -263,6 +263,20 @@ pub fn discover_pe_functions(pe: &PeImage) -> Vec<FunctionInfo> {
             exec_ranges.push((start, end));
         }
     }
+    for rf in &pe.runtime_functions {
+        if rf.begin_rva == 0 || rf.end_rva <= rf.begin_rva {
+            continue;
+        }
+        let addr = base + rf.begin_rva as u64;
+        if exec_ranges
+            .iter()
+            .any(|(start, end)| addr >= *start && addr < *end)
+        {
+            discovered
+                .entry(addr)
+                .or_insert((format!("sub_{addr:x}"), "pdata"));
+        }
+    }
     let arch = pe.info.arch;
     for sec in &pe.sections {
         if !sec.protection.execute || sec.raw_size == 0 {

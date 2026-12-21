@@ -2495,6 +2495,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdbg-fuzz"
+version = "0.1.0"
+dependencies = [
+ "rdbg-core",
+ "rdbg-decompiler",
+ "rdbg-pe",
+]
+
+[[package]]
 name = "rdbg-gui"
 version = "0.1.0"
 dependencies = [

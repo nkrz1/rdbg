@@ -7,8 +7,10 @@ const OPT_MAGIC_PE32_PLUS: u16 = 0x020B;
 
 const DIR_EXPORT: usize = 0;
 const DIR_IMPORT: usize = 1;
+const DIR_EXCEPTION: usize = 3;
 const DIR_DEBUG: usize = 6;
 const DIR_TLS: usize = 9;
+const MAX_RUNTIME_FUNCTIONS: usize = 200_000;
 
 #[derive(Debug, Clone)]
 pub struct PeFileInfo {
@@ -66,6 +68,13 @@ pub struct PeExport {
     pub forwarder: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeRuntimeFunction {
+    pub begin_rva: u32,
+    pub end_rva: u32,
+    pub unwind_rva: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PeImage {
     bytes: Vec<u8>,
@@ -73,6 +82,7 @@ pub struct PeImage {
     pub sections: Vec<PeSection>,
     pub imports: Vec<PeImportModule>,
     pub exports: Vec<PeExport>,
+    pub runtime_functions: Vec<PeRuntimeFunction>,
 }
 
 impl PeImage {
@@ -214,6 +224,13 @@ impl PeImage {
             is_64bit,
         );
         let exports = parse_exports(&bytes, &sections, size_of_headers, data_dirs[DIR_EXPORT]);
+        let runtime_functions = parse_runtime_functions(
+            &bytes,
+            &sections,
+            size_of_headers,
+            data_dirs[DIR_EXCEPTION],
+            is_64bit,
+        );
 
         let info = PeFileInfo {
             arch,
@@ -243,6 +260,7 @@ impl PeImage {
             sections,
             imports,
             exports,
+            runtime_functions,
         })
     }
 
@@ -401,8 +419,6 @@ fn parse_exports(
     }
 
     let ordinal_base = read_u32(bytes, off + 16).unwrap_or(1) as u16;
-    let num_funcs = read_u32(bytes, off + 20).unwrap_or(0) as usize;
-    let num_names = read_u32(bytes, off + 24).unwrap_or(0) as usize;
     let addr_funcs_rva = read_u32(bytes, off + 28).unwrap_or(0);
     let addr_names_rva = read_u32(bytes, off + 32).unwrap_or(0);
     let addr_ords_rva = read_u32(bytes, off + 36).unwrap_or(0);
@@ -412,6 +428,12 @@ fn parse_exports(
     };
     let names_off = rva_to_offset_in(sections, size_of_headers, addr_names_rva);
     let ords_off = rva_to_offset_in(sections, size_of_headers, addr_ords_rva);
+
+    let max_funcs = bytes.len().saturating_sub(funcs_off) / 4;
+    let num_funcs = (read_u32(bytes, off + 20).unwrap_or(0) as usize).min(max_funcs);
+    let num_names = (read_u32(bytes, off + 24).unwrap_or(0) as usize)
+        .min(num_funcs)
+        .min(bytes.len() / 4);
 
     let mut name_map = vec![None; num_funcs];
     if let (Some(n_off), Some(o_off)) = (names_off, ords_off) {
@@ -498,6 +520,43 @@ fn format_rsds_guid(bytes: &[u8], off: usize) -> Option<String> {
         out.push_str(&format!("{byte:02X}"));
     }
     Some(out)
+}
+
+fn parse_runtime_functions(
+    bytes: &[u8],
+    sections: &[PeSection],
+    size_of_headers: u32,
+    dir: (u32, u32),
+    is_64bit: bool,
+) -> Vec<PeRuntimeFunction> {
+    let (dir_rva, dir_size) = dir;
+    if !is_64bit || dir_rva == 0 || dir_size < 12 {
+        return Vec::new();
+    }
+    let Some(base_off) = rva_to_offset_in(sections, size_of_headers, dir_rva) else {
+        return Vec::new();
+    };
+    let count = (dir_size as usize / 12).min(MAX_RUNTIME_FUNCTIONS);
+    let mut out = Vec::new();
+    for i in 0..count {
+        let off = base_off + i * 12;
+        let (Some(begin), Some(end), Some(unwind)) = (
+            read_u32(bytes, off).ok(),
+            read_u32(bytes, off + 4).ok(),
+            read_u32(bytes, off + 8).ok(),
+        ) else {
+            break;
+        };
+        if begin == 0 || end <= begin {
+            break;
+        }
+        out.push(PeRuntimeFunction {
+            begin_rva: begin,
+            end_rva: end,
+            unwind_rva: unwind,
+        });
+    }
+    out
 }
 
 fn parse_tls_callbacks(
@@ -970,6 +1029,64 @@ mod tests {
         assert_eq!(pdb.age, Some(3));
         assert!(parse_pdb_debug(&bytes, &sections, 0x100, (0, 0)).is_none());
         assert!(parse_pdb_debug(&bytes, &sections, 0x100, (0x2000, 8)).is_none());
+    }
+
+    #[test]
+    fn parse_runtime_functions_reads_pdata_entries() {
+        let mut bytes = vec![0u8; 0x400];
+        put_u32(&mut bytes, 0x200, 0x1000);
+        put_u32(&mut bytes, 0x204, 0x1040);
+        put_u32(&mut bytes, 0x208, 0x2050);
+        put_u32(&mut bytes, 0x20C, 0x1040);
+        put_u32(&mut bytes, 0x210, 0x1080);
+        put_u32(&mut bytes, 0x214, 0x2060);
+        put_u32(&mut bytes, 0x218, 0x1080);
+        put_u32(&mut bytes, 0x21C, 0x10C0);
+        put_u32(&mut bytes, 0x220, 0x2070);
+        let sections = vec![section(".pdata", 0x2000, 0x100, 0x200, 0x100)];
+        let entries = parse_runtime_functions(&bytes, &sections, 0x200, (0x2000, 0x100), true);
+        assert_eq!(
+            entries,
+            vec![
+                PeRuntimeFunction { begin_rva: 0x1000, end_rva: 0x1040, unwind_rva: 0x2050 },
+                PeRuntimeFunction { begin_rva: 0x1040, end_rva: 0x1080, unwind_rva: 0x2060 },
+                PeRuntimeFunction { begin_rva: 0x1080, end_rva: 0x10C0, unwind_rva: 0x2070 },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_runtime_functions_handles_invalid_directories_without_panicking() {
+        let bytes = vec![0u8; 0x40];
+        let sections = vec![section(".pdata", 0x2000, 0x100, 0x200, 0x100)];
+        assert!(parse_runtime_functions(&bytes, &sections, 0x200, (0, 0), true).is_empty());
+        assert!(parse_runtime_functions(&bytes, &sections, 0x200, (0x2000, 8), true).is_empty());
+        assert!(parse_runtime_functions(&bytes, &sections, 0x200, (0x2000, 0x100), false).is_empty());
+        assert!(parse_runtime_functions(&bytes, &sections, 0x200, (0x9000, 0x100), true).is_empty());
+        assert!(parse_runtime_functions(&bytes, &sections, 0x200, (0x2000, 0x100), true).is_empty());
+        let mut bad_order = vec![0u8; 0x400];
+        put_u32(&mut bad_order, 0x200, 0x1040);
+        put_u32(&mut bad_order, 0x204, 0x1000);
+        assert!(parse_runtime_functions(&bad_order, &sections, 0x200, (0x2000, 12), true).is_empty());
+    }
+
+    #[test]
+    fn pe64_parses_exception_directory() {
+        let mut bytes = build_pe64_with_tables();
+        let opt = 0x98;
+        put_u32(&mut bytes, opt + 112 + DIR_EXCEPTION * 8, 0x2300);
+        put_u32(&mut bytes, opt + 116 + DIR_EXCEPTION * 8, 0x18);
+        put_u32(&mut bytes, 0xB00, 0x1000);
+        put_u32(&mut bytes, 0xB04, 0x1010);
+        put_u32(&mut bytes, 0xB08, 0x2080);
+        put_u32(&mut bytes, 0xB0C, 0x1010);
+        put_u32(&mut bytes, 0xB10, 0x1030);
+        put_u32(&mut bytes, 0xB14, 0x2090);
+        let pe = PeImage::parse(bytes).unwrap();
+        assert_eq!(pe.runtime_functions.len(), 2);
+        assert_eq!(pe.runtime_functions[0].begin_rva, 0x1000);
+        assert_eq!(pe.runtime_functions[1].end_rva, 0x1030);
+        assert_eq!(pe.runtime_functions[1].unwind_rva, 0x2090);
     }
 
     #[test]

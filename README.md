@@ -66,11 +66,17 @@ rdbg/
 
 `rdbg` embeds a **Model Context Protocol (MCP)** JSON-RPC 2.0 server (`rdbg-mcp`) in both the CLI and the GUI:
 - **Auto-start on launch**:
-  - `rdbg-gui-static` and `rdbg-gui-runtime` automatically start the MCP TCP server on `127.0.0.1:7777` (configurable via `RDBG_MCP_ADDR`, disable with `--no-mcp`).
+  - `rdbg-gui-static` and `rdbg-gui-runtime` automatically start the MCP TCP server on loopback `127.0.0.1:7777` (configurable via `RDBG_MCP_ADDR`, disable with `--no-mcp`).
   - `rdbg debug <exe>` / `rdbg debug-tls <exe>` automatically starts the MCP TCP server alongside the live REPL.
 - **Headless modes**:
   - **Stdio (standard MCP client transport)**: `rdbg mcp` or `rdbg --headless`
   - **TCP headless**: `rdbg mcp-tcp [addr]` or `rdbg-gui-static --headless [--open <file>]` / `rdbg-gui-runtime --headless [--open <file>]`
+- **Security**:
+  - **Token required on TCP**: every JSON-RPC request sent over TCP must include a top-level `"token"` field (or `params.token`). The token is printed at startup, stored in `%LOCALAPPDATA%\rdbg\mcp_token.txt` or set with `RDBG_MCP_TOKEN`. The `rdbg mcp` stdio proxy adds it automatically.
+  - **Confirmation for dangerous tools**: calls that launch/attach, write memory, run or alter execution, load/unload modules, change guards/threats, import/revert/redo live patches, apply `.1337` files or add/remove hooks are refused unless `arguments.confirm` is `true`.
+  - **Read-only mode**: set `RDBG_MCP_READONLY=1` to block every mutating tool; analysis and read calls keep working.
+  - **Untrusted output**: strings, symbols and notes extracted from a hostile binary are returned to the MCP client as data. Treat tool output as untrusted when driving an AI agent.
+  - **Runtime guards are not a sandbox**: the anti-BSOD API guards, PEB cleanup and anti-debug emulation are best-effort helpers. Malware that uses direct syscalls or hardened anti-debug checks can bypass them. Analyze unknown samples in a virtual machine.
 
 ## Building
 

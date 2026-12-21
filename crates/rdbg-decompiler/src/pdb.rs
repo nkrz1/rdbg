@@ -70,6 +70,9 @@ impl Msf {
         let block_map = u32_at(bytes, 52)
             .ok_or_else(|| RdbgError::InvalidFormat("invalid PDB block map address".into()))?
             as usize;
+        if dir_size > bytes.len() {
+            return Err(RdbgError::InvalidFormat("PDB directory size out of range".into()));
+        }
         let map_blocks = dir_size.div_ceil(block_size);
         let mut directory = Vec::with_capacity(dir_size);
         for i in 0..map_blocks {
@@ -122,6 +125,9 @@ impl Msf {
         let blocks_start = self
             .stream_blocks_start(index)
             .ok_or_else(|| RdbgError::InvalidFormat(format!("PDB stream {index} missing")))?;
+        if size > bytes.len() {
+            return Err(RdbgError::InvalidFormat("PDB stream size out of range".into()));
+        }
         let mut out = Vec::with_capacity(size);
         let count = size.div_ceil(self.block_size);
         for i in 0..count {
