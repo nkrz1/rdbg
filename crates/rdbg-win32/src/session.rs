@@ -113,6 +113,7 @@ pub struct DebugSession {
     launch_args: String,
     exited: Option<u32>,
     polling: bool,
+    paused_threads: Vec<u32>,
     pending_continue: Option<(u32, u32, i32)>,
     rearm_sw_bp: Vec<(u32, Address)>,
     stop_on_rearm: bool,
@@ -191,6 +192,7 @@ impl DebugSession {
             launch_args: args.to_string(),
             exited: None,
             polling: false,
+            paused_threads: Vec::new(),
             pending_continue: None,
             rearm_sw_bp: Vec::new(),
             stop_on_rearm: false,
@@ -708,6 +710,39 @@ impl DebugSession {
         }
     }
 
+    pub fn break_now(&mut self) -> Result<StopReason> {
+        if !self.polling {
+            return Err(RdbgError::Unsupported("debuggee is not running".into()));
+        }
+        let keep_tid = self.active_tid;
+        let threads = ffi::list_threads(self.pid).unwrap_or_default();
+        let mut paused = Vec::new();
+        for thread in &threads {
+            if ffi::suspend_thread(thread.tid).is_ok() {
+                paused.push(thread.tid);
+            }
+        }
+        if paused.is_empty() {
+            return Err(RdbgError::Unsupported("no thread could be suspended".into()));
+        }
+        self.paused_threads = paused;
+        self.polling = false;
+        if threads.iter().any(|thread| thread.tid == keep_tid) {
+            self.active_tid = keep_tid;
+        }
+        self.refresh_state()?;
+        let address = self.registers().ok().map(|regs| regs.rip);
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::Paused,
+            address,
+            None,
+            String::from("break now"),
+        );
+        Ok(StopReason::UserPause)
+    }
+
     pub fn step_into(&mut self) -> Result<StopReason> {
         self.ensure_not_polling()?;
         if let Some(code) = self.exited {
@@ -855,6 +890,7 @@ impl DebugSession {
         self.exited = None;
         self.entered_main = false;
         self.initial_break_seen = false;
+        self.paused_threads.clear();
         self.pending_continue = None;
         self.rearm_sw_bp.clear();
         self.stop_on_rearm = false;
@@ -1185,6 +1221,10 @@ impl DebugSession {
     }
 
     fn resume_pending(&mut self) -> Result<()> {
+        let paused: Vec<u32> = self.paused_threads.drain(..).collect();
+        for tid in paused {
+            let _ = ffi::resume_thread(tid);
+        }
         let rearm_tids: Vec<u32> = self.rearm_sw_bp.iter().map(|(tid, _)| *tid).collect();
         for tid in rearm_tids {
             self.set_trap_flag(tid)?;
@@ -2037,5 +2077,30 @@ mod tests {
         assert!(matches!(first, Ok(StopReason::ProcessExit(_))), "first: {first:?}");
         let second = session.continue_run();
         assert!(matches!(second, Ok(StopReason::ProcessExit(_))), "second: {second:?}");
+    }
+
+    #[test]
+    fn break_now_pauses_running_process_and_stays_resumable() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let exe = format!(r"{dir}\System32\cmd.exe");
+        let mut session = match DebugSession::launch(&exe, "/c ping -n 4 127.0.0.1 >nul", None) {
+            Ok(session) => session,
+            Err(e) => panic!("launch failed: {e}"),
+        };
+        session.break_on_exception = false;
+        session.break_on_second_chance = false;
+        let mut reason = session.continue_poll(0);
+        while matches!(reason, Ok(Some(StopReason::DllLoad(_))) | Ok(Some(StopReason::Breakpoint(_)))) {
+            reason = session.continue_poll(0);
+        }
+        assert!(matches!(reason, Ok(None)), "first: {reason:?}");
+        let paused = session.break_now();
+        assert!(matches!(paused, Ok(StopReason::UserPause)), "paused: {paused:?}");
+        assert!(session.registers().is_ok());
+        let mut last = session.continue_run();
+        while !matches!(last, Ok(StopReason::ProcessExit(_)) | Err(_)) {
+            last = session.continue_run();
+        }
+        assert!(matches!(last, Ok(StopReason::ProcessExit(_))), "last: {last:?}");
     }
 }

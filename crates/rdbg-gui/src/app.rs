@@ -466,6 +466,14 @@ fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str
         ui.separator();
         if let Some(pid) = polling_pid {
             ui.label(format!("Running PID {pid}..."));
+            let break_resp = ui.button("Break now");
+            state.action_targets.insert("btn.break_now", break_resp.rect);
+            if break_resp
+                .on_hover_text("Pause the running debuggee at its current address")
+                .clicked()
+            {
+                run_control_action(state, "Break now", |sess| sess.break_now());
+            }
             if ui.button("Stop Running").clicked() {
                 let started = Instant::now();
                 if let Some(sess) = take_session(state) {
@@ -694,6 +702,7 @@ fn finish_control_result(
                     Some((message, "error"))
                 }
                 StopReason::InitialBreak => Some((String::from("System breakpoint"), "info")),
+                StopReason::UserPause => Some((String::from("Break now"), "info")),
                 _ => None,
             };
             if matches!(reason, StopReason::ProcessExit(_)) {

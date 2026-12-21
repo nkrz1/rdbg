@@ -218,6 +218,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
         match parts[0] {
             "help" | "?" => print_console_help(),
             "c" | "continue" => println!("{:?}", session.continue_run()),
+            "breaknow" | "break" => println!("{:?}", session.break_now()),
             "si" | "step-into" => println!("{:?}", session.step_into()),
             "so" | "step-over" => println!("{:?}", session.step_over()),
             "sout" | "step-out" => println!("{:?}", session.step_out()),
@@ -1000,7 +1001,7 @@ fn run_live_bookmark(session: &DebugSession, args: &[&str]) {
 }
 
 fn print_console_help() {
-    println!("Execution: c, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
+    println!("Execution: c, breaknow, si, so, sout, sb, u, usys, user, rc <addr>, refresh, restart, detach, stop");
     println!("Views:     regs [frame], stack, callstack, modules, threads, maps, hex [expr], disasm [expr], decompile [expr], symbols, pdb [auto|file]");
     println!("Threads:   select <tid>, suspend <tid>, resume <tid>, kill <tid>");
     println!("Modules:   loadlib <dll_path>, freelib <module>");

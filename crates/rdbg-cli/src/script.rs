@@ -399,6 +399,7 @@ impl<'a> HeadlessRunner<'a> {
             "bd" => self.bp_target_tool("debug_bp_toggle", &parts, Some(false), None),
             "be" => self.bp_target_tool("debug_bp_toggle", &parts, Some(true), None),
             "c" | "continue" => self.control("continue"),
+            "breaknow" | "break" => self.control("break_now"),
             "si" | "step-into" => self.control("step_into"),
             "so" | "step-over" => self.control("step_over"),
             "sout" | "step-out" => self.control("step_out"),

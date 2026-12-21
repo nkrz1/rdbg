@@ -70,6 +70,9 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 process_exited = log_stop_result(state, result);
             }
         }
+        "breaknow" | "break" => {
+            process_exited = log_stop_result(state, sess.break_now());
+        }
         "si" => {
             process_exited = log_stop_result(state, sess.step_into());
         }

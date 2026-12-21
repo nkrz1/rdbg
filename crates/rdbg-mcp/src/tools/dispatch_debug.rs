@@ -44,6 +44,7 @@ pub(crate) fn dispatch_debug(
             };
             let res = match action {
                 "continue" => stop_outcome(sess.continue_run().map_err(|e| e.to_string())?),
+                "break_now" => stop_outcome(sess.break_now().map_err(|e| e.to_string())?),
                 "step_into" => stop_outcome(sess.step_into().map_err(|e| e.to_string())?),
                 "step_over" => stop_outcome(sess.step_over().map_err(|e| e.to_string())?),
                 "step_out" => stop_outcome(sess.step_out().map_err(|e| e.to_string())?),
