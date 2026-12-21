@@ -1157,7 +1157,7 @@ impl DebugSession {
         self.ensure_not_polling()?;
         let regs = self.registers()?;
         let mem = self.memory();
-        let insns = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)?;
+        let insns = disassemble_from(&mem, self.arch(), regs.rip, 16, 1)?;
         if let Some(insn) = insns.first() {
             if matches!(insn.flow, InsnFlow::Call | InsnFlow::IndirectCall) {
                 let next_ip = insn.address + insn.bytes.len() as u64;
@@ -1495,6 +1495,14 @@ impl DebugSession {
             }
         }
         out
+    }
+
+    pub fn arch(&self) -> Arch {
+        if self.target_is_x86() {
+            Arch::X86
+        } else {
+            Arch::X64
+        }
     }
 
     fn target_is_x86(&self) -> bool {
@@ -2132,7 +2140,7 @@ impl DebugSession {
         let mut reason = StopReason::UserPause;
         for _ in 0..max_steps {
             let regs = self.registers()?;
-            let insns = disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)?;
+            let insns = disassemble_from(&mem, self.arch(), regs.rip, 16, 1)?;
             if insns.first().map(|i| pred(i.flow)).unwrap_or(false) {
                 reason = StopReason::SingleStep;
                 break;
@@ -2963,7 +2971,7 @@ impl DebugSession {
         self.coverage.record_hit(regs.rip);
         let text = {
             let mem = self.memory();
-            disassemble_from(&mem, Arch::X64, regs.rip, 16, 1)
+            disassemble_from(&mem, self.arch(), regs.rip, 16, 1)
                 .ok()
                 .and_then(|v| v.into_iter().next())
                 .map(|i| i.text)

@@ -943,7 +943,7 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     .or_else(|| session.registers().ok().map(|r| r.rip))
                     .unwrap_or(0);
                 let mem = session.memory();
-                if let Ok(insns) = disassemble_from(&mem, Arch::X64, addr, 128, 16) {
+                if let Ok(insns) = disassemble_from(&mem, session.arch(), addr, 128, 16) {
                     for i in insns {
                         println!("0x{:016x}: {}", i.address, i.text);
                     }

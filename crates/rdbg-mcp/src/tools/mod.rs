@@ -92,7 +92,7 @@ fn active_source<'a>(
 ) -> std::result::Result<(Box<dyn MemorySource + 'a>, Arch, Address), String> {
     if let Some(sess) = &state.session {
         let rip = sess.registers().map(|r| r.rip).unwrap_or(0);
-        return Ok((Box::new(sess.memory()), Arch::X64, rip));
+        return Ok((Box::new(sess.memory()), sess.arch(), rip));
     }
     if let Some(pe) = &state.pe {
         let ep = pe.info.image_base + pe.info.entry_point_rva as u64;

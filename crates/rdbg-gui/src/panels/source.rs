@@ -5,7 +5,7 @@ pub(crate) fn active_source(state: &GuiState) -> Option<(Box<dyn MemorySource>, 
     let guard = lock_mcp(&mcp);
     if let Some(sess) = &guard.session {
         let rip = sess.registers().map(|r| r.rip).unwrap_or(state.cursor_addr);
-        return Some((Box::new(sess.memory()), rdbg_core::Arch::X64, rip));
+        return Some((Box::new(sess.memory()), sess.arch(), rip));
     }
     if let Some(pe) = &guard.pe {
         let entry = pe.info.image_base + pe.info.entry_point_rva as u64;
