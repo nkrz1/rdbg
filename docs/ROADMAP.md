@@ -153,7 +153,7 @@ This section lists what is **not** done or only partially done today.
 ### Decompiler and symbols
 - **Decompiler variable renaming/typing is not persisted.** There is no project file storing renamed or typed local variables; only annotations (labels/comments) and bookmarks persist per target.
 - **PDB types are shown as names, not applied to memory or pseudocode.** Loaded PDB symbols name functions/data, but structure layouts are not rendered in the decompiler view.
-- **Native decompiler engine is an external helper binary** (`decompiler/rdbg_decomp.exe`) built from vendored Ghidra decompiler sources; rebuilding it requires the C++ toolchain script in `crates/rdbg-decompiler/cpp`.
+- **Native decompiler engine is a C++ helper binary** (`decompiler/rdbg_decomp.exe`) built from vendored Ghidra decompiler sources. It is embedded in the Rust binaries (`include_bytes!`) and extracted to `%TEMP%` on first use, so no external file is needed at runtime; rebuilding it still requires the C++ toolchain script in `crates/rdbg-decompiler/cpp`.
 
 ### Frontend / tooling
 - **No installer, code signing, or release packaging pipeline.**

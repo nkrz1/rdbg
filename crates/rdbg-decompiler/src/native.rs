@@ -15,6 +15,7 @@ const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_REGION_GAP: u64 = 2 * 1024 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;
 const SIGNATURE_BYTES: usize = 64;
+const EMBEDDED_ENGINE: &[u8] = include_bytes!("../../../decompiler/rdbg_decomp.exe");
 
 static SESSION: OnceLock<Mutex<Option<NativeSession>>> = OnceLock::new();
 static IMAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -69,7 +70,48 @@ fn find_native_engine() -> Option<PathBuf> {
             }
         }
     }
-    None
+    extract_embedded_engine()
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+fn embedded_engine_file_name() -> String {
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    format!(
+        "rdbg_decomp_embedded_{:016x}{suffix}",
+        fnv1a(EMBEDDED_ENGINE)
+    )
+}
+
+fn extract_embedded_engine() -> Option<PathBuf> {
+    let name = embedded_engine_file_name();
+    let temp = std::env::temp_dir();
+    let path = temp.join(&name);
+    let expected_len = EMBEDDED_ENGINE.len() as u64;
+    if fs::metadata(&path)
+        .map(|meta| meta.len() == expected_len)
+        .unwrap_or(false)
+    {
+        return Some(path);
+    }
+    let staging = temp.join(format!("{name}.{}.tmp", std::process::id()));
+    if fs::write(&staging, EMBEDDED_ENGINE).is_err() {
+        return None;
+    }
+    if fs::rename(&staging, &path).is_err() {
+        let _ = fs::remove_file(&staging);
+        if !path.is_file() {
+            return None;
+        }
+    }
+    Some(path)
 }
 
 fn select_cluster(regions: &[MemoryRegion], entry: Address) -> Vec<MemoryRegion> {
@@ -549,6 +591,19 @@ mod tests {
             regions: vec![region(0x1000, 0x10, true, false)],
         };
         assert_eq!(sig, compute_signature(&mem2, 0x1000, 0x10, 0x1000));
+    }
+
+    #[test]
+    fn embedded_engine_is_valid_pe_and_extracts_once() {
+        assert!(EMBEDDED_ENGINE.starts_with(b"MZ"));
+        let first = extract_embedded_engine().unwrap();
+        let second = extract_embedded_engine().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            fs::metadata(&first).unwrap().len(),
+            EMBEDDED_ENGINE.len() as u64
+        );
+        let _ = fs::remove_file(&first);
     }
 
     #[test]
