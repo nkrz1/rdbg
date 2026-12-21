@@ -155,7 +155,9 @@ pub(crate) fn render_functions_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             .cloned()
             .collect()
     };
+
     let row_h = 22.0;
+    let mut row_action: Option<RowMenuAction> = None;
     egui::ScrollArea::both()
         .id_salt("functions_list")
         .auto_shrink([false, false])
@@ -163,44 +165,77 @@ pub(crate) fn render_functions_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             for entry in &filtered[range] {
                 let selected = state.selected_function == Some(entry.address);
                 let runtime_addr = rdbg_mcp::apply_address_translation(translation, entry.address);
-                ui.horizontal(|ui| {
-                    let resp = ui.selectable_label(
-                        selected,
-                        egui::RichText::new(format!("0x{:016x}", runtime_addr))
-                            .monospace()
-                            .color(egui::Color32::from_rgb(230, 170, 130)),
-                    );
-                    if resp.clicked() {
-                        state.selected_function = Some(entry.address);
-                        state.cursor_addr = runtime_addr;
-                        state.cursor_input = format!("0x{runtime_addr:x}");
-                    }
-                    if resp.double_clicked() {
-                        navigate_to(state, entry.address);
-                        state.center_tab = CenterTab::Disassembly;
-                    }
-                    ui.label(
-                        egui::RichText::new(format!("{:<40}", entry.name))
-                            .monospace()
-                            .strong(),
-                    );
-                    let kind_color = match entry.kind {
-                        "entry" => egui::Color32::from_rgb(240, 180, 110),
-                        "export" => egui::Color32::from_rgb(120, 180, 255),
-                        _ => egui::Color32::from_rgb(160, 170, 185),
-                    };
-                    ui.label(
-                        egui::RichText::new(format!("{:<8}", entry.kind))
-                            .monospace()
-                            .small()
-                            .color(kind_color),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("0x{:x}", entry.size))
-                            .monospace()
-                            .weak(),
-                    );
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let row_resp = ui.interact(
+                            ui.max_rect(),
+                            ui.id().with(("func_row_ctx", entry.address)),
+                            egui::Sense::click(),
+                        );
+                        if row_resp.clicked() {
+                            state.selected_function = Some(entry.address);
+                            state.cursor_addr = runtime_addr;
+                            state.cursor_input = format!("0x{runtime_addr:x}");
+                        }
+                        if row_resp.double_clicked() {
+                            navigate_to(state, entry.address);
+                            state.center_tab = CenterTab::Disassembly;
+                        }
+                        row_resp.context_menu(|ui| {
+                            if let Some(action) = address_actions_menu(ui, entry.address) {
+                                row_action = Some(action);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let resp = ui.selectable_label(
+                                selected,
+                                egui::RichText::new(format!("0x{:016x}", runtime_addr))
+                                    .monospace()
+                                    .color(egui::Color32::from_rgb(230, 170, 130)),
+                            );
+                            if resp.clicked() {
+                                state.selected_function = Some(entry.address);
+                                state.cursor_addr = runtime_addr;
+                                state.cursor_input = format!("0x{runtime_addr:x}");
+                            }
+                            if resp.double_clicked() {
+                                navigate_to(state, entry.address);
+                                state.center_tab = CenterTab::Disassembly;
+                            }
+                            resp.context_menu(|ui| {
+                                if let Some(action) = address_actions_menu(ui, entry.address) {
+                                    row_action = Some(action);
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(format!("{:<40}", entry.name))
+                                    .monospace()
+                                    .strong(),
+                            );
+                            let kind_color = match entry.kind {
+                                "entry" => egui::Color32::from_rgb(240, 180, 110),
+                                "export" => egui::Color32::from_rgb(120, 180, 255),
+                                _ => egui::Color32::from_rgb(160, 170, 185),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{:<8}", entry.kind))
+                                    .monospace()
+                                    .small()
+                                    .color(kind_color),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("0x{:x}", entry.size))
+                                    .monospace()
+                                    .weak(),
+                            );
+                        });
+                    },
+                );
             }
         });
+    if let Some(action) = row_action {
+        apply_row_action(state, action);
+    }
 }

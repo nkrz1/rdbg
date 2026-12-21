@@ -454,42 +454,8 @@ pub(crate) fn disasm_row_context_menu(
         action = Some(RowMenuAction::Assemble(line.address));
         ui.close_menu();
     }
-    if ui.button("Add / edit comment (;)").clicked() {
-        action = Some(RowMenuAction::Comment(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Set / edit label (:)").clicked() {
-        action = Some(RowMenuAction::Label(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Add / edit bookmark (Ctrl+D)").clicked() {
-        action = Some(RowMenuAction::Bookmark(line.address));
-        ui.close_menu();
-    }
-    ui.menu_button("Breakpoints", |ui| {
-        if let Some(chosen) = breakpoint_menu_items(ui, line.address) {
-            action = Some(chosen);
-        }
-    });
-    if ui.button("Set RIP here").clicked() {
-        action = Some(RowMenuAction::SetRip(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Run to here (F4)").clicked() {
-        action = Some(RowMenuAction::RunToCursor(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Xrefs to this address (X)").clicked() {
-        action = Some(RowMenuAction::Xrefs(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Decompile (F5)").clicked() {
-        action = Some(RowMenuAction::Decompile(line.address));
-        ui.close_menu();
-    }
-    if ui.button("Follow in Hex (H)").clicked() {
-        action = Some(RowMenuAction::Hex(line.address));
-        ui.close_menu();
+    if action.is_none() {
+        action = address_actions_menu(ui, line.address);
     }
     if let Some(target) = line.target {
         if ui
@@ -499,6 +465,55 @@ pub(crate) fn disasm_row_context_menu(
             action = Some(RowMenuAction::Navigate(target));
             ui.close_menu();
         }
+    }
+    action
+}
+
+pub(crate) fn address_actions_menu(
+    ui: &mut egui::Ui,
+    address: Address,
+) -> Option<RowMenuAction> {
+    let mut action = None;
+    if ui.button("Add / edit comment (;)").clicked() {
+        action = Some(RowMenuAction::Comment(address));
+        ui.close_menu();
+    }
+    if ui.button("Set / edit label (:)").clicked() {
+        action = Some(RowMenuAction::Label(address));
+        ui.close_menu();
+    }
+    if ui.button("Add / edit bookmark (Ctrl+D)").clicked() {
+        action = Some(RowMenuAction::Bookmark(address));
+        ui.close_menu();
+    }
+    ui.menu_button("Breakpoints", |ui| {
+        if let Some(chosen) = breakpoint_menu_items(ui, address) {
+            action = Some(chosen);
+        }
+    });
+    if ui.button("Set RIP here").clicked() {
+        action = Some(RowMenuAction::SetRip(address));
+        ui.close_menu();
+    }
+    if ui.button("Run to here (F4)").clicked() {
+        action = Some(RowMenuAction::RunToCursor(address));
+        ui.close_menu();
+    }
+    if ui.button("Xrefs to this address (X)").clicked() {
+        action = Some(RowMenuAction::Xrefs(address));
+        ui.close_menu();
+    }
+    if ui.button("Decompile (F5)").clicked() {
+        action = Some(RowMenuAction::Decompile(address));
+        ui.close_menu();
+    }
+    if ui.button("Follow in Hex (H)").clicked() {
+        action = Some(RowMenuAction::Hex(address));
+        ui.close_menu();
+    }
+    if ui.button("Go to Disassembly").clicked() {
+        action = Some(RowMenuAction::GotoDisasm(address));
+        ui.close_menu();
     }
     action
 }
