@@ -722,17 +722,19 @@ pub fn seh_entries(sess: &DebugSession) -> Vec<SehCandidate> {
             jump_target: handler.jump_target,
         });
     }
-    for (slot, handler, module) in sess.stack_scan_candidates() {
-        out.push(SehCandidate {
-            kind: String::from("stack"),
-            function: None,
-            slot: Some(slot),
-            handler,
-            module,
-            scope_begin: None,
-            scope_end: None,
-            jump_target: None,
-        });
+    if out.is_empty() {
+        for (slot, handler, module) in sess.stack_scan_candidates().into_iter().take(32) {
+            out.push(SehCandidate {
+                kind: String::from("stack"),
+                function: None,
+                slot: Some(slot),
+                handler,
+                module,
+                scope_begin: None,
+                scope_end: None,
+                jump_target: None,
+            });
+        }
     }
     out
 }

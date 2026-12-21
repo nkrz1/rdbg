@@ -49,7 +49,9 @@ pub use session::{
 pub use trace::{
     CoverageTracker, HistoryEntry, MemoryChange, ReverseHistory, TraceEntry, TraceRecorder,
 };
-pub use unwind::{module_seh_handlers, unwind_frame, SehHandler, UnwindOutcome};
+pub use unwind::{
+    module_seh_handlers, module_seh_handlers_for_pc, unwind_frame, SehHandler, UnwindOutcome,
+};
 pub use tracers::{
     build_sslkeylogfile_env, inspect_input_state, install_messagebox_tracer, InputFocusState,
     MessageBoxHook,

@@ -30,7 +30,7 @@ use crate::guards::resolve_module_export;
 use crate::memory::ProcessMemory;
 use crate::memory_map::{build_memory_map, MemoryMapRow, MemorySection};
 use crate::trace::{diff_windows, CoverageTracker, MemoryChange, MemoryWrite, ReverseHistory, TraceRecorder};
-use crate::unwind::{module_seh_handlers, unwind_frame, SehHandler};
+use crate::unwind::{module_seh_handlers_for_pc, unwind_frame, SehHandler};
 use rdbg_pe::{PeImage, PeRuntimeFunction};
 
 #[derive(Debug, Clone)]
@@ -1285,13 +1285,30 @@ impl DebugSession {
 
     pub fn seh_handlers(&self) -> Vec<SehHandler> {
         let mem = self.memory();
-        let mut out = Vec::new();
-        for module in &self.modules {
-            if let Some(funcs) = self.unwind_tables.get(&module.path) {
-                if funcs.is_empty() {
-                    continue;
+        let frames = self.callstack(64).unwrap_or_default();
+        let mut out: Vec<SehHandler> = Vec::new();
+        for frame in &frames {
+            let Some(module) = self.find_module_for_addr(frame.address) else {
+                continue;
+            };
+            let Some(funcs) = self.unwind_tables.get(&module.path) else {
+                continue;
+            };
+            if funcs.is_empty() {
+                continue;
+            }
+            for handler in
+                module_seh_handlers_for_pc(&mem, module.base, module.size, funcs, frame.address)
+            {
+                let duplicate = out.iter().any(|existing| {
+                    existing.function == handler.function
+                        && existing.handler == handler.handler
+                        && existing.scope_begin == handler.scope_begin
+                        && existing.scope_end == handler.scope_end
+                });
+                if !duplicate {
+                    out.push(handler);
                 }
-                out.extend(module_seh_handlers(&mem, module.base, module.size, funcs));
             }
         }
         out

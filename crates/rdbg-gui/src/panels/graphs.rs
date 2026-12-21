@@ -573,7 +573,7 @@ pub(crate) fn render_seh_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             "seh",
             format!("{source}|{}", candidates.len()),
             format!(
-                "{} SEH handlers from .pdata/.xdata and stack scan in {:.3} ms",
+                "{} active SEH handlers from the call stack (.pdata/.xdata; stack scan fallback) in {:.3} ms",
                 candidates.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             ),

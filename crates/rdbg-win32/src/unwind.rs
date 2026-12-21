@@ -445,6 +445,134 @@ pub fn unwind_frame(
     })
 }
 
+fn seh_handlers_for_function(
+    mem: &dyn MemorySource,
+    module_base: Address,
+    module_size: u64,
+    rf: &PeRuntimeFunction,
+    pc_filter: Option<Address>,
+) -> Vec<SehHandler> {
+    let mut out = Vec::new();
+    if rf.unwind_rva == 0 {
+        return out;
+    }
+    let Some(info_addr) = module_base.checked_add(rf.unwind_rva as u64) else {
+        return out;
+    };
+    let Some(bytes) = read_bytes_at(mem, info_addr, 4) else {
+        return out;
+    };
+    let Some(header) = parse_unwind_header(&bytes) else {
+        return out;
+    };
+    if header.flags & UNW_FLAG_CHAININFO != 0
+        || header.flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) == 0
+    {
+        return out;
+    }
+    let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
+    if rf.unwind_rva as u64 + tail_rva + 12 > module_size {
+        return out;
+    }
+    let Some(handler_rva) = read_u32(mem, info_addr.wrapping_add(tail_rva)) else {
+        return out;
+    };
+    if handler_rva == 0 || handler_rva as u64 >= module_size {
+        return out;
+    }
+    let handler_addr = module_base.wrapping_add(handler_rva as u64);
+    let function = module_base.wrapping_add(rf.begin_rva as u64);
+    let scope_addr = match info_addr.checked_add(tail_rva + 4) {
+        Some(addr) => addr,
+        None => return out,
+    };
+    let mut scoped = false;
+    if let Some(count) = read_u32(mem, scope_addr) {
+        if count > 0 && count <= MAX_SCOPE_ENTRIES {
+            let table_len = 4usize.saturating_add(count as usize * 16);
+            if let Some(table) = read_bytes_at(mem, scope_addr, table_len) {
+                let mut entries = Vec::with_capacity(count as usize);
+                let mut all_valid = true;
+                for i in 0..count as usize {
+                    let off = 4 + i * 16;
+                    let begin = u32::from_le_bytes([
+                        table[off],
+                        table[off + 1],
+                        table[off + 2],
+                        table[off + 3],
+                    ]);
+                    let end = u32::from_le_bytes([
+                        table[off + 4],
+                        table[off + 5],
+                        table[off + 6],
+                        table[off + 7],
+                    ]);
+                    let filter = u32::from_le_bytes([
+                        table[off + 8],
+                        table[off + 9],
+                        table[off + 10],
+                        table[off + 11],
+                    ]);
+                    let jump = u32::from_le_bytes([
+                        table[off + 12],
+                        table[off + 13],
+                        table[off + 14],
+                        table[off + 15],
+                    ]);
+                    let filter_ok = filter == 0
+                        || (filter > 1 && (filter as u64) < module_size)
+                        || filter == u32::MAX;
+                    if begin < rf.begin_rva
+                        || end > rf.end_rva
+                        || end <= begin
+                        || !filter_ok
+                        || (jump as u64) > module_size
+                    {
+                        all_valid = false;
+                        break;
+                    }
+                    entries.push((begin, end, filter, jump));
+                }
+                if all_valid && !entries.is_empty() {
+                    for (begin, end, filter, jump) in entries {
+                        let begin_addr = module_base.wrapping_add(begin as u64);
+                        let end_addr = module_base.wrapping_add(end as u64);
+                        if let Some(pc) = pc_filter {
+                            if pc < begin_addr || pc >= end_addr {
+                                continue;
+                            }
+                        }
+                        let target = if filter != 0 {
+                            module_base.wrapping_add(filter as u64)
+                        } else {
+                            handler_addr
+                        };
+                        out.push(SehHandler {
+                            function,
+                            handler: target,
+                            scope_begin: Some(begin_addr),
+                            scope_end: Some(end_addr),
+                            jump_target: (jump != 0)
+                                .then(|| module_base.wrapping_add(jump as u64)),
+                        });
+                    }
+                    scoped = true;
+                }
+            }
+        }
+    }
+    if !scoped {
+        out.push(SehHandler {
+            function,
+            handler: handler_addr,
+            scope_begin: None,
+            scope_end: None,
+            jump_target: None,
+        });
+    }
+    out
+}
+
 pub fn module_seh_handlers(
     mem: &dyn MemorySource,
     module_base: Address,
@@ -453,119 +581,28 @@ pub fn module_seh_handlers(
 ) -> Vec<SehHandler> {
     let mut out = Vec::new();
     for rf in funcs {
-        if rf.unwind_rva == 0 {
-            continue;
-        }
-        let Some(info_addr) = module_base.checked_add(rf.unwind_rva as u64) else {
-            continue;
-        };
-        let Some(bytes) = read_bytes_at(mem, info_addr, 4) else {
-            continue;
-        };
-        let Some(header) = parse_unwind_header(&bytes) else {
-            continue;
-        };
-        if header.flags & UNW_FLAG_CHAININFO != 0
-            || header.flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) == 0
-        {
-            continue;
-        }
-        let tail_rva = 4 + (((header.code_count as usize + 1) & !1) * 2) as u64;
-        if rf.unwind_rva as u64 + tail_rva + 12 > module_size {
-            continue;
-        }
-        let Some(handler_rva) = read_u32(mem, info_addr.wrapping_add(tail_rva)) else {
-            continue;
-        };
-        if handler_rva == 0 || handler_rva as u64 >= module_size {
-            continue;
-        }
-        let handler_addr = module_base.wrapping_add(handler_rva as u64);
-        let function = module_base.wrapping_add(rf.begin_rva as u64);
-        let scope_addr = match info_addr.checked_add(tail_rva + 4) {
-            Some(addr) => addr,
-            None => continue,
-        };
-        let mut scoped = false;
-        if let Some(count) = read_u32(mem, scope_addr) {
-            if count > 0 && count <= MAX_SCOPE_ENTRIES {
-                let table_len = 4usize.saturating_add(count as usize * 16);
-                if let Some(table) = read_bytes_at(mem, scope_addr, table_len) {
-                    let mut entries = Vec::with_capacity(count as usize);
-                    let mut all_valid = true;
-                    for i in 0..count as usize {
-                        let off = 4 + i * 16;
-                        let begin = u32::from_le_bytes([
-                            table[off],
-                            table[off + 1],
-                            table[off + 2],
-                            table[off + 3],
-                        ]);
-                        let end = u32::from_le_bytes([
-                            table[off + 4],
-                            table[off + 5],
-                            table[off + 6],
-                            table[off + 7],
-                        ]);
-                        let filter = u32::from_le_bytes([
-                            table[off + 8],
-                            table[off + 9],
-                            table[off + 10],
-                            table[off + 11],
-                        ]);
-                        let jump = u32::from_le_bytes([
-                            table[off + 12],
-                            table[off + 13],
-                            table[off + 14],
-                            table[off + 15],
-                        ]);
-                        let filter_ok = filter == 0
-                            || (filter > 1 && (filter as u64) < module_size)
-                            || filter == u32::MAX;
-                        if begin < rf.begin_rva
-                            || end > rf.end_rva
-                            || end <= begin
-                            || !filter_ok
-                            || (jump as u64) > module_size
-                        {
-                            all_valid = false;
-                            break;
-                        }
-                        entries.push((begin, end, filter, jump));
-                    }
-                    if all_valid && !entries.is_empty() {
-                        let entry_count = entries.len();
-                        for (begin, end, filter, jump) in entries {
-                            let target = if filter != 0 {
-                                module_base.wrapping_add(filter as u64)
-                            } else {
-                                handler_addr
-                            };
-                            out.push(SehHandler {
-                                function,
-                                handler: target,
-                                scope_begin: Some(module_base.wrapping_add(begin as u64)),
-                                scope_end: Some(module_base.wrapping_add(end as u64)),
-                                jump_target: (jump != 0)
-                                    .then(|| module_base.wrapping_add(jump as u64)),
-                            });
-                        }
-                        scoped = entry_count > 0;
-                    }
-                }
-            }
-        }
-        if !scoped {
-            out.push(SehHandler {
-                function,
-                handler: handler_addr,
-                scope_begin: None,
-                scope_end: None,
-                jump_target: None,
-            });
-        }
+        out.extend(seh_handlers_for_function(
+            mem, module_base, module_size, rf, None,
+        ));
     }
     out
+}
+
+/// Returns only the exception handlers active at the given program counter.
+pub fn module_seh_handlers_for_pc(
+    mem: &dyn MemorySource,
+    module_base: Address,
+    module_size: u64,
+    funcs: &[PeRuntimeFunction],
+    pc: Address,
+) -> Vec<SehHandler> {
+    let Some(rva) = pc.checked_sub(module_base) else {
+        return Vec::new();
+    };
+    let Some(rf) = find_runtime_function(funcs, rva as u32) else {
+        return Vec::new();
+    };
+    seh_handlers_for_function(mem, module_base, module_size, rf, Some(pc))
 }
 
 #[cfg(test)]
@@ -931,6 +968,33 @@ mod tests {
         assert_eq!(h.scope_begin, Some(base + 0x1000));
         assert_eq!(h.scope_end, Some(base + 0x1040));
         assert_eq!(h.jump_target, Some(base + 0x1060));
+    }
+
+    #[test]
+    fn module_seh_handlers_for_pc_filters_active_scope() {
+        let base = image_base();
+        let mut mem = TestMem::new(base, 0x10000);
+        let unwind = base + 0x2400;
+        mem.write(unwind, &[0x01 | (UNW_FLAG_EHANDLER << 3), 0x10, 0x00, 0x00]);
+        mem.write_u32(unwind + 4, 0x3000);
+        let table = unwind + 8;
+        mem.write_u32(table, 2);
+        mem.write_u32(table + 4, 0x1000);
+        mem.write_u32(table + 8, 0x1040);
+        mem.write_u32(table + 12, 0x2200);
+        mem.write_u32(table + 16, 0x1020);
+        mem.write_u32(table + 20, 0x1040);
+        mem.write_u32(table + 24, 0x1080);
+        mem.write_u32(table + 28, 0x2300);
+        mem.write_u32(table + 32, 0x1060);
+        let funcs = vec![rf(0x1000, 0x1100, 0x2400)];
+        let first = module_seh_handlers_for_pc(&mem, base, 0x5000, &funcs, base + 0x1010);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].handler, base + 0x2200);
+        let second = module_seh_handlers_for_pc(&mem, base, 0x5000, &funcs, base + 0x1070);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].handler, base + 0x2300);
+        assert!(module_seh_handlers_for_pc(&mem, base, 0x5000, &funcs, base + 0x1200).is_empty());
     }
 
     #[test]
