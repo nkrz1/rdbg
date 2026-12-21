@@ -92,17 +92,39 @@ pub fn revert_anti_bsod_guards(process: HANDLE, guards: &[AppliedGuard]) -> Resu
 }
 
 pub fn resolve_module_export(modules: &[ModuleInfo], dll_name: &str, export_name: &str) -> Option<Address> {
+    resolve_module_export_depth(modules, dll_name, export_name, 0)
+}
+
+fn module_name_matches(module_name: &str, wanted: &str) -> bool {
+    if module_name.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    let with_dll = format!("{wanted}.dll");
+    let with_exe = format!("{wanted}.exe");
+    module_name.eq_ignore_ascii_case(&with_dll) || module_name.eq_ignore_ascii_case(&with_exe)
+}
+
+fn resolve_module_export_depth(
+    modules: &[ModuleInfo],
+    dll_name: &str,
+    export_name: &str,
+    depth: u8,
+) -> Option<Address> {
+    if depth > 8 {
+        return None;
+    }
     let module = modules
         .iter()
-        .find(|m| m.name.eq_ignore_ascii_case(dll_name))?;
+        .find(|m| module_name_matches(&m.name, dll_name))?;
     let bytes = fs::read(&module.path).ok()?;
     let pe = PeImage::parse(bytes).ok()?;
     let exp = pe
         .exports
         .iter()
         .find(|e| e.name.as_deref() == Some(export_name))?;
-    if exp.forwarder.is_some() {
-        return None;
+    if let Some(forwarder) = &exp.forwarder {
+        let (dll, name) = forwarder.rsplit_once('.')?;
+        return resolve_module_export_depth(modules, dll, name, depth + 1);
     }
     Some(module.base + exp.rva as u64)
 }

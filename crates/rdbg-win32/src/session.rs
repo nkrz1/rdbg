@@ -75,7 +75,10 @@ pub struct FollowedProcess {
 #[derive(Debug, Clone)]
 struct TlsTable {
     image_base: u64,
+    callbacks_rva: u32,
+    is_64bit: bool,
     callbacks: Vec<u64>,
+    iat_callback: Option<(String, String)>,
 }
 
 const HISTORY_WINDOW_BYTES: usize = 0x1_0000;
@@ -433,15 +436,39 @@ impl DebugSession {
             self.unwind_tables.insert(path.to_string(), funcs);
         }
         if !self.tls_tables.contains_key(path) {
+            let iat_callback = pe.as_ref().and_then(|pe| {
+                let rva = pe.info.tls_callbacks_rva;
+                if rva == 0 {
+                    return None;
+                }
+                pe.imports.iter().find_map(|module| {
+                    module
+                        .functions
+                        .iter()
+                        .find(|function| function.iat_rva == rva)
+                        .and_then(|function| {
+                            function
+                                .name
+                                .clone()
+                                .map(|name| (module.dll_name.clone(), name))
+                        })
+                })
+            });
             let table = pe
                 .as_ref()
                 .map(|pe| TlsTable {
                     image_base: pe.info.image_base,
+                    callbacks_rva: pe.info.tls_callbacks_rva,
+                    is_64bit: pe.info.is_64bit,
                     callbacks: pe.info.tls_callbacks.clone(),
+                    iat_callback,
                 })
                 .unwrap_or(TlsTable {
                     image_base: base,
+                    callbacks_rva: 0,
+                    is_64bit: true,
                     callbacks: Vec::new(),
+                    iat_callback: None,
                 });
             self.tls_tables.insert(path.to_string(), table);
         }
@@ -1399,24 +1426,92 @@ impl DebugSession {
             let Some(table) = self.tls_tables.get(&module.path) else {
                 continue;
             };
+            let live = self.read_live_tls_callbacks(module.base, table).unwrap_or_default();
             let delta = module.base as i128 - table.image_base as i128;
-            for (index, preferred) in table.callbacks.iter().enumerate() {
-                let address = (*preferred as i128 + delta) as u64;
-                let end = module.base.saturating_add(module.size);
-                if address < module.base || address >= end {
-                    continue;
+            let end = module.base.saturating_add(module.size);
+            let fallback: Vec<u64> = table
+                .callbacks
+                .iter()
+                .map(|preferred| (*preferred as i128 + delta) as u64)
+                .filter(|address| *address >= module.base && *address < end)
+                .collect();
+            let mut addresses: Vec<u64> = Vec::new();
+            if let Some((dll, function)) = &table.iat_callback {
+                if let Some(address) = resolve_module_export(&self.modules, dll, function) {
+                    addresses.push(address);
+                } else {
+                    addresses.extend(fallback);
                 }
+            } else {
+                let count = live.len().max(fallback.len());
+                for index in 0..count {
+                    let live_addr = live.get(index).copied().filter(|address| {
+                        *address >= 0x1_0000 && self.address_in_loaded_module(*address)
+                    });
+                    let addr = live_addr.or_else(|| {
+                        fallback
+                            .get(index)
+                            .copied()
+                            .filter(|address| *address >= module.base && *address < end)
+                    });
+                    if let Some(address) = addr {
+                        addresses.push(address);
+                    }
+                }
+            }
+            for (index, address) in addresses.into_iter().enumerate() {
+                let (module_name, rva) = self
+                    .modules
+                    .iter()
+                    .find(|m| {
+                        address >= m.base && address < m.base.saturating_add(m.size)
+                    })
+                    .map(|m| (m.name.clone(), address - m.base))
+                    .unwrap_or_else(|| (module.name.clone(), 0));
                 out.push(TlsCallbackInfo {
                     order: out.len(),
-                    module: module.name.clone(),
+                    module: module_name,
                     index,
                     address,
-                    rva: address - module.base,
+                    rva,
                     hit_count: *self.tls_hits.get(&address).unwrap_or(&0),
                 });
             }
         }
         out
+    }
+
+    fn address_in_loaded_module(&self, address: Address) -> bool {
+        self.modules
+            .iter()
+            .any(|m| address >= m.base && address < m.base.saturating_add(m.size))
+    }
+
+    /// Read the TLS callback pointer array from live memory. The Windows loader
+    /// fills import-based arrays (e.g. a callback that is an IAT slot) and
+    /// applies base relocations, so live pointers are authoritative.
+    fn read_live_tls_callbacks(&self, module_base: Address, table: &TlsTable) -> Option<Vec<u64>> {
+        if table.callbacks_rva == 0 || self.process.is_null() {
+            return None;
+        }
+        let array_addr = module_base.checked_add(table.callbacks_rva as u64)?;
+        let step = if table.is_64bit { 8usize } else { 4usize };
+        let mut out = Vec::new();
+        for index in 0..64usize {
+            let mut raw = [0u8; 8];
+            let addr = array_addr.checked_add((index * step) as u64)?;
+            ffi::read_memory(self.process, addr, &mut raw[..step]).ok()?;
+            let value = if table.is_64bit {
+                u64::from_le_bytes(raw)
+            } else {
+                u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as u64
+            };
+            if value == 0 {
+                break;
+            }
+            out.push(value);
+        }
+        Some(out)
     }
 
     pub fn install_tls_breakpoints(&mut self) -> Result<usize> {

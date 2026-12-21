@@ -33,6 +33,7 @@ pub struct PeFileInfo {
     pub pdb_age: Option<u32>,
     pub has_rich_header: bool,
     pub tls_callbacks: Vec<u64>,
+    pub tls_callbacks_rva: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -102,9 +103,10 @@ impl PeImage {
             return Err(RdbgError::InvalidFormat("missing PE\\0\\0 signature".into()));
         }
 
-        let has_rich_header = bytes[0x40..pe_offset]
-            .windows(4)
-            .any(|w| w == b"Rich");
+        let has_rich_header = pe_offset > 0x40
+            && bytes[0x40..pe_offset]
+                .windows(4)
+                .any(|w| w == b"Rich");
 
         let coff_off = pe_offset + 4;
         let machine = read_u16(&bytes, coff_off)?;
@@ -208,7 +210,7 @@ impl PeImage {
         let pdb_path = pdb_debug.as_ref().map(|pdb| pdb.path.clone());
         let pdb_guid = pdb_debug.as_ref().and_then(|pdb| pdb.guid.clone());
         let pdb_age = pdb_debug.as_ref().and_then(|pdb| pdb.age);
-        let tls_callbacks = parse_tls_callbacks(
+        let (tls_callbacks, tls_callbacks_rva) = parse_tls_callbacks(
             &bytes,
             &sections,
             size_of_headers,
@@ -252,6 +254,7 @@ impl PeImage {
             pdb_age,
             has_rich_header,
             tls_callbacks,
+            tls_callbacks_rva,
         };
 
         Ok(Self {
@@ -334,16 +337,26 @@ fn parse_imports(
     dir: (u32, u32),
     is_64bit: bool,
 ) -> Vec<PeImportModule> {
+    // Some handcrafted PEs (e.g. TLS callbacks pointing at an IAT slot) set the
+    // import directory RVA but leave its size at 0. Walk descriptors until the
+    // zero terminator in that case, with a bounded descriptor count and a global
+    // function budget so malformed tables cannot hang the parser.
     let (dir_rva, dir_size) = dir;
-    if dir_rva == 0 || dir_size == 0 {
+    if dir_rva == 0 {
         return Vec::new();
     }
     let Some(mut desc_off) = rva_to_offset_in(sections, size_of_headers, dir_rva) else {
         return Vec::new();
     };
+    let max_descriptors = if dir_size > 0 {
+        ((dir_size as usize) / 20).clamp(1, 4096)
+    } else {
+        256
+    };
+    let mut total_functions = 0usize;
 
     let mut modules = Vec::new();
-    while desc_off + 20 <= bytes.len() {
+    while desc_off + 20 <= bytes.len() && modules.len() < max_descriptors {
         let ilt_rva = read_u32(bytes, desc_off).unwrap_or(0);
         let name_rva = read_u32(bytes, desc_off + 12).unwrap_or(0);
         let iat_rva = read_u32(bytes, desc_off + 16).unwrap_or(0);
@@ -360,7 +373,7 @@ fn parse_imports(
         if let Some(mut thunk_off) = rva_to_offset_in(sections, size_of_headers, lookup_rva) {
             let step = if is_64bit { 8 } else { 4 };
             let mut idx = 0u32;
-            while thunk_off + step <= bytes.len() {
+            while thunk_off + step <= bytes.len() && total_functions < 100_000 {
                 let val = if is_64bit {
                     read_u64(bytes, thunk_off).unwrap_or(0)
                 } else {
@@ -369,6 +382,7 @@ fn parse_imports(
                 if val == 0 {
                     break;
                 }
+                total_functions += 1;
                 let ordinal_flag = if is_64bit { 1u64 << 63 } else { 1u64 << 31 };
                 let fn_iat_rva = iat_rva.saturating_add(idx * step as u32);
                 if (val & ordinal_flag) != 0 {
@@ -566,13 +580,13 @@ fn parse_tls_callbacks(
     dir: (u32, u32),
     is_64bit: bool,
     image_base: u64,
-) -> Vec<u64> {
+) -> (Vec<u64>, u32) {
     let (dir_rva, _) = dir;
     if dir_rva == 0 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let Some(off) = rva_to_offset_in(sections, size_of_headers, dir_rva) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let callbacks_va = if is_64bit {
         read_u64(bytes, off + 24).unwrap_or(0)
@@ -580,10 +594,10 @@ fn parse_tls_callbacks(
         read_u32(bytes, off + 12).unwrap_or(0) as u64
     };
     let Some(rva) = callbacks_va.checked_sub(image_base) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let Some(mut cb_off) = rva_to_offset_in(sections, size_of_headers, rva as u32) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let step = if is_64bit { 8 } else { 4 };
     let mut out = Vec::new();
@@ -599,7 +613,7 @@ fn parse_tls_callbacks(
         out.push(va);
         cb_off += step;
     }
-    out
+    (out, rva as u32)
 }
 
 fn decode_file_characteristics(c: u16) -> Vec<&'static str> {
@@ -1096,7 +1110,7 @@ mod tests {
         put_u64(&mut bytes, 0x130, 0x1_4000_1000);
         put_u64(&mut bytes, 0x138, 0x1_4000_1100);
         let sections = vec![section(".rdata", 0x2000, 0x400, 0x100, 0x200)];
-        let callbacks = parse_tls_callbacks(
+        let (callbacks, callbacks_rva) = parse_tls_callbacks(
             &bytes,
             &sections,
             0x100,
@@ -1105,6 +1119,10 @@ mod tests {
             0x1_4000_0000,
         );
         assert_eq!(callbacks, vec![0x1_4000_1000, 0x1_4000_1100]);
-        assert!(parse_tls_callbacks(&bytes, &sections, 0x100, (0, 0), true, 0x1_4000_0000).is_empty());
+        assert_eq!(callbacks_rva, 0x2030);
+        let (empty, empty_rva) =
+            parse_tls_callbacks(&bytes, &sections, 0x100, (0, 0), true, 0x1_4000_0000);
+        assert!(empty.is_empty());
+        assert_eq!(empty_rva, 0);
     }
 }
