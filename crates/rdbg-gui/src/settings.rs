@@ -100,7 +100,7 @@ impl Default for ExceptionSettings {
         Self {
             filters: Vec::new(),
             break_mode: ExceptionBreakMode::FirstChance,
-            handled_by: ExceptionHandler::Debugger,
+            handled_by: ExceptionHandler::Debuggee,
         }
     }
 }

@@ -193,7 +193,11 @@ impl DebugSession {
             module.entry_point = read_module_entry_point(self.process, module.base).unwrap_or(0);
         }
         self.threads = ffi::list_threads(self.pid).unwrap_or_default();
-        if self.active_tid == 0 {
+        let active_alive = self
+            .threads
+            .iter()
+            .any(|thread| thread.tid == self.active_tid);
+        if self.active_tid == 0 || !active_alive {
             if let Some(first) = self.threads.first() {
                 self.active_tid = first.tid;
             }
@@ -1226,6 +1230,9 @@ impl DebugSession {
                 if self.break_on_thread_exit {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                     return Ok(Some(StopReason::ThreadExit(tid)));
+                }
+                if self.active_tid == tid {
+                    self.active_tid = 0;
                 }
                 ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
                 Ok(None)

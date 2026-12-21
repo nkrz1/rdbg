@@ -682,7 +682,16 @@ fn finish_control_result(
                     "error",
                 )),
                 StopReason::ProcessExit(code) => {
-                    Some((format!("Process exited (code {code})"), "info"))
+                    let message = if *code >= 0xC000_0000 {
+                        format!(
+                            "Process exited with exception {} (0x{:08x})",
+                            rdbg_win32::events::exception_name(*code),
+                            code
+                        )
+                    } else {
+                        format!("Process exited (code {code})")
+                    };
+                    Some((message, "error"))
                 }
                 StopReason::InitialBreak => Some((String::from("System breakpoint"), "info")),
                 _ => None,
