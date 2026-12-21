@@ -158,9 +158,16 @@ fn proxy_to_tcp(line: &str, token: &str) -> Option<Option<String>> {
 }
 
 pub fn spawn_tcp_server(state: Arc<Mutex<McpEngineState>>, addr: &str) -> io::Result<String> {
+    spawn_tcp_server_with_policy(state, addr, McpPolicy::load())
+}
+
+pub fn spawn_tcp_server_with_policy(
+    state: Arc<Mutex<McpEngineState>>,
+    addr: &str,
+    policy: McpPolicy,
+) -> io::Result<String> {
     let listener = TcpListener::bind(addr)?;
     let bound_addr = listener.local_addr()?.to_string();
-    let policy = McpPolicy::load();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let st = Arc::clone(&state);
@@ -420,6 +427,50 @@ mod tests {
             "secret-token",
         );
         assert!(nested.is_ok());
+    }
+
+    #[test]
+    fn tcp_server_rejects_request_without_token_and_accepts_with_token() {
+        let state = test_state();
+        let addr = spawn_tcp_server_with_policy(
+            Arc::clone(&state),
+            "127.0.0.1:0",
+            policy(false),
+        )
+        .unwrap();
+        let mut denied = TcpStream::connect(&addr).unwrap();
+        denied
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut denied_writer = denied.try_clone().unwrap();
+        writeln!(denied_writer, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+        denied_writer.flush().unwrap();
+        let mut denied_line = String::new();
+        BufReader::new(denied).read_line(&mut denied_line).unwrap();
+        let denied_value: Value = serde_json::from_str(denied_line.trim()).unwrap();
+        assert_eq!(denied_value["id"], 1);
+        assert_eq!(denied_value["error"]["code"], -32001);
+        assert!(denied_value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unauthorized"));
+
+        let mut allowed = TcpStream::connect(&addr).unwrap();
+        allowed
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut allowed_writer = allowed.try_clone().unwrap();
+        writeln!(
+            allowed_writer,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"ping","token":"secret-token"}}"#
+        )
+        .unwrap();
+        allowed_writer.flush().unwrap();
+        let mut allowed_line = String::new();
+        BufReader::new(allowed).read_line(&mut allowed_line).unwrap();
+        let allowed_value: Value = serde_json::from_str(allowed_line.trim()).unwrap();
+        assert_eq!(allowed_value["id"], 2);
+        assert_eq!(allowed_value["result"], json!({}));
     }
 
     #[test]

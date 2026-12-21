@@ -10,6 +10,7 @@ pub use activity::{summarize_text, ActivityFeed, ActivityStatus, AiActivity};
 pub use security::{mcp_token, McpPolicy, READ_ONLY_ENV, TOKEN_ENV};
 pub use server::{
     handle_json_line, handle_json_line_with_policy, run_stdio_server, spawn_tcp_server,
+    spawn_tcp_server_with_policy,
 };
 pub use tools::{
     address_translation, apply_address_translation, call_tool, discover_pe_functions, list_tools,

@@ -59,7 +59,9 @@ rdbg/
     ├── rdbg-cli/               # CLI / interactive debug shell & headless MCP stdio
     ├── rdbg-gui/               # Shared GUI library (egui/eframe) with auto-started MCP
     ├── rdbg-gui-static/        # Static analysis workbench (rdbg-gui-static.exe)
-    └── rdbg-gui-runtime/       # Runtime debugger workbench (rdbg-gui-runtime.exe)
+    ├── rdbg-gui-runtime/       # Runtime debugger workbench (rdbg-gui-runtime.exe)
+    ├── rdbg-fuzz/              # Dependency-free parser mutation fuzzer (PE, PDB, .1337, .rdbg)
+    └── rdbg-testbin/           # Small PE64 fixture used by live-debug and patch tests
 ```
 
 ## MCP Server (Auto-Start & Headless)
@@ -91,7 +93,8 @@ cargo test --workspace
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Development Roadmap](docs/ROADMAP.md)
-- [Tools reference (FR)](docs/TOOLS.md)
+- [Tools reference](docs/TOOLS.md)
+- Per-crate API notes: [docs/agents/](docs/agents/)
 
 ## License
 

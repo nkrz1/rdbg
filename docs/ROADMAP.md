@@ -139,14 +139,14 @@ This section lists what is **not** done or only partially done today.
 ### Safety and security
 - **Anti-BSOD API guards are not a sandbox.** They are user-mode hooks on a known set of shutdown/hard-error APIs and anti-debug checks. Malware using direct syscalls, hardened or custom anti-debug tricks, kernel drivers, or APIs outside the guarded set can bypass them. Analyze untrusted samples in a disposable VM with snapshots.
 - **MCP is a local control surface.** TCP binds loopback only and requires a token; dangerous tools require `confirm: true`; `RDBG_MCP_READONLY=1` gives a read-only mode. Output extracted from hostile binaries (strings, symbols) reaches MCP clients as untrusted data and must never be treated as instructions by an AI client.
-- **Anti-debug behaviour is automatic, not configurable.** There is no toggle to disable individual anti-debug guard emulations per target yet.
-- **Parsers are not continuously fuzzed.** PE, PDB and `.1337` readers are written defensively, but a `cargo-fuzz` harness is planned rather than running in CI.
+- **Anti-debug guards have one global toggle.** `antidebug [on|off|status]`, MCP `debug_security` actions `anti_debug_on`/`anti_debug_off`/`anti_debug_status`, and GUI Settings > Engine enable or disable all anti-anti-debug guards at once. Disabling restores guard bytes and the debugged PEB/heap values. There is no per-API toggle and no timing-check bypass (RDTSC, `QueryPerformanceCounter`, `GetTickCount`).
+- **Parsers are fuzzed with a local mutation harness, not libFuzzer.** `rdbg-fuzz` (`cargo build --release -p rdbg-fuzz`, then `rdbg-fuzz --iterations N`) mutates PE, PDB, `.1337` and `.rdbg` seeds with no external dependency. It already found and fixed an unbounded export-table allocation in `parse_exports` and missing PDB size caps. A `cargo-fuzz`/CI setup is still not in place.
 
 ### Debugging engine
 - **Step back restores registers only.** It pops a `RegisterState` snapshot recorded by the trace recorder (when tracing is enabled) and does not roll back memory, heap, files, registry or other side effects.
 - **No follow of child processes.** Processes spawned by the debuggee are not attached, followed, or debugged recursively.
 - **No TLS callback breakpoints yet.** TLS callbacks are parsed and shown statically, but there is no dedicated option to stop at them before the entry point.
-- **No `.pdata` / unwind-based callstack or native SEH view.** Function discovery uses entry point, exports and call targets; callstack and SEH candidates rely on stack scanning and return-address heuristics.
+- **No unwind-based callstack or native SEH view yet.** x64 `.pdata` entries are parsed (`PeRuntimeFunction`, `begin_rva`/`end_rva`/`unwind_rva`) and used by function discovery (kind `pdata`), but live callstack and SEH candidates still rely on stack scanning and return-address heuristics instead of `RtlVirtualUnwind` and a real unwind/SEH view.
 - **No kernel debugging**, no time-travel recording/debugging, and no memory rollback on reverse stepping.
 - **Native x86/x64 PE only.** No .NET managed assembly analysis, no ARM/ARM64, no ELF/Mach-O.
 
