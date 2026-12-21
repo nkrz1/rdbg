@@ -185,28 +185,43 @@ pub fn spoof_parent_process_id(pbi: &mut [u8; PROCESS_BASIC_INFORMATION_SIZE], p
         .copy_from_slice(&(parent_pid as usize).to_le_bytes());
 }
 
-pub fn find_process_id_by_name(name: &str) -> Option<u32> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub name: String,
+}
+
+pub fn list_processes() -> Result<Vec<ProcessEntry>> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
-        return None;
+        return Err(last_os_error("CreateToolhelp32Snapshot(processes)"));
     }
     let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = None;
+    let mut out = Vec::new();
     if unsafe { Process32FirstW(snap, &mut entry) } == TRUE {
         loop {
-            let exe = utf16_z_to_string(&entry.szExeFile);
-            if exe.eq_ignore_ascii_case(name) {
-                found = Some(entry.th32ProcessID);
-                break;
-            }
+            out.push(ProcessEntry {
+                pid: entry.th32ProcessID,
+                parent_pid: entry.th32ParentProcessID,
+                name: utf16_z_to_string(&entry.szExeFile),
+            });
             if unsafe { Process32NextW(snap, &mut entry) } == FALSE {
                 break;
             }
         }
     }
     close_handle(snap);
-    found
+    Ok(out)
+}
+
+pub fn find_process_id_by_name(name: &str) -> Option<u32> {
+    list_processes()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case(name))
+        .map(|entry| entry.pid)
 }
 
 #[repr(C, align(16))]

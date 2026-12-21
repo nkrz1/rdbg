@@ -24,8 +24,9 @@ use rdbg_pe::{
 use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, anti_debug_action,
     api_trace_action,
-    checkpoint_action, coverage_action, history_action, hook_parts, resolve_address_lines,
-    resolve_address_token, seh_candidates, snapshot_action, export_live_patch_file,
+    checkpoint_action, coverage_action, history_action, hook_parts, process_action,
+    resolve_address_lines, resolve_address_token, seh_candidates, snapshot_action, tls_action,
+    export_live_patch_file,
     format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
     import_live_patch_file,
@@ -586,6 +587,14 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 Err(e) => println!("{e}"),
             },
             "restore" => match checkpoint_action(&mut session, &parts) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
+            "tls" => match tls_action(&mut session, &parts[1..]) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(e) => println!("{e}"),
+            },
+            "process" | "processes" | "children" => match process_action(&mut session, &parts[1..]) {
                 Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                 Err(e) => println!("{e}"),
             },
@@ -1498,6 +1507,8 @@ fn console_help_lines() -> Vec<&'static str> {
     vec![
         "Execution: c, breaknow, si, so, sout, sb, sf, u, usys, user, rc <addr>, refresh, restart, detach, stop",
         "Reverse:   history [list|clear|goto <index>], stepforward|sf, checkpoint [save <name>|list|restore <name>|clear], restore <name>",
+        "TLS:       tls [list|break on|off|status|bp]  (callbacks in execution order, auto breakpoints)",
+        "Process:   process [tree|follow on|off|status|attach <pid>|detach <pid>]  (parent/child, follow children)",
         "Views:     regs [frame], stack, callstack, modules, threads, maps, hex [addr] [len], disasm [addr] [count], decompile [addr], symbols, pdb [auto|file], functions, seh, cfg, callgraph, refs, eval <expr>",
         "Static:    open <path>, info, sections, imports, exports, strings [len], iocs, patch1337 <pe> <patch.1337> <out>",
         "Session:   launch <exe> [args], attach <pid>, goto 0xADDR, tab <name>, bottom <panel>, clear, cmd <command>, mcp <tool> [json], plugin <name> [action], script <name> [action], settings [fonts|shortcuts]",

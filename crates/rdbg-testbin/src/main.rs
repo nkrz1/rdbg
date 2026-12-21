@@ -1,3 +1,17 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static TLS_RUNS: AtomicU32 = AtomicU32::new(0);
+
+extern "system" fn rdbg_tls_callback(_module: *mut u8, reason: u32, _reserved: *mut u8) {
+    if reason == 1 {
+        TLS_RUNS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[used]
+#[link_section = ".CRT$XLB"]
+static RDBG_TLS_CALLBACK: extern "system" fn(*mut u8, u32, *mut u8) = rdbg_tls_callback;
+
 #[used]
 static PATCH_MARKER: [u8; 25] = *b"RDBG_PATCH_ME_0123456789\0";
 
@@ -43,6 +57,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--sleep") {
         std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+    if args.iter().any(|a| a == "--spawn-child") {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--sleep").spawn();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
     }
     let add: extern "C" fn(i32, i32) -> i32 = std::hint::black_box(rdbg_add);
     let checksum_fn: extern "C" fn(u64) -> u64 = std::hint::black_box(rdbg_checksum);

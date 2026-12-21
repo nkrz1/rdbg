@@ -87,6 +87,8 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `sf` / `step-forward` | Step forward along the reverse-debug history. It replays the recorded registers and memory values; it does not re-execute the instruction. |
 | `history [list\|clear\|goto <index>]` | List the reverse-debug history (marked `*` at the cursor), clear it, or jump to an entry. |
 | `checkpoint [save <name>\|list\|restore <name>\|clear]` / `restore <name>` | Save/restore a full checkpoint: registers plus all writable memory regions. History is cleared when you continue, hit an exception, switch thread, or select another thread. Calls such as `WriteFile`, `RegSetValueExW` or `CreateProcessW` are marked `[non-reversible: ...]` in `api` output because reverse debugging cannot undo them. |
+| `tls [list\|break on\|off\|status\|bp]` | List TLS callbacks in execution order (address, `module+rva`, hit count), toggle automatic breakpoints on each callback (`break on/off`), report status, or install them now (`bp`). Breaks also apply when a DLL loads. |
+| `process [tree\|follow on\|off\|status\|attach <pid>\|detach <pid>]` | Show the parent/child process tree, toggle automatic attach to child processes of the debuggee, or attach/detach a child explicitly. |
 | `untilret` | Run until the current function returns. |
 | `untilsyscall` | Run until the next system call. |
 | `runtouser` | Run until user code. |
@@ -230,10 +232,12 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 |---|---|---|
 | `debug_launch` | `exe_path`, `args`, `tls_keylog` | Launch under the debugger. |
 | `debug_attach` | `pid` | Attach to a process. |
+| `debug_tls` | `action` | TLS callbacks: list, break_on, break_off, break_status, install. |
+| `debug_process` | `action`, `pid` | Processes: tree, list, follow_on, follow_off, follow_status, attach, detach. |
 | `debug_control` | `action`, `address`, `index` | continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history, until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop. |
 | `debug_history` | `action`, `index` | Reverse-debug history: list, clear, goto. |
 | `debug_checkpoint` | `action`, `name` | Checkpoints (registers + writable memory): save, list, restore, clear. |
-| `debug_state` | `view`, `frame` | registers, callstack (unwind x64), stack, modules, threads, maps, breakpoints, history, seh. |
+| `debug_state` | `view`, `frame` | registers, callstack (unwind x64), stack, modules, threads, maps, breakpoints, history, seh, tls, processes. |
 | `debug_bp_add` | `address`, `kind`, `slot`, `size`, `condition`, `skip` | Add a breakpoint (software, hardware, memory). |
 | `debug_bp_list` | — | List breakpoints. |
 | `debug_bp_remove` | `id`, `address` | Remove. |

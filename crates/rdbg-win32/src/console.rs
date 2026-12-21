@@ -10,7 +10,9 @@ use crate::commands::{parse_coverage_action, parse_trace_action};
 use crate::guards::{
     apply_anti_bsod_guards, format_guard_report_lines, revert_anti_bsod_guards, AppliedGuard,
 };
-use crate::session::{ApiCall, ApiHook, CallstackFrame, DebugSession, WatchEntry};
+use crate::session::{
+    ApiCall, ApiHook, CallstackFrame, DebugSession, ProcessNode, TlsCallbackInfo, WatchEntry,
+};
 use crate::trace::ReverseHistory;
 
 pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
@@ -755,6 +757,177 @@ pub fn seh_candidates(sess: &DebugSession) -> std::result::Result<Vec<String>, S
     Ok(format_seh_candidates(&seh_entries(sess)))
 }
 
+pub fn format_tls_callbacks(callbacks: &[TlsCallbackInfo]) -> Vec<String> {
+    if callbacks.is_empty() {
+        return vec![String::from("(no tls callbacks)")];
+    }
+    callbacks
+        .iter()
+        .map(|callback| {
+            format!(
+                "#{} 0x{:x} {}+0x{:x} callback[{}] hits={}",
+                callback.order + 1,
+                callback.address,
+                callback.module,
+                callback.rva,
+                callback.index,
+                callback.hit_count
+            )
+        })
+        .collect()
+}
+
+pub fn tls_action(
+    sess: &mut DebugSession,
+    parts: &[&str],
+) -> std::result::Result<Vec<String>, String> {
+    let action = parts.first().copied().unwrap_or("list").trim().to_ascii_lowercase();
+    let arg = parts.get(1).copied().unwrap_or("").trim().to_ascii_lowercase();
+    match action.as_str() {
+        "" | "list" | "callbacks" => {
+            let callbacks = sess.tls_callbacks();
+            let mut lines = format_tls_callbacks(&callbacks);
+            lines.push(format!(
+                "{} tls callbacks, auto-break={}",
+                callbacks.len(),
+                if sess.break_on_tls_callbacks { "on" } else { "off" }
+            ));
+            Ok(lines)
+        }
+        "install" | "bp" | "breakpoints" => {
+            let added = sess.install_tls_breakpoints().map_err(|e| e.to_string())?;
+            Ok(vec![format!("{added} tls callback breakpoints installed")])
+        }
+        "break" | "breakpoints-auto" | "auto" | "on" | "off" | "status" => {
+            let mode = match action.as_str() {
+                "on" | "off" | "status" => action.as_str(),
+                "break" | "breakpoints-auto" | "auto" => match arg.as_str() {
+                    "" | "status" => "status",
+                    "on" | "off" => arg.as_str(),
+                    other => return Err(format!("unknown tls break action: {other}")),
+                },
+                _ => unreachable!(),
+            };
+            match mode {
+                "on" => {
+                    let added = sess
+                        .set_break_on_tls_callbacks(true)
+                        .map_err(|e| e.to_string())?;
+                    Ok(vec![format!(
+                        "tls auto-break on ({added} breakpoints installed)"
+                    )])
+                }
+                "off" => {
+                    sess.set_break_on_tls_callbacks(false)
+                        .map_err(|e| e.to_string())?;
+                    Ok(vec![String::from("tls auto-break off")])
+                }
+                _ => Ok(vec![format!(
+                    "tls auto-break {}",
+                    if sess.break_on_tls_callbacks { "on" } else { "off" }
+                )]),
+            }
+        }
+        other => Err(format!(
+            "unknown tls action: {other} (usage: tls [list|break on|off|status|bp])"
+        )),
+    }
+}
+
+pub fn format_process_tree(nodes: &[ProcessNode]) -> Vec<String> {
+    if nodes.is_empty() {
+        return vec![String::from("(no processes)")];
+    }
+    nodes
+        .iter()
+        .map(|node| {
+            let mut depth = 0usize;
+            let mut parent = node.parent_pid;
+            while parent != node.pid {
+                let Some(index) = nodes.iter().position(|n| n.pid == parent) else {
+                    break;
+                };
+                depth += 1;
+                let next = nodes[index].parent_pid;
+                if next == parent || depth > nodes.len() {
+                    break;
+                }
+                parent = next;
+            }
+            let role = if node.is_target {
+                String::from("target")
+            } else if let Some(code) = node.exited {
+                format!("followed, exited {code}")
+            } else if node.attached {
+                String::from("followed")
+            } else {
+                String::from("child, not followed")
+            };
+            format!(
+                "{}- pid={} ppid={} {} [{role}]",
+                "  ".repeat(depth),
+                node.pid,
+                node.parent_pid,
+                node.name
+            )
+        })
+        .collect()
+}
+
+pub fn process_action(
+    sess: &mut DebugSession,
+    parts: &[&str],
+) -> std::result::Result<Vec<String>, String> {
+    let action = parts.first().copied().unwrap_or("tree").trim().to_ascii_lowercase();
+    let arg = parts.get(1).copied().unwrap_or("").trim().to_ascii_lowercase();
+    match action.as_str() {
+        "" | "tree" | "list" | "children" => {
+            let mut lines = format_process_tree(&sess.process_tree());
+            lines.push(format!(
+                "follow-children={} followed={}",
+                if sess.follow_children { "on" } else { "off" },
+                sess.followed_processes().len()
+            ));
+            Ok(lines)
+        }
+        "follow" => match arg.as_str() {
+            "on" => {
+                let added = sess
+                    .set_follow_children(true)
+                    .map_err(|e| e.to_string())?;
+                Ok(vec![format!(
+                    "follow child processes on ({added} attached now)"
+                )])
+            }
+            "off" => {
+                sess.set_follow_children(false).map_err(|e| e.to_string())?;
+                Ok(vec![String::from("follow child processes off")])
+            }
+            _ => Ok(vec![format!(
+                "follow child processes {}",
+                if sess.follow_children { "on" } else { "off" }
+            )]),
+        },
+        "attach" => {
+            let pid: u32 = arg
+                .parse()
+                .map_err(|_| String::from("usage: process attach <pid>"))?;
+            sess.attach_child(pid).map_err(|e| e.to_string())?;
+            Ok(vec![format!("child process {pid} followed (attached)")])
+        }
+        "detach" => {
+            let pid: u32 = arg
+                .parse()
+                .map_err(|_| String::from("usage: process detach <pid>"))?;
+            sess.detach_child(pid).map_err(|e| e.to_string())?;
+            Ok(vec![format!("child process {pid} detached")])
+        }
+        other => Err(format!(
+            "unknown process action: {other} (usage: process [tree|follow on|off|attach <pid>|detach <pid>])"
+        )),
+    }
+}
+
 pub fn format_history(history: &ReverseHistory) -> Vec<String> {
     let cursor = history.cursor();
     let mut lines: Vec<String> = history
@@ -946,6 +1119,69 @@ mod tests {
             symbol: "mod+0x10".into(),
             via: "unwind".into(),
         }
+    }
+
+    #[test]
+    fn formats_tls_callbacks_in_execution_order() {
+        let callbacks = vec![
+            TlsCallbackInfo {
+                order: 0,
+                module: "app.exe".into(),
+                index: 0,
+                address: 0x1400_1000,
+                rva: 0x1000,
+                hit_count: 1,
+            },
+            TlsCallbackInfo {
+                order: 1,
+                module: "app.exe".into(),
+                index: 1,
+                address: 0x1400_1050,
+                rva: 0x1050,
+                hit_count: 0,
+            },
+        ];
+        let lines = format_tls_callbacks(&callbacks);
+        assert_eq!(lines[0], "#1 0x14001000 app.exe+0x1000 callback[0] hits=1");
+        assert_eq!(lines[1], "#2 0x14001050 app.exe+0x1050 callback[1] hits=0");
+        assert_eq!(format_tls_callbacks(&[]), vec!["(no tls callbacks)"]);
+    }
+
+    #[test]
+    fn formats_process_tree_with_parent_child_indentation() {
+        let nodes = vec![
+            ProcessNode {
+                pid: 100,
+                parent_pid: 10,
+                name: "app.exe".into(),
+                is_target: true,
+                attached: true,
+                exited: None,
+            },
+            ProcessNode {
+                pid: 200,
+                parent_pid: 100,
+                name: "worker.exe".into(),
+                is_target: false,
+                attached: true,
+                exited: None,
+            },
+            ProcessNode {
+                pid: 300,
+                parent_pid: 200,
+                name: "helper.exe".into(),
+                is_target: false,
+                attached: false,
+                exited: None,
+            },
+        ];
+        let lines = format_process_tree(&nodes);
+        assert!(lines[0].starts_with("- pid=100"));
+        assert!(lines[0].contains("[target]"));
+        assert!(lines[1].starts_with("  - pid=200"));
+        assert!(lines[1].contains("[followed]"));
+        assert!(lines[2].starts_with("    - pid=300"));
+        assert!(lines[2].contains("[child, not followed]"));
     }
 
     #[test]

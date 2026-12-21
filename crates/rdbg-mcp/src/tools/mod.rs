@@ -17,9 +17,10 @@ use rdbg_win32::console::{
     add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
     apply_guards, checkpoint_action, hook_action, resolve_address_token, snapshot_action,
     coverage_action, export_live_patch_file, format_breakpoints, format_callstack,
-    format_history, format_live_patches, format_maps, format_modules, format_stack_rows,
-    format_threads, import_live_patch_file, redo_live_patches, revert_guards,
-    revert_live_patches, seh_candidates, trace_action, watch_action,
+    format_history, format_live_patches, format_maps, format_modules, format_process_tree,
+    format_stack_rows, format_threads, format_tls_callbacks, import_live_patch_file,
+    process_action, redo_live_patches, revert_guards, revert_live_patches, seh_candidates,
+    tls_action, trace_action, watch_action,
 };
 use rdbg_win32::{
     apply_reversible_threat_patch, build_sslkeylogfile_env, inspect_input_state,

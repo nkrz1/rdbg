@@ -240,6 +240,55 @@ pub(crate) fn dispatch_debug(
             };
             Ok(checkpoint_action(sess, &parts)?.join("\n"))
         }
+        "debug_tls" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list")
+                .trim()
+                .to_ascii_lowercase();
+            let parts: Vec<&str> = match action.as_str() {
+                "list" | "callbacks" | "" => vec!["list"],
+                "break_on" | "on" => vec!["break", "on"],
+                "break_off" | "off" => vec!["break", "off"],
+                "break_status" | "status" => vec!["break", "status"],
+                "install" | "bp" => vec!["bp"],
+                other => return Err(format!("unknown action: {other}")),
+            };
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            Ok(tls_action(sess, &parts)?.join("\n"))
+        }
+        "debug_process" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tree")
+                .trim()
+                .to_ascii_lowercase();
+            let pid = args.get("pid").and_then(|v| v.as_u64());
+            let pid_text = pid.map(|value| value.to_string()).unwrap_or_default();
+            let parts: Vec<&str> = match action.as_str() {
+                "tree" | "list" | "children" | "" => vec!["tree"],
+                "follow_on" | "on" => vec!["follow", "on"],
+                "follow_off" | "off" => vec!["follow", "off"],
+                "follow_status" | "status" => vec!["follow", "status"],
+                "attach" => {
+                    if pid_text.is_empty() {
+                        return Err(String::from("missing pid"));
+                    }
+                    vec!["attach", pid_text.as_str()]
+                }
+                "detach" => {
+                    if pid_text.is_empty() {
+                        return Err(String::from("missing pid"));
+                    }
+                    vec!["detach", pid_text.as_str()]
+                }
+                other => return Err(format!("unknown action: {other}")),
+            };
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            Ok(process_action(sess, &parts)?.join("\n"))
+        }
         "debug_state" => {
             let view = req_str(args, "view")?;
             let sess = state.session.as_ref().ok_or("no active debug session")?;
@@ -288,6 +337,8 @@ pub(crate) fn dispatch_debug(
                 "breakpoints" => Ok(format_breakpoints(&sess.breakpoints.list()).join("\n")),
                 "history" => Ok(format_history(&sess.history).join("\n")),
                 "seh" => Ok(seh_candidates(sess)?.join("\n")),
+                "tls" => Ok(format_tls_callbacks(&sess.tls_callbacks()).join("\n")),
+                "processes" => Ok(format_process_tree(&sess.process_tree()).join("\n")),
                 _ => Err(format!("unknown view: {view}")),
             }
         }

@@ -461,6 +461,61 @@ impl<'a> HeadlessRunner<'a> {
                 }
                 self.call_and_push("debug_checkpoint", payload);
             }
+            "tls" => {
+                let head = parts.first().copied().unwrap_or("list").to_ascii_lowercase();
+                let arg = parts.get(1).copied().unwrap_or("").to_ascii_lowercase();
+                let action = match head.as_str() {
+                    "" | "list" | "callbacks" => "list",
+                    "on" | "break_on" => "break_on",
+                    "off" | "break_off" => "break_off",
+                    "status" | "break_status" => "break_status",
+                    "install" | "bp" => "install",
+                    "break" | "auto" => match arg.as_str() {
+                        "on" => "break_on",
+                        "off" => "break_off",
+                        _ => "break_status",
+                    },
+                    _ => {
+                        self.push("error: usage: tls [list|break on|off|status|bp]");
+                        return;
+                    }
+                };
+                self.call_and_push("debug_tls", json!({ "action": action }));
+            }
+            "process" | "processes" | "children" => {
+                let head = parts.first().copied().unwrap_or("tree").to_ascii_lowercase();
+                let arg = parts.get(1).copied().unwrap_or("").to_ascii_lowercase();
+                let (action, pid) = match head.as_str() {
+                    "" | "tree" | "list" | "children" => ("tree", None),
+                    "follow" => (
+                        match arg.as_str() {
+                            "on" => "follow_on",
+                            "off" => "follow_off",
+                            _ => "follow_status",
+                        },
+                        None,
+                    ),
+                    "on" | "follow_on" => ("follow_on", None),
+                    "off" | "follow_off" => ("follow_off", None),
+                    "status" | "follow_status" => ("follow_status", None),
+                    "attach" | "detach" => match arg.parse::<u64>() {
+                        Ok(pid) => (head.as_str(), Some(pid)),
+                        Err(_) => {
+                            self.push("error: usage: process attach|detach <pid>");
+                            return;
+                        }
+                    },
+                    _ => {
+                        self.push("error: usage: process [tree|follow on|off|status|attach <pid>|detach <pid>]");
+                        return;
+                    }
+                };
+                let payload = match pid {
+                    Some(pid) => json!({ "action": action, "pid": pid }),
+                    None => json!({ "action": action }),
+                };
+                self.call_and_push("debug_process", payload);
+            }
             "untilret" | "until-ret" | "u" => self.control("until_return"),
             "untilsyscall" | "until-syscall" | "usys" => self.control("until_syscall"),
             "runtouser" | "run-user" | "user" => self.control("run_to_user_code"),

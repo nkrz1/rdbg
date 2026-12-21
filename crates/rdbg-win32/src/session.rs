@@ -42,6 +42,42 @@ pub struct Checkpoint {
     pub memory: Vec<(Address, Vec<u8>)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsCallbackInfo {
+    pub order: usize,
+    pub module: String,
+    pub index: usize,
+    pub address: Address,
+    pub rva: u64,
+    pub hit_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessNode {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub name: String,
+    pub is_target: bool,
+    pub attached: bool,
+    pub exited: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FollowedProcess {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub name: String,
+    process: HANDLE,
+    pub exited: Option<u32>,
+    pub events: u64,
+}
+
+#[derive(Debug, Clone)]
+struct TlsTable {
+    image_base: u64,
+    callbacks: Vec<u64>,
+}
+
 const HISTORY_WINDOW_BYTES: usize = 0x1_0000;
 const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -133,6 +169,47 @@ fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
     }
 }
 
+fn collect_process_nodes(
+    pid: u32,
+    parent_pid: u32,
+    name: String,
+    entries: &[crate::ffi::ProcessEntry],
+    followed: &[FollowedProcess],
+    is_root: bool,
+    visited: &mut std::collections::HashSet<u32>,
+    out: &mut Vec<ProcessNode>,
+) {
+    if !visited.insert(pid) {
+        return;
+    }
+    let followed_entry = followed.iter().find(|f| f.pid == pid);
+    out.push(ProcessNode {
+        pid,
+        parent_pid,
+        name,
+        is_target: is_root,
+        attached: is_root || followed_entry.map(|f| f.exited.is_none()).unwrap_or(false),
+        exited: followed_entry.and_then(|f| f.exited),
+    });
+    let mut children: Vec<&crate::ffi::ProcessEntry> = entries
+        .iter()
+        .filter(|entry| entry.parent_pid == pid && entry.pid != pid)
+        .collect();
+    children.sort_by_key(|entry| entry.pid);
+    for child in children {
+        collect_process_nodes(
+            child.pid,
+            pid,
+            child.name.clone(),
+            entries,
+            followed,
+            false,
+            visited,
+            out,
+        );
+    }
+}
+
 pub struct DebugSession {
     pub pid: u32,
     pub active_tid: u32,
@@ -153,6 +230,12 @@ pub struct DebugSession {
     pub break_on_thread_create: bool,
     pub break_on_thread_exit: bool,
     pub break_on_debug_strings: bool,
+    pub break_on_tls_callbacks: bool,
+    pub follow_children: bool,
+    followed: Vec<FollowedProcess>,
+    tls_tables: HashMap<String, TlsTable>,
+    tls_hits: HashMap<Address, u64>,
+    tls_bp_ids: HashMap<Address, u32>,
     pub exception_ignore_ranges: Vec<(u32, u32)>,
     pub exception_handled_by_debugger: bool,
     pub modules: Vec<ModuleInfo>,
@@ -189,6 +272,9 @@ impl DebugSession {
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
         session.install_api_guards();
+        if session.break_on_tls_callbacks {
+            let _ = session.install_tls_breakpoints();
+        }
         Ok(session)
     }
 
@@ -235,6 +321,12 @@ impl DebugSession {
             break_on_thread_create: false,
             break_on_thread_exit: false,
             break_on_debug_strings: false,
+            break_on_tls_callbacks: false,
+            follow_children: false,
+            followed: Vec::new(),
+            tls_tables: HashMap::new(),
+            tls_hits: HashMap::new(),
+            tls_bp_ids: HashMap::new(),
             exception_ignore_ranges: Vec::new(),
             exception_handled_by_debugger: false,
             modules: Vec::new(),
@@ -292,15 +384,17 @@ impl DebugSession {
         for module in &mut self.modules {
             module.entry_point = read_module_entry_point(self.process, module.base).unwrap_or(0);
         }
-        for module in &self.modules {
-            if !self.unwind_tables.contains_key(&module.path) {
-                let funcs = std::fs::read(&module.path)
-                    .ok()
-                    .and_then(|bytes| PeImage::parse(bytes).ok())
-                    .map(|pe| pe.runtime_functions)
-                    .unwrap_or_default();
-                self.unwind_tables.insert(module.path.clone(), funcs);
-            }
+        let pending: Vec<(String, Address)> = self
+            .modules
+            .iter()
+            .filter(|module| {
+                !self.unwind_tables.contains_key(&module.path)
+                    || !self.tls_tables.contains_key(&module.path)
+            })
+            .map(|module| (module.path.clone(), module.base))
+            .collect();
+        for (path, base) in pending {
+            self.cache_module_tables(&path, base);
         }
         self.threads = ffi::list_threads(self.pid).unwrap_or_default();
         let active_alive = self
@@ -325,6 +419,32 @@ impl DebugSession {
             }
         }
         Ok(())
+    }
+
+    fn cache_module_tables(&mut self, path: &str, base: Address) {
+        let pe = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| PeImage::parse(bytes).ok());
+        if !self.unwind_tables.contains_key(path) {
+            let funcs = pe
+                .as_ref()
+                .map(|pe| pe.runtime_functions.clone())
+                .unwrap_or_default();
+            self.unwind_tables.insert(path.to_string(), funcs);
+        }
+        if !self.tls_tables.contains_key(path) {
+            let table = pe
+                .as_ref()
+                .map(|pe| TlsTable {
+                    image_base: pe.info.image_base,
+                    callbacks: pe.info.tls_callbacks.clone(),
+                })
+                .unwrap_or(TlsTable {
+                    image_base: base,
+                    callbacks: Vec::new(),
+                });
+            self.tls_tables.insert(path.to_string(), table);
+        }
     }
 
     pub fn registers(&self) -> Result<RegisterState> {
@@ -1249,6 +1369,7 @@ impl DebugSession {
     }
 
     pub fn detach(mut self) -> Result<()> {
+        self.cleanup_followed();
         let _ = self.resume_pending();
         ffi::debug_detach(self.pid)?;
         ffi::close_handle(self.process);
@@ -1257,8 +1378,301 @@ impl DebugSession {
     }
 
     pub fn stop(mut self) -> Result<()> {
+        self.cleanup_followed();
         let _ = self.resume_pending();
         self.terminate_and_drain()
+    }
+
+    pub fn tls_callbacks(&self) -> Vec<TlsCallbackInfo> {
+        let main_path = self.main_module().map(|m| m.path.clone());
+        let mut modules: Vec<&ModuleInfo> = Vec::new();
+        if let Some(main) = self.main_module() {
+            modules.push(main);
+        }
+        for module in &self.modules {
+            if main_path.as_deref() != Some(module.path.as_str()) {
+                modules.push(module);
+            }
+        }
+        let mut out: Vec<TlsCallbackInfo> = Vec::new();
+        for module in modules {
+            let Some(table) = self.tls_tables.get(&module.path) else {
+                continue;
+            };
+            let delta = module.base as i128 - table.image_base as i128;
+            for (index, preferred) in table.callbacks.iter().enumerate() {
+                let address = (*preferred as i128 + delta) as u64;
+                let end = module.base.saturating_add(module.size);
+                if address < module.base || address >= end {
+                    continue;
+                }
+                out.push(TlsCallbackInfo {
+                    order: out.len(),
+                    module: module.name.clone(),
+                    index,
+                    address,
+                    rva: address - module.base,
+                    hit_count: *self.tls_hits.get(&address).unwrap_or(&0),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn install_tls_breakpoints(&mut self) -> Result<usize> {
+        let callbacks = self.tls_callbacks();
+        let mut added = 0usize;
+        for callback in callbacks {
+            if !self.breakpoints.ids_for_address(callback.address).is_empty() {
+                continue;
+            }
+            if let Ok(id) = self.breakpoints.add_software(self.process, callback.address) {
+                self.tls_bp_ids.insert(callback.address, id);
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    pub fn set_break_on_tls_callbacks(&mut self, enabled: bool) -> Result<usize> {
+        self.break_on_tls_callbacks = enabled;
+        if enabled {
+            return self.install_tls_breakpoints();
+        }
+        let ids: Vec<(Address, u32)> = self.tls_bp_ids.drain().collect();
+        for (_, id) in ids {
+            if self.breakpoints.find_by_id(id).is_some() {
+                let _ = self.breakpoints.remove(self.process, self.active_tid, id);
+            }
+        }
+        Ok(0)
+    }
+
+    fn record_tls_hit(&mut self, tid: u32, addr: Address) {
+        let Some(callback) = self
+            .tls_callbacks()
+            .into_iter()
+            .find(|c| c.address == addr)
+        else {
+            return;
+        };
+        let hit = {
+            let count = self.tls_hits.entry(addr).or_insert(0);
+            *count += 1;
+            *count
+        };
+        self.events.record(
+            self.pid,
+            tid,
+            DiagnosticKind::Breakpoint,
+            Some(addr),
+            Some(callback.module.clone()),
+            format!(
+                "TLS callback #{} ({}+0x{:x}) reached (hit {hit})",
+                callback.order + 1,
+                callback.module,
+                callback.rva
+            ),
+        );
+    }
+
+    pub fn process_tree(&self) -> Vec<ProcessNode> {
+        let entries = ffi::list_processes().unwrap_or_default();
+        let mut out = Vec::new();
+        let root_name = entries
+            .iter()
+            .find(|entry| entry.pid == self.pid)
+            .map(|entry| entry.name.clone())
+            .or_else(|| {
+                self.exe_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_name())
+                    .and_then(|n| n.to_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| format!("pid-{}", self.pid));
+        let root_parent = entries
+            .iter()
+            .find(|entry| entry.pid == self.pid)
+            .map(|entry| entry.parent_pid)
+            .unwrap_or(0);
+        let mut visited = std::collections::HashSet::new();
+        collect_process_nodes(
+            self.pid,
+            root_parent,
+            root_name,
+            &entries,
+            &self.followed,
+            true,
+            &mut visited,
+            &mut out,
+        );
+        out
+    }
+
+    pub fn followed_processes(&self) -> &[FollowedProcess] {
+        &self.followed
+    }
+
+    fn attach_followed(&mut self, pid: u32, parent_pid: u32, name: String) -> Result<()> {
+        if pid == self.pid || self.followed.iter().any(|f| f.pid == pid) {
+            return Err(RdbgError::Unsupported(format!(
+                "process {pid} is already tracked"
+            )));
+        }
+        ffi::debug_attach(pid)?;
+        let process = match ffi::open_process(pid) {
+            Ok(handle) => handle,
+            Err(e) => {
+                let _ = ffi::debug_detach(pid);
+                return Err(e);
+            }
+        };
+        self.followed.push(FollowedProcess {
+            pid,
+            parent_pid,
+            name: name.clone(),
+            process,
+            exited: None,
+            events: 0,
+        });
+        self.events.record(
+            pid,
+            self.active_tid,
+            DiagnosticKind::ProcessCreated,
+            None,
+            Some(name),
+            "child process followed (attached)",
+        );
+        Ok(())
+    }
+
+    fn poll_child_processes(&mut self) -> usize {
+        if !self.follow_children {
+            return 0;
+        }
+        let pending: Vec<ProcessNode> = self
+            .process_tree()
+            .into_iter()
+            .filter(|node| !node.is_target && !self.followed.iter().any(|f| f.pid == node.pid))
+            .collect();
+        let mut added = 0usize;
+        for node in pending {
+            if self
+                .attach_followed(node.pid, node.parent_pid, node.name)
+                .is_ok()
+            {
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub fn set_follow_children(&mut self, enabled: bool) -> Result<usize> {
+        self.follow_children = enabled;
+        if enabled {
+            return Ok(self.poll_child_processes());
+        }
+        Ok(0)
+    }
+
+    pub fn attach_child(&mut self, pid: u32) -> Result<()> {
+        let entries = ffi::list_processes().unwrap_or_default();
+        let entry = entries.iter().find(|entry| entry.pid == pid);
+        let parent_pid = entry.map(|e| e.parent_pid).unwrap_or(0);
+        let name = entry
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| format!("pid-{pid}"));
+        self.attach_followed(pid, parent_pid, name)
+    }
+
+    pub fn detach_child(&mut self, pid: u32) -> Result<()> {
+        let Some(index) = self.followed.iter().position(|f| f.pid == pid) else {
+            return Err(RdbgError::Unsupported(format!(
+                "child process {pid} is not followed"
+            )));
+        };
+        let child = self.followed.remove(index);
+        if child.exited.is_none() {
+            let _ = ffi::debug_detach(pid);
+        }
+        if !child.process.is_null() {
+            ffi::close_handle(child.process);
+        }
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::ProcessExited,
+            None,
+            Some(child.name),
+            format!("child process {pid} detached"),
+        );
+        Ok(())
+    }
+
+    fn cleanup_followed(&mut self) {
+        for child in self.followed.drain(..) {
+            if child.exited.is_none() {
+                let _ = ffi::debug_detach(child.pid);
+            }
+            if !child.process.is_null() {
+                ffi::close_handle(child.process);
+            }
+        }
+    }
+
+    fn handle_followed_process_event(&mut self, ev: &DEBUG_EVENT) -> Result<Option<StopReason>> {
+        let pid = ev.dwProcessId;
+        let tid = ev.dwThreadId;
+        let code = ev.dwDebugEventCode;
+        if code == LOAD_DLL_DEBUG_EVENT {
+            let info = unsafe { ev.u.LoadDll };
+            ffi::close_handle(info.hFile);
+        }
+        if let Some(child) = self.followed.iter_mut().find(|f| f.pid == pid) {
+            child.events += 1;
+        }
+        match code {
+            EXIT_PROCESS_DEBUG_EVENT => {
+                let exit_code = unsafe { ev.u.ExitProcess.dwExitCode };
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                if let Some(child) = self.followed.iter_mut().find(|f| f.pid == pid) {
+                    child.exited = Some(exit_code);
+                    if !child.process.is_null() {
+                        ffi::close_handle(child.process);
+                        child.process = std::ptr::null_mut();
+                    }
+                }
+                let name = self
+                    .followed
+                    .iter()
+                    .find(|f| f.pid == pid)
+                    .map(|f| f.name.clone());
+                self.events.record(
+                    pid,
+                    tid,
+                    DiagnosticKind::ProcessExited,
+                    None,
+                    name,
+                    format!("child exit code 0x{exit_code:08x} ({exit_code})"),
+                );
+                Ok(None)
+            }
+            EXCEPTION_DEBUG_EVENT => {
+                let ex = unsafe { ev.u.Exception };
+                let status = if ex.ExceptionRecord.ExceptionCode as u32 == EXCEPTION_BREAKPOINT as u32 {
+                    DBG_CONTINUE
+                } else {
+                    DBG_EXCEPTION_NOT_HANDLED
+                };
+                ffi::continue_debug_event(pid, tid, status)?;
+                Ok(None)
+            }
+            _ => {
+                ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                Ok(None)
+            }
+        }
     }
 
     pub fn restart(&mut self) -> Result<()> {
@@ -1267,8 +1681,11 @@ impl DebugSession {
             return Err(RdbgError::Unsupported("cannot restart attached process without exe path".into()));
         };
         let args = self.launch_args.clone();
+        self.cleanup_followed();
         let _ = self.resume_pending();
         let _ = self.terminate_and_drain();
+        self.tls_hits.clear();
+        self.tls_bp_ids.clear();
         self.breakpoints = BreakpointManager::default();
         self.api_hooks.clear();
         self.api_trace_enabled = false;
@@ -1329,6 +1746,9 @@ impl DebugSession {
         self.stepping = false;
         self.refresh_state()?;
         self.install_api_guards();
+        if self.break_on_tls_callbacks {
+            let _ = self.install_tls_breakpoints();
+        }
         Ok(())
     }
 
@@ -1658,9 +2078,26 @@ impl DebugSession {
     }
 
     fn poll_debug_event(&mut self, timeout_ms: u32) -> Result<Option<StopReason>> {
+        let deadline = (timeout_ms != u32::MAX)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
         loop {
-            let Some(ev) = ffi::wait_debug_event(timeout_ms) else {
-                return Ok(None);
+            let slice = if self.follow_children {
+                timeout_ms.min(100)
+            } else {
+                timeout_ms
+            };
+            let Some(ev) = ffi::wait_debug_event(slice) else {
+                if !self.follow_children {
+                    return Ok(None);
+                }
+                self.poll_child_processes();
+                if let Some(deadline) = deadline {
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                continue;
             };
             if let Some(reason) = self.handle_debug_event(&ev)? {
                 self.stop_on_rearm = false;
@@ -1706,6 +2143,9 @@ impl DebugSession {
         let pid = ev.dwProcessId;
         let tid = ev.dwThreadId;
         if pid != self.pid {
+            if self.followed.iter().any(|f| f.pid == pid) {
+                return self.handle_followed_process_event(ev);
+            }
             let _ = ffi::continue_debug_event(pid, tid, DBG_CONTINUE);
             return Ok(None);
         }
@@ -1794,8 +2234,20 @@ impl DebugSession {
                     path.clone(),
                 );
                 self.modules = ffi::list_modules(self.pid).unwrap_or_default();
+                let pending: Vec<(String, Address)> = self
+                    .modules
+                    .iter()
+                    .filter(|module| !self.tls_tables.contains_key(&module.path))
+                    .map(|module| (module.path.clone(), module.base))
+                    .collect();
+                for (path, base) in pending {
+                    self.cache_module_tables(&path, base);
+                }
                 if self.initial_break_seen {
                     self.install_api_guards();
+                }
+                if self.break_on_tls_callbacks {
+                    let _ = self.install_tls_breakpoints();
                 }
                 if self.break_on_dll_load {
                     self.pending_continue = Some((pid, tid, DBG_CONTINUE));
@@ -1952,6 +2404,7 @@ impl DebugSession {
                             None,
                             format!("breakpoint #{bp_id} ({kind_label}) hit #{hit_count}"),
                         );
+                        self.record_tls_hit(tid, addr);
                         self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                         return Ok(Some(StopReason::Breakpoint(bp_id)));
                     }

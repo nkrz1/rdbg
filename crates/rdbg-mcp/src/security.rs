@@ -73,6 +73,7 @@ pub fn is_dangerous(tool: &str, args: &Value) -> bool {
         "debug_control" => action != "refresh",
         "debug_history" => action == "goto",
         "debug_checkpoint" => action == "restore",
+        "debug_process" => matches!(action.as_str(), "attach" | "detach" | "follow_on"),
         "debug_module" => matches!(action.as_str(), "load" | "unload"),
         "debug_security" => matches!(
             action.as_str(),
@@ -93,6 +94,8 @@ pub fn is_mutating(tool: &str, args: &Value) -> bool {
         "debug_control" => action != "refresh",
         "debug_history" => action != "list",
         "debug_checkpoint" => action != "list",
+        "debug_tls" => action != "list",
+        "debug_process" => !matches!(action.as_str(), "tree" | "list" | "children" | "follow_status" | "status" | ""),
         "debug_patch" => action != "list",
         "debug_annotation" | "debug_bookmark" => action != "list",
         "debug_security" => matches!(

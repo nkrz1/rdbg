@@ -48,11 +48,6 @@ fn read_bytes_at(mem: &dyn MemorySource, address: Address, len: usize) -> Option
     Some(buf)
 }
 
-fn read_u16(mem: &dyn MemorySource, address: Address) -> Option<u16> {
-    let b = read_bytes_at(mem, address, 2)?;
-    Some(u16::from_le_bytes([b[0], b[1]]))
-}
-
 fn read_u32(mem: &dyn MemorySource, address: Address) -> Option<u32> {
     let b = read_bytes_at(mem, address, 4)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

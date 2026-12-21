@@ -31,7 +31,7 @@ pub(crate) fn dispatch_tool(
             dispatch_patch(state, name, args)
         }
         "debug_launch" | "debug_attach" | "debug_control" | "debug_state" | "debug_history"
-        | "debug_checkpoint" | "debug_bp_add" | "debug_bp_list" | "debug_bp_remove"
+        | "debug_checkpoint" | "debug_tls" | "debug_process" | "debug_bp_add" | "debug_bp_list" | "debug_bp_remove"
         | "debug_bp_toggle" | "debug_eval" | "debug_security" | "debug_minidump"
         | "debug_thread" | "debug_module" | "debug_pdb" => {
             dispatch_debug(state, name, args)

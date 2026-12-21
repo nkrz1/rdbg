@@ -96,7 +96,17 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "action": { "type": "string" }, "name": { "type": "string" } },
             "required": ["action"]
         })),
-        tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, or breakpoints", json!({
+        tool("debug_tls", "TLS callbacks of loaded modules in execution order: list, break_on, break_off, break_status, install (auto breakpoints). Each line shows address, module+rva and hit count for disassembly navigation", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" } },
+            "required": ["action"]
+        })),
+        tool("debug_process", "Multi-process debugging: tree/list (parent/child), follow_on, follow_off, follow_status, attach (pid), detach (pid)", json!({
+            "type": "object",
+            "properties": { "action": { "type": "string" }, "pid": { "type": "integer" } },
+            "required": ["action"]
+        })),
+        tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, breakpoints, history, seh, tls or processes", json!({
             "type": "object",
             "properties": { "view": { "type": "string" }, "frame": { "type": "integer" } },
             "required": ["view"]
@@ -342,6 +352,8 @@ mod tests {
         "debug_control",
         "debug_history",
         "debug_checkpoint",
+        "debug_tls",
+        "debug_process",
         "debug_state",
         "debug_bp_add",
         "debug_bp_list",

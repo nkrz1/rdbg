@@ -31,7 +31,9 @@ pub use monitors::{
     apply_reversible_threat_patch, revert_threat_patch, scan_live_injection, scan_live_iocs,
     scan_memory_threats, AppliedThreatPatch, InjectionFinding, MemoryThreatCandidate,
 };
-pub use session::{CallstackFrame, DebugSession, WatchEntry};
+pub use session::{
+    CallstackFrame, DebugSession, FollowedProcess, ProcessNode, TlsCallbackInfo, WatchEntry,
+};
 pub use trace::{
     CoverageTracker, HistoryEntry, MemoryChange, ReverseHistory, TraceEntry, TraceRecorder,
 };

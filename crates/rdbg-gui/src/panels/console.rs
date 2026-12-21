@@ -110,6 +110,14 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
             Err(e) => push_log(state, e),
         },
+        "tls" => match tls_action(sess, &parts[1..]) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
+        "process" | "processes" | "children" => match process_action(sess, &parts[1..]) {
+            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+            Err(e) => push_log(state, e),
+        },
         "untilret" | "until_return" => {
             process_exited = log_stop_result(state, sess.until_return());
         }
