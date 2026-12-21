@@ -25,7 +25,7 @@ pub(crate) fn dispatch_tool(
         | "pe_bindiff" => {
             dispatch_pe(state, name, args)
         }
-        "disassemble" | "decompile" | "cfg" | "search" | "functions" | "callgraph"
+        "disassemble" | "decompile" | "cfg" | "search" | "calc" | "functions" | "callgraph"
         | "references" | "seh" | "symbols" => dispatch_analysis(state, name, args),
         "patch_apply_1337" | "debug_patch" | "debug_annotation" | "debug_bookmark" => {
             dispatch_patch(state, name, args)
@@ -50,6 +50,18 @@ mod tests {
 
     fn result_text(value: &Value) -> String {
         value["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn call_tool_calc_converts_hex_and_decimal() {
+        let mut state = McpEngineState::default();
+        let result = call_tool(&mut state, "calc", &json!({"expr": "0x10+4"}));
+        assert_eq!(result["isError"], false);
+        let text = result_text(&result);
+        assert!(text.contains("hex:    0x14"), "{text}");
+        assert!(text.contains("dec:    20"), "{text}");
+        let missing = call_tool(&mut state, "calc", &json!({}));
+        assert_eq!(missing["isError"], true);
     }
 
     #[test]

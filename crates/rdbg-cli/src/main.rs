@@ -230,6 +230,16 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
         let rest = trimmed[head.len()..].trim();
         match head {
             "help" | "?" => print_console_help(),
+            "calc" => {
+                if rest.is_empty() {
+                    println!("usage: calc <expression> (e.g. 0x10+4, 255)");
+                } else {
+                    match rdbg_core::format_calculator(rest) {
+                        Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                        Err(e) => println!("calc failed: {e}"),
+                    }
+                }
+            }
             "clear" | "cls" => println!("[headless] console cleared"),
             "cmd" => {
                 if rest.is_empty() {
@@ -1472,7 +1482,7 @@ fn console_help_lines() -> Vec<&'static str> {
         "Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]",
         "Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR",
         "Shortcuts: shortcut [list | set <action> <keys> | reset] | font [ui mono [ui_family mono_family]]",
-        "Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|coderefs|magic> <q>, write <hex bytes>",
+        "Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|coderefs|magic> <q>, write <hex bytes>, calc <expr>",
         "Security:  guards, guards-revert, inj, threats [list|apply <addr> <hex>|revert [i]], iocs-live, msgbox, input, dump|minidump [file]",
         "Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false, eval <expr>",
     ]
@@ -1772,6 +1782,7 @@ mod tests {
             "write",
             "eval",
             "coderefs",
+            "calc",
             "threats",
             "patch1337",
         ] {

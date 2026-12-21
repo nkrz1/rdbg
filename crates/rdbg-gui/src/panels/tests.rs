@@ -63,6 +63,19 @@
     }
 
     #[test]
+    fn calculator_console_command_and_dialog_work() {
+        let mut state = GuiState::default();
+        let out = run_cmd(&mut state, "calc 0xFF+1");
+        assert!(out.contains("hex:    0x100"), "calc output:\n{out}");
+        assert!(out.contains("dec:    256"), "calc output:\n{out}");
+        let out = run_cmd(&mut state, "calc nope");
+        assert!(out.contains("calc failed:"), "calc output:\n{out}");
+        open_calculator_dialog(&mut state);
+        assert!(state.calc_open);
+        assert!(state.calc_focus);
+    }
+
+    #[test]
     fn goto_dialog_prefills_cursor_and_requests_focus() {
         let mut state = GuiState::default();
         state.cursor_addr = 0x140001000;

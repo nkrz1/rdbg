@@ -47,6 +47,7 @@ pub(crate) fn notify_state(state: &GuiState, message: impl Into<String>, level: 
 mod ai;
 mod asm_menu;
 mod asm_ui;
+mod calc;
 mod console;
 mod console_runtime;
 mod console_static;
@@ -68,6 +69,7 @@ mod types;
 pub(crate) use ai::*;
 pub(crate) use asm_menu::*;
 pub(crate) use asm_ui::*;
+pub(crate) use calc::*;
 pub(crate) use console::*;
 pub(crate) use console_runtime::*;
 pub(crate) use console_static::*;

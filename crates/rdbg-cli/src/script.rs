@@ -381,6 +381,7 @@ impl<'a> HeadlessRunner<'a> {
     fn console_command(&mut self, head: &str, rest: &str) {
         let parts: Vec<&str> = rest.split_whitespace().collect();
         match head {
+            "calc" => self.call_and_push("calc", json!({ "expr": rest })),
             "info" | "flags" | "sections" => self.call_and_push("pe_info", json!({})),
             "imports" => self.call_and_push("pe_imports", json!({})),
             "exports" => self.call_and_push("pe_exports", json!({})),

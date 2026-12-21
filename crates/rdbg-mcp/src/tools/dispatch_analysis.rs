@@ -96,6 +96,12 @@ pub(crate) fn dispatch_analysis(
                 .collect();
             Ok(serde_json::to_string_pretty(&blocks).unwrap_or_default())
         }
+        "calc" => {
+            let expr = req_str(args, "expr")?;
+            rdbg_core::format_calculator(expr)
+                .map(|lines| lines.join("\n"))
+                .map_err(|e| e.to_string())
+        }
         "search" => {
             let mode = req_str(args, "mode")?;
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");

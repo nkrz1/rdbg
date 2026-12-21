@@ -159,6 +159,7 @@ impl eframe::App for RdbgApp {
         let entries = state.activity.entries();
         let locked = overlay::lock_remaining(&state.activity, now).is_some();
         let modal_open = state.goto_open
+            || state.calc_open
             || state.assemble_dialog.is_some()
             || state.comment_edit.is_some()
             || state.label_edit.is_some()
@@ -232,6 +233,7 @@ impl eframe::App for RdbgApp {
             panels::render_label_dialog(ctx, state);
             panels::render_bookmark_dialog(ctx, state);
             panels::render_goto_dialog(ctx, state);
+            panels::render_calculator_dialog(ctx, state);
             panels::render_assemble_dialog(ctx, state);
             panels::render_bp_condition_dialog(ctx, state);
             panels::render_hex_edit_dialog(ctx, state);
@@ -332,6 +334,11 @@ fn render_toolbar_common(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Opti
         .clicked()
     {
         settings::open_settings(state);
+    }
+    let calc_resp = ui.button("Calc").on_hover_text("Hex / decimal calculator (Ctrl+Shift+C)");
+    state.action_targets.insert("btn.calculator", calc_resp.rect);
+    if calc_resp.clicked() {
+        panels::open_calculator_dialog(state);
     }
 }
 
@@ -844,6 +851,7 @@ fn apply_shortcut_action(state: &mut GuiState, action: &str) {
             state.main_open = true;
         }
         "goto" => panels::open_goto_dialog(state),
+        "calculator" => panels::open_calculator_dialog(state),
         "palette" => {
             state.palette_open = true;
             state.palette_query.clear();

@@ -1,5 +1,6 @@
 pub mod annotations;
 pub mod bookmarks;
+pub mod calc;
 pub mod error;
 pub mod hex;
 pub mod memory;
@@ -13,6 +14,7 @@ pub use bookmarks::{
     bookmark_action, bookmarks_path, format_bookmarks, normalize_bookmark_color, parse_bookmarks,
     Bookmark, Bookmarks, BOOKMARK_COLORS,
 };
+pub use calc::{calculator_lines, eval_calculator, format_calculator};
 pub use error::{RdbgError, Result};
 pub use hex::{format_hex_dump, parse_hex_bytes, parse_hex_u64, HexByteError};
 pub use memory::MemorySource;

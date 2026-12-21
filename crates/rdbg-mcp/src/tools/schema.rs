@@ -53,6 +53,11 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "mode": { "type": "string" }, "query": { "type": "string" } },
             "required": ["mode"]
         })),
+        tool("calc", "Evaluate numeric expression and convert hex/decimal/binary/octal (0x10+4, 255, (0xFF & 0x0F) << 2)", json!({
+            "type": "object",
+            "properties": { "expr": { "type": "string" } },
+            "required": ["expr"]
+        })),
         tool("patch_apply_1337", "Apply a .1337 patch to a static PE and write output", json!({
             "type": "object",
             "properties": {
@@ -320,6 +325,7 @@ mod tests {
         "decompile",
         "cfg",
         "search",
+        "calc",
         "patch_apply_1337",
         "debug_launch",
         "debug_attach",

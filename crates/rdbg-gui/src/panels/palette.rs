@@ -6,6 +6,7 @@ pub(crate) enum PaletteAction {
     Bottom(BottomTab),
     OpenSettings,
     Goto,
+    Calculator,
     Assemble,
     Comment,
     Label,
@@ -127,6 +128,10 @@ fn palette_items(state: &GuiState) -> Vec<(String, PaletteAction)> {
     }
     items.push((String::from("Go to address..."), PaletteAction::Goto));
     items.push((
+        String::from("Calculator (hex / decimal)..."),
+        PaletteAction::Calculator,
+    ));
+    items.push((
         String::from("Assemble instruction at cursor..."),
         PaletteAction::Assemble,
     ));
@@ -167,6 +172,7 @@ fn apply_palette_action(state: &mut GuiState, action: PaletteAction) {
         PaletteAction::Bottom(tab) => state.bottom_tab = tab,
         PaletteAction::OpenSettings => settings::open_settings(state),
         PaletteAction::Goto => open_goto_dialog(state),
+        PaletteAction::Calculator => open_calculator_dialog(state),
         PaletteAction::Assemble => open_assemble_dialog(state),
         PaletteAction::Comment => open_comment_editor_at_cursor(state),
         PaletteAction::Label => open_label_editor_at_cursor(state),

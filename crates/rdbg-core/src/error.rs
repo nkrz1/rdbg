@@ -9,6 +9,7 @@ pub enum RdbgError {
     Platform { code: u32, message: String },
     Io(std::io::Error),
     Unsupported(String),
+    Expression(String),
 }
 
 impl fmt::Display for RdbgError {
@@ -21,6 +22,7 @@ impl fmt::Display for RdbgError {
             }
             Self::Io(err) => write!(f, "I/O error: {err}"),
             Self::Unsupported(msg) => write!(f, "unsupported: {msg}"),
+            Self::Expression(msg) => write!(f, "invalid expression: {msg}"),
         }
     }
 }

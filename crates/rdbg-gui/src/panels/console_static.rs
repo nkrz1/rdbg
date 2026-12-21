@@ -5,6 +5,16 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
         "clear" | "cls" => {
             state.console_log.clear();
         }
+        "calc" => {
+            if rest.trim().is_empty() {
+                push_log(state, "usage: calc <expression> (e.g. 0x10+4, 255)".into());
+            } else {
+                match rdbg_core::format_calculator(rest.trim()) {
+                    Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                    Err(e) => push_log(state, format!("calc failed: {e}")),
+                }
+            }
+        }
         "mcp" => {
             let (tool, args_text) = rest
                 .split_once(char::is_whitespace)
@@ -1112,7 +1122,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "callgraph [addr] | iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input",
                     "label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear]",
                     "shortcut [list | set <action> <keys> | reset] | bindiff <other_pe> | bindiff <old_pe> <new_pe>",
-                    "patch1337 <pe_path> <patch.1337> <out_path>",
+                    "calc <expr> (hex/dec/bin/oct) | patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             } else {
                 &[
@@ -1129,6 +1139,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | hook <addr|module!api> [name]|list|remove|clear | addr <addr|module!api> | bindiff <other_pe>",
                     "font [ui_size mono_size [ui_family mono_family]] | settings [fonts|shortcuts|theme| ...]",
                     "shortcut [list | set <action> <keys> | reset] | bookmark [list|<addr> [color] [text]|remove <addr>|clear]",
+                    "calc <expr> (hex/dec/bin/oct)",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",
                     "c/si/so/sout/stepback/untilret/untilsyscall/runtouser/runtocursor <addr>/setrip <addr>",

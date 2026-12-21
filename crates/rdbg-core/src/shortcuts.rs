@@ -29,6 +29,7 @@ pub const SHORTCUT_ACTIONS: &[ShortcutAction] = &[
     ShortcutAction { id: "cpu", label: "Open CPU view", default_binding: "C" },
     ShortcutAction { id: "disassembly", label: "Open Disassembly view", default_binding: "D" },
     ShortcutAction { id: "goto", label: "Go to address / expression", default_binding: "Ctrl+G" },
+    ShortcutAction { id: "calculator", label: "Open hex / decimal calculator", default_binding: "Ctrl+Shift+C" },
     ShortcutAction { id: "palette", label: "Command palette", default_binding: "Ctrl+P, Ctrl+Shift+P, Ctrl+K" },
     ShortcutAction { id: "patch_undo", label: "Revert the last live patch", default_binding: "Ctrl+Z" },
     ShortcutAction { id: "patch_redo", label: "Redo the last reverted patch", default_binding: "Ctrl+Y" },
