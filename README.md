@@ -85,6 +85,7 @@ cargo test --workspace
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Development Roadmap](docs/ROADMAP.md)
+- [Tools reference (FR)](docs/TOOLS.md)
 
 ## License
 
