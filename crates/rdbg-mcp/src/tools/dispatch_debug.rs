@@ -333,7 +333,15 @@ pub(crate) fn dispatch_debug(
                 .join("\n")),
                 "modules" => Ok(format_modules(&sess.modules).join("\n")),
                 "threads" => Ok(format_threads(&sess.threads, sess.active_tid).join("\n")),
-                "maps" => Ok(format_maps(&sess.regions).join("\n")),
+                "maps" => {
+                    let rows = sess.memory_map();
+                    let mut lines = vec![
+                        format_memory_map_summary(&rows),
+                        format_memory_map_header(),
+                    ];
+                    lines.extend(format_memory_map(&rows));
+                    Ok(lines.join("\n"))
+                }
                 "breakpoints" => Ok(format_breakpoints(&sess.breakpoints.list()).join("\n")),
                 "history" => Ok(format_history(&sess.history).join("\n")),
                 "seh" => Ok(seh_candidates(sess)?.join("\n")),

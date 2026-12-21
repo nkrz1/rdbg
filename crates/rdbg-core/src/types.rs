@@ -19,7 +19,9 @@ pub struct MemoryRegion {
     pub base: Address,
     pub size: u64,
     pub protection: MemoryProtection,
+    pub allocation_protection: MemoryProtection,
     pub is_private: bool,
+    pub is_image: bool,
     pub label: Option<String>,
 }
 
@@ -165,16 +167,19 @@ mod tests {
 
     #[test]
     fn memory_region_clones_label() {
+        let protection = MemoryProtection {
+            read: true,
+            write: false,
+            execute: true,
+            guard: false,
+        };
         let region = MemoryRegion {
             base: 0x1000,
             size: 0x2000,
-            protection: MemoryProtection {
-                read: true,
-                write: false,
-                execute: true,
-                guard: false,
-            },
+            protection,
+            allocation_protection: protection,
             is_private: true,
+            is_image: false,
             label: Some("code".into()),
         };
         let copy = region.clone();

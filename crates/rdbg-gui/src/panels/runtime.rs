@@ -1770,43 +1770,107 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
         }
         BottomTab::Maps => {
             let started = std::time::Instant::now();
-            ui.add(egui::TextEdit::singleline(&mut state.filter_text).hint_text("Filter..."));
-            let regions = {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Memory map").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.filter_text)
+                        .hint_text("Filter address / module / section / flag...")
+                        .desired_width(240.0),
+                );
+                ui.checkbox(&mut state.maps_suspicious_only, "Suspicious only");
+            });
+            let rows = {
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
-                guard.session.as_ref().map(|sess| sess.regions.clone())
+                guard.session.as_ref().map(|sess| sess.memory_map())
             };
-            if let Some(regions) = regions {
+            let mut goto_addr: Option<Address> = None;
+            if let Some(rows) = rows {
                 let source = source_key(state);
                 log_once(
                     state,
                     "maps",
-                    format!("{source}|{}", regions.len()),
+                    format!("{source}|{}", rows.len()),
                     format!(
                         "got {} memory regions in {:.3} ms",
-                        regions.len(),
+                        rows.len(),
                         started.elapsed().as_secs_f64() * 1000.0
                     ),
                 );
+                let summary = format_memory_map_summary(&rows);
+                ui.label(egui::RichText::new(summary).monospace().weak().small());
+                ui.separator();
                 let q = state.filter_text.to_ascii_lowercase();
+                let suspicious_only = state.maps_suspicious_only;
+                let cursor = state.cursor_addr;
+                let headers = ["Address", "Size", "Party", "Info", "Prot", "Type", "Init", "Flags"];
                 egui::ScrollArea::both()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for r in &regions {
-                            let line = format!(
-                                "0x{:016x}  size=0x{:x}  {}{}{}  priv={}",
-                                r.base,
-                                r.size,
-                                if r.protection.read { 'R' } else { '-' },
-                                if r.protection.write { 'W' } else { '-' },
-                                if r.protection.execute { 'X' } else { '-' },
-                                r.is_private
-                            );
-                            if q.is_empty() || line.to_ascii_lowercase().contains(&q) {
-                                ui.label(egui::RichText::new(line).monospace());
-                            }
-                        }
+                        egui::Grid::new("maps_grid")
+                            .striped(true)
+                            .spacing([14.0, 2.0])
+                            .show(ui, |ui| {
+                                for header in headers {
+                                    ui.label(egui::RichText::new(header).strong().small());
+                                }
+                                ui.end_row();
+                                for r in &rows {
+                                    if suspicious_only && !r.suspicious() {
+                                        continue;
+                                    }
+                                    if !q.is_empty() && !r.matches_filter(&q) {
+                                        continue;
+                                    }
+                                    let selected = cursor >= r.base && cursor < r.end();
+                                    let flags = if r.flags.is_empty() {
+                                        String::from("-")
+                                    } else {
+                                        r.flags.join(",")
+                                    };
+                                    let cells = [
+                                        format!("0x{:016x}", r.base),
+                                        format!("0x{:x}", r.size),
+                                        String::from(r.party.code()),
+                                        r.info.clone(),
+                                        rdbg_win32::protection_code(r.protection),
+                                        String::from(r.party.type_name()),
+                                        rdbg_win32::protection_code(r.allocation_protection),
+                                        flags,
+                                    ];
+                                    for (index, text) in cells.into_iter().enumerate() {
+                                        let mut rich = egui::RichText::new(text).monospace();
+                                        if r.suspicious() {
+                                            rich = rich.color(if r.flags.contains(&"GUARD") && !r.flags.contains(&"RWX") && !r.flags.contains(&"MANUAL_PE") {
+                                                theme::orange()
+                                            } else {
+                                                theme::red()
+                                            });
+                                        } else if r.party == rdbg_win32::MemoryParty::Image {
+                                            rich = rich.color(theme::blue());
+                                        }
+                                        let response = ui.selectable_label(selected, if selected { rich.strong() } else { rich });
+                                        if index == 0 && response.clicked() {
+                                            goto_addr = Some(r.base);
+                                        }
+                                        if index == 0 {
+                                            response.on_hover_text(format!(
+                                                "{}  size=0x{:x}\nclick: select, double-click: open Hex",
+                                                r.info, r.size
+                                            )).double_clicked()
+                        .then(|| goto_addr = Some(r.base));
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
                     });
+            }
+            if let Some(addr) = goto_addr {
+                state.cursor_addr = addr;
+                state.cursor_input = format!("0x{addr:x}");
+                state.hex_addr_input = format!("0x{addr:x}");
+                state.scroll_to_cursor = true;
             }
         }
         BottomTab::Modules => {

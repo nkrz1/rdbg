@@ -7,6 +7,7 @@ pub mod expr;
 pub mod ffi;
 pub mod guards;
 pub mod memory;
+pub mod memory_map;
 pub mod monitors;
 pub mod session;
 pub mod symbol_server;
@@ -27,6 +28,10 @@ pub use guards::{
     revert_anti_bsod_guards, AppliedGuard,
 };
 pub use memory::ProcessMemory;
+pub use memory_map::{
+    format_memory_map, format_memory_map_header, format_memory_map_row,
+    format_memory_map_summary, protection_code, MemoryMapRow, MemoryParty, MemorySection,
+};
 pub use monitors::{
     apply_reversible_threat_patch, revert_threat_patch, scan_live_injection, scan_live_iocs,
     scan_memory_threats, AppliedThreatPatch, InjectionFinding, MemoryThreatCandidate,

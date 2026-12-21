@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
@@ -22,6 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     WriteProcessMemory, CONTEXT, DEBUG_EVENT, WOW64_CONTEXT, WOW64_CONTEXT_ALL,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::ProcessStatus::GetMappedFileNameW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
     Thread32First, Thread32Next, MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE,
@@ -29,7 +31,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Memory::{
     VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION,
-    MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
     PAGE_READWRITE, PAGE_WRITECOPY,
 };
@@ -69,6 +71,13 @@ extern "system" {
     ) -> i32;
     fn NtQueryObject(
         handle: HANDLE,
+        info_class: u32,
+        buffer: *mut core::ffi::c_void,
+        length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+    fn NtQueryInformationThread(
+        thread: HANDLE,
         info_class: u32,
         buffer: *mut core::ffi::c_void,
         length: u32,
@@ -433,6 +442,7 @@ pub fn query_regions(process: HANDLE) -> Result<Vec<MemoryRegion>> {
     let mut regions = Vec::new();
     let mut addr: usize = 0;
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+    let mut device_cache: HashMap<String, String> = HashMap::new();
 
     loop {
         let ret = unsafe {
@@ -447,12 +457,26 @@ pub fn query_regions(process: HANDLE) -> Result<Vec<MemoryRegion>> {
             break;
         }
         if mbi.State == MEM_COMMIT && mbi.Protect != PAGE_NOACCESS {
+            let base = mbi.BaseAddress as u64;
+            let protection = decode_win32_prot(mbi.Protect);
+            let allocation_protection = decode_win32_prot(if mbi.AllocationProtect != 0 {
+                mbi.AllocationProtect
+            } else {
+                mbi.Protect
+            });
+            let label = if mbi.Type == MEM_PRIVATE {
+                None
+            } else {
+                mapped_file_name(process, base, &mut device_cache)
+            };
             regions.push(MemoryRegion {
-                base: mbi.BaseAddress as u64,
+                base,
                 size: mbi.RegionSize as u64,
-                protection: decode_win32_prot(mbi.Protect),
+                protection,
+                allocation_protection,
                 is_private: mbi.Type == MEM_PRIVATE,
-                label: None,
+                is_image: mbi.Type == MEM_IMAGE,
+                label,
             });
         }
         let next = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
@@ -462,6 +486,52 @@ pub fn query_regions(process: HANDLE) -> Result<Vec<MemoryRegion>> {
         addr = next;
     }
     Ok(regions)
+}
+
+fn mapped_file_name(
+    process: HANDLE,
+    address: Address,
+    device_cache: &mut HashMap<String, String>,
+) -> Option<String> {
+    let mut buf = [0u16; MAX_PATH as usize * 2];
+    let len = unsafe {
+        GetMappedFileNameW(
+            process,
+            address as *const core::ffi::c_void,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    };
+    if len == 0 || len as usize >= buf.len() {
+        return None;
+    }
+    let raw = String::from_utf16_lossy(&buf[..len as usize]);
+    Some(device_to_dos_path(&raw, device_cache))
+}
+
+fn device_to_dos_path(path: &str, cache: &mut HashMap<String, String>) -> String {
+    let Some(rest) = path.strip_prefix("\\Device\\") else {
+        return path.to_string();
+    };
+    let Some(split) = rest.find('\\') else {
+        return path.to_string();
+    };
+    let prefix = format!("\\Device\\{}", &rest[..split]);
+    if let Some(mapped) = cache.get(&prefix) {
+        return format!("{mapped}{}", &rest[split..]);
+    }
+    let mut resolved = prefix.clone();
+    for letter in b'A'..=b'Z' {
+        let drive = format!("{}:", letter as char);
+        let candidate = format!("{drive}{}", &rest[split..]);
+        if std::path::Path::new(&candidate).exists() {
+            resolved = drive;
+            break;
+        }
+    }
+    let result = format!("{resolved}{}", &rest[split..]);
+    cache.insert(prefix, resolved);
+    result
 }
 
 pub fn list_modules(pid: u32) -> Result<Vec<ModuleInfo>> {
@@ -513,10 +583,11 @@ pub fn list_threads(pid: u32) -> Result<Vec<ThreadInfo>> {
                 let suspended = thread_suspend_count(te.th32ThreadID)
                     .map(|count| count > 0)
                     .unwrap_or(false);
+                let teb_address = query_thread_teb(te.th32ThreadID).unwrap_or(0);
                 threads.push(ThreadInfo {
                     tid: te.th32ThreadID,
                     start_address: 0,
-                    teb_address: 0,
+                    teb_address,
                     instruction_pointer: ip,
                     suspended,
                 });
@@ -807,6 +878,28 @@ pub fn terminate_thread(tid: u32, exit_code: u32) -> Result<()> {
         return Err(last_os_error("TerminateThread"));
     }
     Ok(())
+}
+
+pub fn query_thread_teb(tid: u32) -> Option<Address> {
+    let handle = open_thread_for(tid, THREAD_QUERY_INFORMATION).ok()?;
+    let mut info = [0u8; 48];
+    let status = unsafe {
+        NtQueryInformationThread(
+            handle,
+            0,
+            info.as_mut_ptr().cast(),
+            info.len() as u32,
+            null_mut(),
+        )
+    };
+    close_handle(handle);
+    if status < 0 {
+        return None;
+    }
+    let teb = u64::from_le_bytes([
+        info[8], info[9], info[10], info[11], info[12], info[13], info[14], info[15],
+    ]);
+    (teb != 0).then_some(teb)
 }
 
 fn open_thread_for(tid: u32, access: u32) -> Result<HANDLE> {

@@ -28,7 +28,8 @@ use rdbg_win32::console::{
     resolve_address_lines, resolve_address_token, seh_candidates, snapshot_action, tls_action,
     export_live_patch_file,
     format_breakpoints, format_callstack,
-    format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
+    format_live_patches, format_memory_map, format_memory_map_header, format_memory_map_summary,
+    format_modules, format_stack_rows, format_threads,
     import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
     set_breakpoints_condition,
@@ -760,7 +761,10 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                 }
             }
             "maps" => {
-                for line in format_maps(&session.regions) {
+                let rows = session.memory_map();
+                println!("{}", format_memory_map_summary(&rows));
+                println!("{}", format_memory_map_header());
+                for line in format_memory_map(&rows) {
                     println!("{line}");
                 }
             }

@@ -306,7 +306,9 @@ impl MemorySource for PeImage {
                 base: self.info.image_base + s.virtual_address as u64,
                 size: s.virtual_size.max(s.raw_size) as u64,
                 protection: s.protection,
+                allocation_protection: s.protection,
                 is_private: false,
+                is_image: true,
                 label: Some(s.name.clone()),
             })
             .collect())

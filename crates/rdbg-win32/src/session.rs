@@ -22,6 +22,7 @@ use crate::expr::{eval_condition, eval_expression};
 use crate::ffi;
 use crate::guards::resolve_module_export;
 use crate::memory::ProcessMemory;
+use crate::memory_map::{build_memory_map, MemoryMapRow, MemorySection};
 use crate::trace::{diff_windows, CoverageTracker, MemoryChange, MemoryWrite, ReverseHistory, TraceRecorder};
 use crate::unwind::{module_seh_handlers, unwind_frame, SehHandler};
 use rdbg_pe::{PeImage, PeRuntimeFunction};
@@ -247,6 +248,7 @@ pub struct DebugSession {
     pub follow_children: bool,
     followed: Vec<FollowedProcess>,
     tls_tables: HashMap<String, TlsTable>,
+    module_sections: HashMap<String, Vec<MemorySection>>,
     tls_hits: HashMap<Address, u64>,
     tls_bp_ids: HashMap<Address, u32>,
     pub exception_ignore_ranges: Vec<(u32, u32)>,
@@ -338,6 +340,7 @@ impl DebugSession {
             follow_children: false,
             followed: Vec::new(),
             tls_tables: HashMap::new(),
+            module_sections: HashMap::new(),
             tls_hits: HashMap::new(),
             tls_bp_ids: HashMap::new(),
             exception_ignore_ranges: Vec::new(),
@@ -420,6 +423,7 @@ impl DebugSession {
             }
         }
         self.regions = ffi::query_regions(self.process).unwrap_or_default();
+        self.cache_image_region_sections();
         if !self.entered_main {
             let in_main = self
                 .main_module()
@@ -444,6 +448,13 @@ impl DebugSession {
                 .map(|pe| pe.runtime_functions.clone())
                 .unwrap_or_default();
             self.unwind_tables.insert(path.to_string(), funcs);
+        }
+        if !self.module_sections.contains_key(path) {
+            let sections = pe
+                .as_ref()
+                .map(|pe| build_module_sections(pe, base))
+                .unwrap_or_default();
+            self.module_sections.insert(path.to_string(), sections);
         }
         if !self.tls_tables.contains_key(path) {
             let iat_callback = pe.as_ref().and_then(|pe| {
@@ -482,6 +493,57 @@ impl DebugSession {
                 });
             self.tls_tables.insert(path.to_string(), table);
         }
+    }
+
+    fn cache_image_region_sections(&mut self) {
+        let mut bases: HashMap<String, Address> = HashMap::new();
+        for region in &self.regions {
+            if !region.is_image {
+                continue;
+            }
+            if let Some(label) = &region.label {
+                bases
+                    .entry(label.clone())
+                    .and_modify(|base| *base = (*base).min(region.base))
+                    .or_insert(region.base);
+            }
+        }
+        for (path, base) in bases {
+            if self.module_sections.contains_key(&path) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(pe) = PeImage::parse(bytes) else {
+                continue;
+            };
+            self.module_sections
+                .insert(path, build_module_sections(&pe, base));
+        }
+    }
+
+    pub fn memory_map(&self) -> Vec<MemoryMapRow> {
+        let peb = ffi::query_peb(self.process).ok();
+        let heap = peb.and_then(|base| {
+            let mut raw = [0u8; 8];
+            ffi::read_memory(self.process, base + 0x30, &mut raw).ok()?;
+            let value = u64::from_le_bytes(raw);
+            (value != 0).then_some(value)
+        });
+        let active_rsp = self.registers().ok().map(|regs| regs.rsp);
+        let memory = self.memory();
+        build_memory_map(
+            &self.regions,
+            &self.modules,
+            &self.module_sections,
+            &self.threads,
+            peb,
+            heap,
+            self.active_tid,
+            active_rsp,
+            &memory,
+        )
     }
 
     pub fn registers(&self) -> Result<RegisterState> {
@@ -3044,6 +3106,21 @@ impl Drop for DebugSession {
     fn drop(&mut self) {
         ffi::close_handle(self.process);
     }
+}
+
+fn build_module_sections(pe: &PeImage, base: Address) -> Vec<MemorySection> {
+    pe.sections
+        .iter()
+        .map(|section| {
+            let start = base.saturating_add(section.virtual_address as u64);
+            let size = section.virtual_size.max(section.raw_size) as u64;
+            MemorySection {
+                name: section.name.clone(),
+                start,
+                end: start.saturating_add(size),
+            }
+        })
+        .collect()
 }
 
 fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {

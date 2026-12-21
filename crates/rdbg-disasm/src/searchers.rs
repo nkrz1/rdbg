@@ -336,17 +336,22 @@ mod tests {
             Ok(self
                 .regions
                 .iter()
-                .map(|r| MemoryRegion {
-                    base: r.base,
-                    size: r.data.len() as u64,
-                    protection: MemoryProtection {
+                .map(|r| {
+                    let protection = MemoryProtection {
                         read: true,
                         write: false,
                         execute: r.execute,
                         guard: false,
-                    },
-                    is_private: false,
-                    label: None,
+                    };
+                    MemoryRegion {
+                        base: r.base,
+                        size: r.data.len() as u64,
+                        protection,
+                        allocation_protection: protection,
+                        is_private: false,
+                        is_image: true,
+                        label: None,
+                    }
                 })
                 .collect())
         }

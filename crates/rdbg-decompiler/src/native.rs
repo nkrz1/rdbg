@@ -369,16 +369,19 @@ mod tests {
     use rdbg_core::MemoryProtection;
 
     fn region(base: Address, size: u64, execute: bool, guard: bool) -> MemoryRegion {
+        let protection = MemoryProtection {
+            read: true,
+            write: false,
+            execute,
+            guard,
+        };
         MemoryRegion {
             base,
             size,
-            protection: MemoryProtection {
-                read: true,
-                write: false,
-                execute,
-                guard,
-            },
+            protection,
+            allocation_protection: protection,
             is_private: false,
+            is_image: true,
             label: None,
         }
     }

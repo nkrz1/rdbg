@@ -203,16 +203,19 @@ mod tests {
         }
 
         fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            let protection = MemoryProtection {
+                read: true,
+                write: false,
+                execute: false,
+                guard: false,
+            };
             Ok(vec![MemoryRegion {
                 base: 0x1000,
                 size: self.0.len() as u64,
-                protection: MemoryProtection {
-                    read: true,
-                    write: false,
-                    execute: false,
-                    guard: false,
-                },
+                protection,
+                allocation_protection: protection,
                 is_private: true,
+                is_image: false,
                 label: None,
             }])
         }
@@ -310,16 +313,19 @@ mod extended_tests {
         }
 
         fn regions(&self) -> Result<Vec<MemoryRegion>> {
+            let protection = MemoryProtection {
+                read: true,
+                write: false,
+                execute: false,
+                guard: false,
+            };
             Ok(vec![MemoryRegion {
                 base: self.base,
                 size: self.data.len() as u64,
-                protection: MemoryProtection {
-                    read: true,
-                    write: false,
-                    execute: false,
-                    guard: false,
-                },
+                protection,
+                allocation_protection: protection,
                 is_private: true,
+                is_image: false,
                 label: None,
             }])
         }

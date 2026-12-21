@@ -1,8 +1,7 @@
 use std::fs;
 
 use rdbg_core::{
-    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemoryRegion, ModuleInfo,
-    ThreadInfo,
+    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, ModuleInfo, ThreadInfo,
 };
 use rdbg_pe::{export_1337, parse_1337, PeImage};
 
@@ -14,6 +13,9 @@ use crate::session::{
     ApiCall, ApiHook, CallstackFrame, DebugSession, ProcessNode, TlsCallbackInfo, WatchEntry,
 };
 use crate::trace::ReverseHistory;
+pub use crate::memory_map::{
+    format_memory_map, format_memory_map_header, format_memory_map_row, format_memory_map_summary,
+};
 
 pub fn format_callstack(frames: &[CallstackFrame]) -> Vec<String> {
     frames
@@ -55,23 +57,6 @@ pub fn format_threads(threads: &[ThreadInfo], active_tid: u32) -> Vec<String> {
                 t.start_address,
                 t.teb_address,
                 t.suspended
-            )
-        })
-        .collect()
-}
-
-pub fn format_maps(regions: &[MemoryRegion]) -> Vec<String> {
-    regions
-        .iter()
-        .map(|r| {
-            format!(
-                "0x{:016x} size=0x{:x} {}{}{} priv={}",
-                r.base,
-                r.size,
-                if r.protection.read { 'R' } else { '-' },
-                if r.protection.write { 'W' } else { '-' },
-                if r.protection.execute { 'X' } else { '-' },
-                r.is_private
             )
         })
         .collect()
@@ -1300,19 +1285,28 @@ mod tests {
             suspended: false,
         }];
         assert!(format_threads(&threads, 7)[0].contains("current=true"));
-        let regions = vec![MemoryRegion {
+        let protection = MemoryProtection {
+            read: true,
+            write: false,
+            execute: true,
+            guard: false,
+        };
+        let row = crate::memory_map::MemoryMapRow {
             base: 0x1000,
             size: 0x1000,
-            protection: MemoryProtection {
-                read: true,
-                write: false,
-                execute: true,
-                guard: false,
-            },
-            is_private: true,
-            label: None,
-        }];
-        assert_eq!(format_maps(&regions), vec!["0x0000000000001000 size=0x1000 R-X priv=true"]);
+            party: crate::memory_map::MemoryParty::Private,
+            info: "Private".into(),
+            protection,
+            allocation_protection: protection,
+            flags: Vec::new(),
+        };
+        let lines = crate::memory_map::format_memory_map(&[row]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("0x0000000000001000"));
+        assert!(lines[0].contains("PRV"));
+        assert!(lines[0].contains("Private"));
+        assert!(lines[0].contains("R-X"));
+        assert!(lines[0].contains("MEM_PRIVATE"));
     }
 
     #[test]

@@ -814,7 +814,13 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 let mcp = mcp_arc(state);
                 let guard = lock_mcp(&mcp);
                 match &guard.session {
-                    Some(sess) => format_maps(&sess.regions),
+                    Some(sess) => {
+                        let rows = sess.memory_map();
+                        let mut lines = vec![format_memory_map_summary(&rows)];
+                        lines.push(format_memory_map_header());
+                        lines.extend(format_memory_map(&rows));
+                        lines
+                    }
                     None => vec!["(no active debug session)".to_string()],
                 }
             };

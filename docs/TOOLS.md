@@ -104,7 +104,7 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 |---|---|
 | `regs [frame]` | Show registers (or those of a callstack frame). |
 | `bt` / `stack` | Callstack / stack contents. |
-| `modules` / `threads` / `maps` | Loaded modules, threads, memory map. |
+| `modules` / `threads` / `maps` | Loaded modules, threads, memory map (Address, Size, Party IMG/MAP/PRV, Info module!section / mapped path / PEB / Heap / Stack / TEB / Manual PE, Protection, Type, Initial, Flags RWX/PRIV+EXEC/GUARD/MANUAL_PE). |
 | `disasm [addr] [n]` | Disassemble n instructions. |
 | `decompile [addr]` | Decompile the function. |
 | `cfg [addr]` | Build the control flow graph. |
