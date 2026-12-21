@@ -19,6 +19,7 @@ use crate::breakpoints::BreakpointManager;
 use crate::events::{exception_name, DiagnosticKind, DiagnosticLog};
 use crate::expr::{eval_condition, eval_expression};
 use crate::ffi;
+use crate::guards::resolve_module_export;
 use crate::memory::ProcessMemory;
 use crate::trace::{CoverageTracker, TraceRecorder};
 
@@ -42,6 +43,32 @@ pub struct ApiCall {
     pub name: String,
     pub args: [u64; 4],
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiGuardKind {
+    HideThread,
+    QueryProcessInfo,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ApiGuard {
+    address: Address,
+    original_byte: u8,
+    kind: ApiGuardKind,
+}
+
+const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
+    ("ntdll.dll", "NtSetInformationThread", ApiGuardKind::HideThread),
+    ("ntdll.dll", "ZwSetInformationThread", ApiGuardKind::HideThread),
+    ("ntdll.dll", "NtQueryInformationProcess", ApiGuardKind::QueryProcessInfo),
+    ("ntdll.dll", "ZwQueryInformationProcess", ApiGuardKind::QueryProcessInfo),
+];
+
+const STATUS_PORT_NOT_SET: u64 = 0xC000_0353;
+const PROCESS_DEBUG_PORT: u64 = 7;
+const PROCESS_DEBUG_OBJECT_HANDLE: u64 = 0x1E;
+const PROCESS_DEBUG_FLAGS: u64 = 0x1F;
+const THREAD_HIDE_FROM_DEBUGGER: u64 = 0x11;
 
 fn breakpoint_kind_label(kind: &BreakpointKind) -> &'static str {
     match kind {
@@ -89,6 +116,7 @@ pub struct DebugSession {
     pub debug_strings: Vec<String>,
     pub events: DiagnosticLog,
     entered_main: bool,
+    api_guards: Vec<ApiGuard>,
 }
 
 impl DebugSession {
@@ -98,6 +126,7 @@ impl DebugSession {
         let mut session = Self::new_with_handle(pid, tid, process, Some(exe_path.to_string()), args);
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
+        session.install_api_guards();
         Ok(session)
     }
 
@@ -107,6 +136,7 @@ impl DebugSession {
         let mut session = Self::new_with_handle(pid, 0, process, None, "");
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
+        session.install_api_guards();
         Ok(session)
     }
 
@@ -161,6 +191,7 @@ impl DebugSession {
             debug_strings: Vec::new(),
             events: DiagnosticLog::new(),
             entered_main: false,
+            api_guards: Vec::new(),
         };
         let detail = if launch { "process created" } else { "attached" };
         session.events.record(
@@ -823,7 +854,10 @@ impl DebugSession {
         self.break_on_thread_exit = break_thread_exit;
         self.break_on_debug_strings = break_debug_strings;
         wait_result?;
-        self.refresh_state()
+        self.api_guards.clear();
+        self.refresh_state()?;
+        self.install_api_guards();
+        Ok(())
     }
 
     fn terminate_and_drain(&mut self) -> Result<()> {
@@ -1328,6 +1362,14 @@ impl DebugSession {
                 let first_chance = ex.dwFirstChance != 0;
 
                 if code == EXCEPTION_BREAKPOINT as u32 {
+                    if let Some(guard) = self
+                        .api_guards
+                        .iter()
+                        .find(|g| g.address == addr)
+                        .copied()
+                    {
+                        return self.handle_api_guard(pid, tid, guard);
+                    }
                     if self.breakpoints.take_temp_software(self.process, addr)? {
                         self.events.record(
                             self.pid,
@@ -1559,6 +1601,93 @@ impl DebugSession {
         }
     }
 
+    fn install_api_guards(&mut self) {
+        for &(dll, export, kind) in API_GUARD_SPECS {
+            let Some(address) = resolve_module_export(&self.modules, dll, export) else {
+                continue;
+            };
+            if self.api_guards.iter().any(|g| g.address == address) {
+                continue;
+            }
+            let mut original = [0u8; 1];
+            if ffi::read_memory(self.process, address, &mut original).is_err() {
+                continue;
+            }
+            if original[0] == 0xCC {
+                continue;
+            }
+            if ffi::write_memory_forced(self.process, address, &[0xCC]).is_ok() {
+                self.api_guards.push(ApiGuard {
+                    address,
+                    original_byte: original[0],
+                    kind,
+                });
+            }
+        }
+    }
+
+    fn build_guard_response(
+        &self,
+        regs: &RegisterState,
+        guard: ApiGuard,
+    ) -> Option<(u64, Option<u32>)> {
+        match guard.kind {
+            ApiGuardKind::HideThread => (regs.rdx == THREAD_HIDE_FROM_DEBUGGER).then_some((0, None)),
+            ApiGuardKind::QueryProcessInfo => match regs.rdx {
+                PROCESS_DEBUG_PORT => {
+                    write_guard_output(self.process, regs.r8, &[0u8; 8]);
+                    Some((0, Some(8)))
+                }
+                PROCESS_DEBUG_OBJECT_HANDLE => {
+                    write_guard_output(self.process, regs.r8, &[0u8; 8]);
+                    Some((STATUS_PORT_NOT_SET, Some(8)))
+                }
+                PROCESS_DEBUG_FLAGS => {
+                    write_guard_output(self.process, regs.r8, &1u32.to_le_bytes());
+                    Some((0, Some(4)))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    fn handle_api_guard(
+        &mut self,
+        pid: u32,
+        tid: u32,
+        guard: ApiGuard,
+    ) -> Result<Option<StopReason>> {
+        let mut regs = ffi::get_thread_registers(tid)?;
+        let response = self.build_guard_response(&regs, guard);
+        ffi::write_memory_forced(self.process, guard.address, &[guard.original_byte])?;
+        if let Some((status, out_len)) = response {
+            if let Some(len) = out_len {
+                write_guard_return_length(self.process, regs.rsp, len);
+            }
+            let mut ret = [0u8; 8];
+            ffi::read_memory(self.process, regs.rsp, &mut ret)?;
+            regs.rip = u64::from_le_bytes(ret);
+            regs.rsp = regs.rsp.wrapping_add(8);
+            regs.rax = status;
+            self.events.record(
+                self.pid,
+                tid,
+                DiagnosticKind::UserAction,
+                Some(guard.address),
+                None,
+                String::from("anti-debug API guard hit"),
+            );
+        } else {
+            regs.rip = guard.address;
+        }
+        regs.rflags |= 0x100;
+        ffi::set_thread_registers(tid, &regs)?;
+        self.rearm_sw_bp = Some((tid, guard.address));
+        self.stop_on_rearm = false;
+        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+        Ok(None)
+    }
+
     fn record_current_step(&mut self) {
         let Ok(regs) = self.registers() else {
             return;
@@ -1618,6 +1747,23 @@ impl DebugSession {
 impl Drop for DebugSession {
     fn drop(&mut self) {
         ffi::close_handle(self.process);
+    }
+}
+
+fn write_guard_output(process: HANDLE, address: Address, data: &[u8]) {
+    if address != 0 {
+        let _ = ffi::write_memory_forced(process, address, data);
+    }
+}
+
+fn write_guard_return_length(process: HANDLE, stack_pointer: Address, length: u32) {
+    let mut raw = [0u8; 8];
+    if ffi::read_memory(process, stack_pointer.wrapping_add(0x28), &mut raw).is_err() {
+        return;
+    }
+    let pointer = u64::from_le_bytes(raw);
+    if pointer != 0 {
+        let _ = ffi::write_memory_forced(process, pointer, &length.to_le_bytes());
     }
 }
 
