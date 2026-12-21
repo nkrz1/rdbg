@@ -54,6 +54,7 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
             | "api"
             | "hook"
             | "addr"
+            | "antidebug"
             | "resolve"
             | "bindiff"
             | "coverage"

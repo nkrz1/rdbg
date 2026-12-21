@@ -98,6 +98,9 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                         text
                     },
                 );
+                if !is_err {
+                    settings::apply_to_session(state);
+                }
             }
             Err(_) => push_log(state, "usage: attach <pid>".into()),
         },
@@ -1148,6 +1151,7 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "e <expr> | eval <expr> | e dbg.trace=true|false",
                     "open <path> | launch <exe> | attach <pid> | dump <out.dmp> | minidump <out.dmp>",
                     "iocs-live | threats [list|apply <addr> <hex>|revert <i>] | input | mcp <tool> [json args]",
+                    "antidebug [on|off|status] (anti-anti-debug guards: PEB cleanup + API guards)",
                     "patch1337 <pe_path> <patch.1337> <out_path>",
                 ]
             };

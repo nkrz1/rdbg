@@ -22,7 +22,8 @@ use rdbg_pe::{
     extract_iocs, extract_strings, parse_1337, PeImage, StaticHexBuffer, StringEncoding,
 };
 use rdbg_win32::console::{
-    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, api_trace_action,
+    add_hardware_breakpoint, add_memory_breakpoint, add_software_breakpoint, anti_debug_action,
+    api_trace_action,
     coverage_action, hook_parts, resolve_address_lines, resolve_address_token, seh_candidates,
     snapshot_action, export_live_patch_file, format_breakpoints, format_callstack,
     format_live_patches, format_maps, format_modules, format_stack_rows, format_threads,
@@ -588,6 +589,10 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     Err(e) => println!("setrip failed: {e}"),
                 },
                 None => println!("usage: setrip 0xADDR"),
+            },
+            "antidebug" => match anti_debug_action(&mut session, parts.get(1).copied()) {
+                Ok(line) => println!("{line}"),
+                Err(e) => println!("{e}"),
             },
             "refresh" => println!("{:?}", session.refresh_state()),
             "restart" => println!("{:?}", session.restart()),
@@ -1489,7 +1494,7 @@ fn console_help_lines() -> Vec<&'static str> {
         "Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR",
         "Shortcuts: shortcut [list | set <action> <keys> | reset] | font [ui mono [ui_family mono_family]]",
         "Analysis:  watch [expr], trace, cov, search <ascii|wide|hex|asm|rop|val|coderefs|magic> <q>, write <hex bytes>, calc <expr>",
-        "Security:  guards, guards-revert, inj, threats [list|apply <addr> <hex>|revert [i]], iocs-live, msgbox, input, dump|minidump [file]",
+        "Security:  guards, guards-revert, antidebug [on|off|status], inj, threats [list|apply <addr> <hex>|revert [i]], iocs-live, msgbox, input, dump|minidump [file]",
         "Config:    e dbg.trace=true|false, e dbg.cov=true|false, e dbg.dll=true|false, eval <expr>",
     ]
 }
@@ -1790,6 +1795,7 @@ mod tests {
             "coderefs",
             "calc",
             "threats",
+            "antidebug",
             "patch1337",
         ] {
             assert!(help.contains(cmd), "missing help entry: {cmd}");

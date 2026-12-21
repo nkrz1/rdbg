@@ -81,6 +81,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
             Err(e) => push_log(state, e),
         },
+        "antidebug" => match rdbg_win32::console::anti_debug_action(sess, parts.get(1).copied()) {
+            Ok(line) => push_log(state, line),
+            Err(e) => push_log(state, e),
+        },
         "si" => {
             process_exited = log_stop_result(state, sess.step_into());
         }

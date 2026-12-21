@@ -680,6 +680,28 @@ pub fn seh_candidates(sess: &DebugSession) -> std::result::Result<Vec<String>, S
         .collect())
 }
 
+pub fn anti_debug_action(sess: &mut DebugSession, arg: Option<&str>) -> Result<String, String> {
+    let token = arg.unwrap_or("status").trim().to_ascii_lowercase();
+    let requested = match token.as_str() {
+        "on" | "enable" | "1" | "true" => Some(true),
+        "off" | "disable" | "0" | "false" => Some(false),
+        "status" | "" => None,
+        _ => return Err(String::from("usage: antidebug [on|off|status]")),
+    };
+    if let Some(enabled) = requested {
+        sess.set_anti_debug_guards(enabled)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(format!(
+        "anti-anti-debug guards: {}",
+        if sess.anti_debug_guards_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    ))
+}
+
 pub fn apply_guards(sess: &DebugSession) -> (Vec<String>, Vec<AppliedGuard>) {
     let (report, guards) = apply_anti_bsod_guards(sess.process_handle(), sess.pid, &sess.modules);
     (format_guard_report_lines(&report), guards)

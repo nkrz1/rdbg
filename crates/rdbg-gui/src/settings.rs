@@ -74,6 +74,7 @@ impl Default for EventSettings {
 pub struct EngineSettings {
     pub undecorate_symbols: bool,
     pub activate_debug_privileges: bool,
+    pub anti_debug_guards: bool,
     pub max_trace_count: u32,
 }
 
@@ -82,6 +83,7 @@ impl Default for EngineSettings {
         Self {
             undecorate_symbols: false,
             activate_debug_privileges: true,
+            anti_debug_guards: true,
             max_trace_count: 50_000,
         }
     }
@@ -433,6 +435,12 @@ pub fn apply_to_session(state: &mut GuiState) {
         let _ = rdbg_win32::enable_debug_privilege();
     }
     sync_session(state);
+    let enabled = state.settings.engine.anti_debug_guards;
+    let mcp = std::sync::Arc::clone(&state.mcp);
+    let mut guard = mcp.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(sess) = guard.session.as_mut() {
+        let _ = sess.set_anti_debug_guards(enabled);
+    }
 }
 
 pub fn format_disasm_text(text: &str, settings: &Settings) -> String {
@@ -613,6 +621,7 @@ fn render_engine_tab(ui: &mut egui::Ui, draft: &mut Settings) {
     for (value, label) in [
         (&mut draft.engine.undecorate_symbols, "Undecorate symbol names"),
         (&mut draft.engine.activate_debug_privileges, "Activate debug privileges"),
+        (&mut draft.engine.anti_debug_guards, "Enable anti-anti-debug guards (PEB cleanup, API guards)"),
     ] {
         ui.checkbox(value, label);
     }

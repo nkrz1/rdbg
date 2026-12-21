@@ -126,7 +126,7 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "expr": { "type": "string" } },
             "required": ["expr"]
         })),
-        tool("debug_security", "Run guards/monitors: anti_bsod, revert_anti_bsod, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer", json!({
+        tool("debug_security", "Run guards/monitors: anti_bsod, revert_anti_bsod, anti_debug_on, anti_debug_off, anti_debug_status, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer", json!({
             "type": "object",
             "properties": {
                 "action": { "type": "string" },

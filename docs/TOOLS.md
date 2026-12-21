@@ -46,7 +46,7 @@ Bottom panels: Breakpoints, Patches, Watch, Bookmarks, API Calls, Coverage, Trac
 | Assemble (Space) | Assemble an instruction at the cursor address (optional keep-size, fill with NOPs). |
 | Command palette (Ctrl+P / Ctrl+K) | Quick access to all actions. |
 | Favorites | Hover menu of favorite tabs, panels, addresses, commands and script actions. |
-| Settings | Events, engine, exceptions, disassembler, interface, fonts, shortcuts, theme. |
+| Settings | Events, engine (including the global anti-anti-debug toggle), exceptions, disassembler, interface, fonts, shortcuts, theme. |
 | PDB | Download from the Microsoft symbol server or load a local PDB. |
 | Notifications | Bottom-right messages (info, success, warning, error). |
 | AI / MCP overlay | Shows the running MCP tool and locks input while it runs. |
@@ -145,6 +145,7 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `addr <addr\|module!api>` | Resolve an address or API. |
 | `patch [list\|import <f> \|export <f> \|revert [i] \|redo [i]]` | Manage reversible live patches. |
 | `guards` / `guards-revert` | Anti-BSOD guards (shutdown, power off, hard error) and removal. |
+| `antidebug [on\|off\|status]` | Global anti-anti-debug switch. `off` restores the guarded API bytes and the PEB/heap debug values; `on` reinstalls all guards. |
 | `watch [list\|add <expr>\|remove <i>\|clear]` | Watched expressions. |
 | `coverage [start\|stop\|clear\|list]` | Code coverage. |
 | `trace [on\|off\|clear\|list]` | Instruction trace. |
@@ -258,7 +259,7 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 
 | Tool | Parameters | Role |
 |---|---|---|
-| `debug_security` | `action`, `address`, `data`, `index` | anti_bsod, revert_anti_bsod, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer. |
+| `debug_security` | `action`, `address`, `data`, `index` | anti_bsod, revert_anti_bsod, anti_debug_on, anti_debug_off, anti_debug_status, live_injection, memory_threats, threats_list, threats_apply, threats_revert, input_tracer. |
 | `debug_fonts` | `action`, `ui_family`, `mono_family`, `ui_size`, `mono_size` | get / set fonts. |
 | `debug_shortcuts` | `action`, `shortcut`, `keys` | get / set / reset shortcuts. |
 

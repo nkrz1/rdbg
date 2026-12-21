@@ -93,7 +93,12 @@ pub fn is_mutating(tool: &str, args: &Value) -> bool {
         "debug_annotation" | "debug_bookmark" => action != "list",
         "debug_security" => matches!(
             action.as_str(),
-            "anti_bsod" | "revert_anti_bsod" | "threats_apply" | "threats_revert"
+            "anti_bsod"
+                | "revert_anti_bsod"
+                | "threats_apply"
+                | "threats_revert"
+                | "anti_debug_on"
+                | "anti_debug_off"
         ),
         "debug_module" => matches!(action.as_str(), "load" | "unload"),
         "debug_thread" => action != "list",
@@ -226,6 +231,8 @@ mod tests {
         assert!(check_policy(&read_only, "debug_patch", &json!({ "action": "revert" })).is_err());
         assert!(check_policy(&read_only, "debug_security", &json!({ "action": "memory_threats" })).is_ok());
         assert!(check_policy(&read_only, "debug_security", &json!({ "action": "anti_bsod" })).is_err());
+        assert!(check_policy(&read_only, "debug_security", &json!({ "action": "anti_debug_off" })).is_err());
+        assert!(check_policy(&read_only, "debug_security", &json!({ "action": "anti_debug_status" })).is_ok());
         assert!(check_policy(&read_only, "debug_state", &json!({ "view": "registers" })).is_ok());
         assert!(check_policy(&read_only, "debug_fonts", &json!({ "action": "get" })).is_ok());
         assert!(check_policy(&read_only, "debug_fonts", &json!({ "action": "set", "ui_size": 15 })).is_err());

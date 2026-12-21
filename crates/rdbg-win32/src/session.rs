@@ -156,6 +156,7 @@ pub struct DebugSession {
     stepping: bool,
     api_guards: Vec<ApiGuard>,
     protected_handles: Vec<u64>,
+    anti_debug_guards_enabled: bool,
 }
 
 impl DebugSession {
@@ -234,6 +235,7 @@ impl DebugSession {
             stepping: false,
             api_guards: Vec::new(),
             protected_handles: Vec::new(),
+            anti_debug_guards_enabled: true,
         };
         let detail = if launch { "process created" } else { "attached" };
         session.events.record(
@@ -1786,7 +1788,73 @@ impl DebugSession {
         }
     }
 
+    pub fn anti_debug_guards_enabled(&self) -> bool {
+        self.anti_debug_guards_enabled
+    }
+
+    pub fn set_anti_debug_guards(&mut self, enabled: bool) -> Result<()> {
+        if enabled == self.anti_debug_guards_enabled {
+            return Ok(());
+        }
+        self.anti_debug_guards_enabled = enabled;
+        if enabled {
+            self.install_api_guards();
+        } else {
+            self.remove_api_guards();
+            self.restore_peb_state();
+        }
+        self.events.record(
+            self.pid,
+            self.active_tid,
+            DiagnosticKind::UserAction,
+            None,
+            None,
+            format!(
+                "anti-anti-debug guards {}",
+                if enabled { "enabled" } else { "disabled" }
+            ),
+        );
+        Ok(())
+    }
+
+    fn remove_api_guards(&mut self) {
+        let guards: Vec<ApiGuard> = self.api_guards.drain(..).collect();
+        for guard in guards {
+            self.clear_rearm_at(guard.address);
+            let user_bp = self.breakpoints.list().iter().any(|bp| {
+                bp.enabled
+                    && bp.address == guard.address
+                    && matches!(bp.kind, BreakpointKind::Software)
+            });
+            if !user_bp {
+                let _ = ffi::write_memory_forced(self.process, guard.address, &[guard.original_byte]);
+            }
+        }
+        self.protected_handles.clear();
+    }
+
+    fn restore_peb_state(&self) {
+        let Ok(peb) = ffi::query_peb(self.process) else {
+            return;
+        };
+        let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[1]);
+        let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &0x70u32.to_le_bytes());
+        let mut heap_raw = [0u8; 8];
+        if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_err() {
+            return;
+        }
+        let heap = u64::from_le_bytes(heap_raw);
+        if heap == 0 {
+            return;
+        }
+        let _ = ffi::write_memory_forced(self.process, heap + 0x70, &0x62u32.to_le_bytes());
+        let _ = ffi::write_memory_forced(self.process, heap + 0x74, &0x4000_0060u32.to_le_bytes());
+    }
+
     fn install_api_guards(&mut self) {
+        if !self.anti_debug_guards_enabled {
+            return;
+        }
         for &(dll, export, kind) in API_GUARD_SPECS {
             let Some(address) = resolve_module_export(&self.modules, dll, export) else {
                 continue;

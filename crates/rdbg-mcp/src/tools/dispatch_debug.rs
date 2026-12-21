@@ -327,6 +327,15 @@ pub(crate) fn dispatch_debug(
         "debug_security" => {
             let action = req_str(args, "action")?;
             match action {
+                "anti_debug_on" | "anti_debug_off" | "anti_debug_status" => {
+                    let arg = match action {
+                        "anti_debug_on" => Some("on"),
+                        "anti_debug_off" => Some("off"),
+                        _ => None,
+                    };
+                    let sess = state.session.as_mut().ok_or("no active debug session")?;
+                    rdbg_win32::console::anti_debug_action(sess, arg)
+                }
                 "anti_bsod" => {
                     let (lines, guards) = {
                         let sess = state.session.as_ref().ok_or("no active debug session")?;

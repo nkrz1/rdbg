@@ -47,6 +47,7 @@
 - Minidump writer (`MiniDumpWriteDump`), `.1337` patch importer/exporter, thread/module control.
 - Anti-debug API guards (PEB cleanup, `NtQueryInformationProcess`, `NtSetInformationThread`, `NtQueryObject`, etc.), first-chance exception handling.
 - Per-target API safety guards (Anti-BSOD), Live Injection Monitor, Memory Threats inspector, MessageBox tracer, Input/Focus tracer, and `SSLKEYLOGFILE` session setup.
+- Anti-anti-debug guards (hidden guards on `ntdll` queries, PEB and heap cleanup) controlled by one global switch: `antidebug [on|off|status]`, MCP `debug_security` actions `anti_debug_on`/`anti_debug_off`/`anti_debug_status`, and the GUI Settings > Engine checkbox. Disabling restores guard bytes and the debugged PEB/heap values; enabling reinstalls all guards.
 
 ### `rdbg-mcp`
 - Embedded Model Context Protocol JSON-RPC 2.0 server exposing static analysis, patching, live debugging, security and GUI settings as MCP tools.

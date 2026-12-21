@@ -406,6 +406,14 @@ impl<'a> HeadlessRunner<'a> {
             "guards-revert" | "revert-guards" => {
                 self.call_and_push("debug_security", json!({ "action": "revert_anti_bsod" }))
             }
+            "antidebug" => {
+                let action = match parts.first().copied().unwrap_or("status").to_ascii_lowercase().as_str() {
+                    "on" | "enable" | "1" | "true" => "anti_debug_on",
+                    "off" | "disable" | "0" | "false" => "anti_debug_off",
+                    _ => "anti_debug_status",
+                };
+                self.call_and_push("debug_security", json!({ "action": action }));
+            }
             "bp" => self.add_bp_command(&parts, "software"),
             "bph" => self.add_bp_command(&parts, "hardware"),
             "bpm" => self.add_bp_command(&parts, "memory"),
