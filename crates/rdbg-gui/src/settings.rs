@@ -1184,7 +1184,7 @@ mod tests {
         assert_eq!(settings.engine.max_trace_count, 50_000);
         assert!(settings.exceptions.filters.is_empty());
         assert_eq!(settings.exceptions.break_mode, ExceptionBreakMode::FirstChance);
-        assert_eq!(settings.exceptions.handled_by, ExceptionHandler::Debugger);
+        assert_eq!(settings.exceptions.handled_by, ExceptionHandler::Debuggee);
         assert!(settings.disassembler.argument_spaces);
         assert!(settings.disassembler.tab_between_mnemonic_and_args);
         assert!(!settings.disassembler.hide_pointer_sizes);
