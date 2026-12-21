@@ -138,6 +138,7 @@ pub struct DisasmLine {
 pub struct GuiState {
     pub mode: GuiMode,
     pub target_path: String,
+    pub path_edit: bool,
     pub mcp: Arc<Mutex<McpEngineState>>,
     pub activity: ActivityFeed,
     pub ai_seen_sequence: u64,
@@ -261,6 +262,7 @@ impl Default for GuiState {
         Self {
             mode: GuiMode::Static,
             target_path: String::from(r"C:\Windows\System32\notepad.exe"),
+            path_edit: false,
             mcp: Arc::new(Mutex::new(McpEngineState::default())),
             activity: ActivityFeed::default(),
             ai_seen_sequence: 0,

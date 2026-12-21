@@ -390,11 +390,54 @@ fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>
     });
 }
 
+fn render_path_bar(ui: &mut egui::Ui, state: &mut GuiState) {
+    if state.path_edit {
+        let edit_resp = ui.add(
+            egui::TextEdit::singleline(&mut state.target_path)
+                .desired_width(240.0)
+                .hint_text("path to PE file"),
+        );
+        if edit_resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.path_edit = false;
+            return;
+        }
+        if !edit_resp.has_focus() {
+            edit_resp.request_focus();
+        }
+        return;
+    }
+    let shown = if state.target_path.trim().is_empty() {
+        "Browse for PE..."
+    } else {
+        state.target_path.as_str()
+    };
+    let path_resp = ui.add(
+        egui::Button::new(egui::RichText::new(shown).monospace())
+            .min_size(egui::vec2(240.0, 0.0)),
+    );
+    let path_resp = path_resp.on_hover_text("Click to browse for a PE file");
+    if path_resp.clicked() {
+        if let Some(path) = rdbg_win32::open_file_dialog(
+            "Select PE file",
+            "Executable",
+            "*.exe;*.dll",
+        ) {
+            state.target_path = path;
+            if state.mode == GuiMode::Static {
+                load_static_pe(state);
+            }
+        }
+    }
+    if ui.small_button("...").on_hover_text("Type a path").clicked() {
+        state.path_edit = true;
+    }
+}
+
 fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
     ui.horizontal_wrapped(|ui| {
         render_toolbar_common(ui, state, mcp_addr);
         ui.separator();
-        ui.add(egui::TextEdit::singleline(&mut state.target_path).desired_width(240.0));
+        render_path_bar(ui, state);
         if state.mode == GuiMode::Static {
             let open_resp = ui.button("Open PE");
             state.action_targets.insert("btn.open_pe", open_resp.rect);
