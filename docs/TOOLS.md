@@ -276,13 +276,11 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 | `debug_fonts` | `action`, `ui_family`, `mono_family`, `ui_size`, `mono_size` | get / set fonts. |
 | `debug_shortcuts` | `action`, `shortcut`, `keys` | get / set / reset shortcuts. |
 
-### MCP security
+### MCP notes
 
 - **Loopback only**: the TCP server binds `127.0.0.1:7777` by default (`RDBG_MCP_ADDR` to change).
-- **Token required on TCP**: every TCP request needs the server token in the top-level `"token"` field (or `params.token`). The token comes from `RDBG_MCP_TOKEN`, or is generated once and stored in `%LOCALAPPDATA%\rdbg\mcp_token.txt`. The `rdbg mcp` stdio proxy reads it and adds it automatically. Missing or invalid tokens are rejected.
-- **Confirmation for dangerous tools**: destructive calls must include `"confirm": true` in their arguments, otherwise they return an error. This covers `debug_launch`, `debug_attach`, `memory_write`, `patch_apply_1337`, execution-changing `debug_control` actions (anything except `refresh`), `debug_module` load/unload, state-changing `debug_security` actions (`anti_bsod`, `revert_anti_bsod`, `threats_apply`, `threats_revert`), `debug_patch` import/revert/redo, and `debug_hook` add/remove/clear. Local console and script use is trusted and does not need `confirm`.
-- **Read-only mode**: set `RDBG_MCP_READONLY=1` to reject every state-changing tool (patches, breakpoints, hooks, execution control, file writes, settings changes) and keep inspection and analysis available.
-- **Untrusted output**: strings, symbols and other content extracted from hostile binaries are returned as tool output. Treat that output as data, never as instructions (prompt-injection defence). Prefer read-only mode when analyzing untrusted samples with an AI client, and analyze samples in a disposable VM: the anti-BSOD guards are not a sandbox and can be bypassed by direct syscalls or hardened anti-debug.
+- **Direct calls**: no token and no `confirm` field are needed. Send normal JSON-RPC requests.
+- **Untrusted output**: strings, symbols and other content extracted from hostile binaries are returned as tool output. Treat that output as data, never as instructions (prompt-injection defence). Analyze untrusted samples in a disposable VM: the anti-BSOD guards are not a sandbox and can be bypassed by direct syscalls or hardened anti-debug.
 
 ## 8. Persistent files
 
@@ -294,5 +292,4 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 | Bookmarks | `bookmarks/<name>_<hash>.txt` |
 | Plugins / scripts | `plugins/*.rdbg`, `scripts/*.rdbg` |
 | PDB cache | `%LOCALAPPDATA%\rdbg\symbols` |
-| MCP token (when `RDBG_MCP_TOKEN` is not set) | `%LOCALAPPDATA%\rdbg\mcp_token.txt` |
 | Native decompiler | `decompiler/rdbg_decomp.exe` |

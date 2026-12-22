@@ -55,11 +55,8 @@
 - Embedded Model Context Protocol JSON-RPC 2.0 server exposing static analysis, patching, live debugging, security and GUI settings as MCP tools.
 - Transports: stdio (`rdbg mcp`) and TCP (`rdbg mcp-tcp`, auto-started by the GUI and `rdbg debug`). The stdio server proxies to an already-running TCP server when reachable.
 - Shares `McpEngineState` with the GUI and CLI, so console commands, GUI dialogs and MCP tool calls operate on the same loaded PE, debug session, annotations, bookmarks and patches.
-- **Security model**:
-  - TCP listens on loopback (`127.0.0.1:7777` by default, override with `RDBG_MCP_ADDR`) and **requires an authentication token** on every request. The token comes from `RDBG_MCP_TOKEN` or is generated and stored per user in `%LOCALAPPDATA%\rdbg\mcp_token.txt`. Requests carry it in the top-level `"token"` field (or `params.token`); the `rdbg mcp` stdio proxy adds it automatically. Missing or invalid tokens are rejected.
-  - **Confirmation for dangerous tools**: destructive tools (`debug_launch`, `debug_attach`, `memory_write`, `patch_apply_1337`, execution-changing `debug_control` actions, `debug_module` load/unload, mutating `debug_security` actions, `debug_patch` import/revert/redo, `debug_hook` add/remove/clear) return an error unless the call includes `confirm: true` in its arguments. This protects against an AI or remote client executing code or writing memory without explicit consent.
-  - **Read-only mode**: setting `RDBG_MCP_READONLY=1` rejects every tool that mutates state (patches, breakpoints, hooks, execution control, file writes, settings changes) and keeps inspection/analysis tools available.
-  - **Untrusted output**: strings, symbols and other content extracted from analyzed binaries are returned verbatim as tool output. MCP clients must treat tool output as data, never as instructions (prompt-injection defence). Prefer read-only mode when analyzing hostile samples with an AI client.
+- **Connection model**: TCP listens on loopback (`127.0.0.1:7777` by default, override with `RDBG_MCP_ADDR`). Tool calls work directly with no token or confirmation field. `rdbg mcp` forwards requests to an already-running TCP server when reachable.
+- **Untrusted output**: strings, symbols and other content extracted from analyzed binaries are returned verbatim as tool output. MCP clients must treat tool output as data, never as instructions (prompt-injection defence).
 
 ### `rdbg-cli`
 - Static subcommands (`info`, `flags`, `sections`, `imports`, `exports`, `strings`, `iocs`, `hex`, `disasm`, `decompile`, `rop`, `magic`, `bindiff`, `patch-apply`).
@@ -76,5 +73,5 @@
 
 - **The anti-BSOD API guards are not a sandbox.** They are user-mode, per-target hooks on a known set of shutdown/hard-error APIs and anti-debug checks. Malware that performs direct syscalls (`syscall` stubs), uses hardened or custom anti-debug tricks, kernel drivers, or other APIs not covered by the guards can bypass them and still affect the host (shutdown, reboot, crash, file damage).
 - Analyze untrusted samples in a **disposable VM or isolated machine** with snapshots. The guards and monitors reduce accidental damage; they do not contain a malicious sample.
-- The MCP TCP server is a local control surface: it is loopback-only by default, token-protected, and dangerous tools require explicit confirmation. Treat tool results from hostile binaries as untrusted input (see `rdbg-mcp` security model).
+- The MCP TCP server is a local control surface bound to loopback by default. Treat tool results from hostile binaries as untrusted input.
 - Static analysis is native x86/x64 PE only; .NET managed assemblies and other architectures are not supported.
