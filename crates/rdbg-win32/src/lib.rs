@@ -14,6 +14,7 @@ pub mod session;
 pub mod symbol_server;
 pub mod trace;
 pub mod tracers;
+pub mod unpack;
 pub mod unwind;
 
 pub use breakpoints::BreakpointManager;
@@ -39,9 +40,13 @@ pub use monitors::{
 };
 pub use api_trace::{
     api_calls_to_csv, api_calls_to_json, decode_return_status, filter_api_call_indices,
-    format_api_call_detail, format_api_call_line, format_api_calls, format_filtered_api_calls,
-    ApiArgument, ApiCall,
-    ApiExportFormat,
+    format_api_call_args_compact, format_api_call_detail, format_api_call_line, format_api_calls,
+    format_filtered_api_calls, ApiArgument, ApiCall, ApiExportFormat,
+};
+pub use unpack::{
+    format_rebuilt_image, format_unpack_event, format_unpack_events, format_unpack_report,
+    write_dump, DetectedImage, ImportSlot, OepCandidate, RebuiltImage, UnpackAssistant, UnpackEvent,
+    UnpackEventKind,
 };
 pub use session::{
     CallstackFrame, DebugSession, FollowedProcess, ProcessNode, TlsCallbackInfo, WatchEntry,

@@ -21,7 +21,7 @@ use rdbg_win32::console::{
     format_memory_map_summary, format_modules, format_process_tree,
     format_stack_rows, format_threads, format_tls_callbacks, import_live_patch_file,
     process_action, redo_live_patches, revert_guards, revert_live_patches, seh_candidates,
-    tls_action, trace_action, watch_action,
+    tls_action, trace_action, unpack_action, watch_action,
 };
 use rdbg_win32::{
     apply_reversible_threat_patch, build_sslkeylogfile_env, inspect_input_state,

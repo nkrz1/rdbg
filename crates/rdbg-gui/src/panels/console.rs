@@ -24,6 +24,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         settings::run_shortcuts_command(state, head, rest);
         return;
     }
+    if matches!(head, "project" | "proj") {
+        run_project_command(state, rest);
+        return;
+    }
     if state.mode == GuiMode::Static && is_runtime_console_cmd(head) {
         push_log(state, format!("{head}: runtime only"));
         return;
@@ -420,6 +424,38 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
     }
 }
 
+pub(crate) fn run_project_command(state: &mut GuiState, rest: &str) {
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    let verb = parts.first().copied().unwrap_or("summary").to_ascii_lowercase();
+    let mut payload = serde_json::json!({ "action": verb });
+    let tail = parts.get(1..).map(|p| p.join(" ")).unwrap_or_default();
+    match verb.as_str() {
+        "save" | "export" | "load" | "import" | "history" => {
+            if !tail.is_empty() {
+                payload["path"] = serde_json::json!(tail);
+            }
+        }
+        "compare" | "diff" => {
+            if let Some(a) = parts.get(1) {
+                payload["path"] = serde_json::json!(a);
+            }
+            if parts.len() > 2 {
+                payload["other"] = serde_json::json!(parts[2..].join(" "));
+            }
+        }
+        "autosave" => {
+            if let Some(mode) = parts.get(1) {
+                payload["mode"] = serde_json::json!(mode);
+            }
+        }
+        _ => {}
+    }
+    let (is_err, text) = run_mcp_call(state, "debug_project", &payload);
+    for line in text.lines().take(120) {
+        push_log(state, if is_err { format!("project: {line}") } else { line.to_string() });
+    }
+}
+
 pub(crate) fn log_stop_result(state: &mut GuiState, result: rdbg_core::Result<rdbg_core::StopReason>) -> bool {
     let exited = matches!(&result, Ok(rdbg_core::StopReason::ProcessExit(_)));
     push_log(state, format!("{result:?}"));
@@ -502,6 +538,7 @@ pub(crate) fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Watch => "btab.watch",
         BottomTab::Bookmarks => "btab.bookmarks",
         BottomTab::ApiCalls => "btab.apicalls",
+        BottomTab::Unpack => "btab.unpack",
         BottomTab::Coverage => "btab.coverage",
         BottomTab::Trace => "btab.trace",
         BottomTab::Maps => "btab.maps",

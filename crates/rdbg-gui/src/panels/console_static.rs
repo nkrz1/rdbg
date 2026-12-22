@@ -929,6 +929,20 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                 Err(e) => push_log(state, e),
             }
         }
+        "unpack" => {
+            let mcp = mcp_arc(state);
+            let mut guard = lock_mcp(&mcp);
+            let Some(sess) = guard.session.as_mut() else {
+                push_log(state, "(no active debug session)".into());
+                return true;
+            };
+            let raw = parts[1..].join(" ");
+            let action = (!raw.is_empty()).then_some(raw.as_str());
+            match unpack_action(sess, action) {
+                Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                Err(e) => push_log(state, e),
+            }
+        }
         "bindiff" => {
             let (path_a, path_b) = if parts.len() >= 3 {
                 (parts[1].to_string(), parts[2].to_string())
@@ -1146,9 +1160,10 @@ pub(crate) fn execute_console_static(state: &mut GuiState, head: &str, rest: &st
                     "watch [list|add <expr>|remove <i>|clear] | coverage [start|stop|clear] | trace [on|off|clear]",
                     "events [list|clear|<kind>] [text] | diagnostics [same]",
                     "notify <text> | notify push <level> <text> | notify list | notify clear",
-                    "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | hook <addr|module!api> [name]|list|remove|clear | addr <addr|module!api> | bindiff <other_pe>",
+                    "snap [save <name> [addr] [size]|list|diff <name>|remove <name>|clear] | apitrace [on|off|list|clear] | unpack [scan|report|images|oep|dump <base> <path>|imports <base>|rebuild <base> <path>|clear] | hook <addr|module!api> [name]|list|remove|clear | addr <addr|module!api> | bindiff <other_pe>",
                     "font [ui_size mono_size [ui_family mono_family]] | settings [fonts|shortcuts|theme| ...]",
                     "shortcut [list | set <action> <keys> | reset] | bookmark [list|<addr> [color] [text]|remove <addr>|clear]",
+                    "project [save [path]|export [path]|load <path>|import <path>|summary|compare <a> [b]|history [path]|autosave on|off|status]",
                     "calc <expr> (hex/dec/bin/oct)",
                     "patch [list|import <file>|export <file>|revert [index]|redo [index]] | guards | guards-revert",
                     "label [addr [text]] | comment [addr [text]]",

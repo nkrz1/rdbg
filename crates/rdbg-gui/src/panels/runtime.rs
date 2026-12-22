@@ -1118,6 +1118,7 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
             (BottomTab::Watch, "Watch"),
             (BottomTab::Bookmarks, "Bookmarks"),
             (BottomTab::ApiCalls, "API Calls"),
+            (BottomTab::Unpack, "Unpack"),
             (BottomTab::Coverage, "Coverage"),
             (BottomTab::Trace, "Trace"),
             (BottomTab::Maps, "Maps"),
@@ -1668,8 +1669,8 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         .spacing([12.0, 2.0])
                         .show(ui, |ui| {
                             for header in [
-                                "#", "ID", "TID", "Module", "API", "Address", "Caller", "Return",
-                                "Status", "Time",
+                                "#", "ID", "TID", "Module", "API", "Args", "Address", "Caller",
+                                "Return", "Status", "Time",
                             ] {
                                 ui.label(egui::RichText::new(header).strong().small());
                             }
@@ -1708,6 +1709,12 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                                         .monospace()
                                         .strong()
                                         .color(egui::Color32::from_rgb(130, 190, 240)),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        rdbg_win32::format_api_call_args_compact(call),
+                                    )
+                                    .monospace(),
                                 );
                                 ui.label(format!("0x{:x}", call.address));
                                 ui.label(format!("0x{:x}", call.caller));
@@ -1795,6 +1802,137 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         }
                     });
             }
+        }
+        BottomTab::Unpack => {
+            let (events, images, oeps) = {
+                let mcp = mcp_arc(state);
+                let guard = lock_mcp(&mcp);
+                guard
+                    .session
+                    .as_ref()
+                    .map(|sess| {
+                        (
+                            sess.unpack.events().to_vec(),
+                            sess.unpack.images().len(),
+                            sess.unpack.oep_candidates().to_vec(),
+                        )
+                    })
+                    .unwrap_or_default()
+            };
+            let mut api_action: Option<String> = None;
+            let mut messages: Vec<String> = Vec::new();
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Scan").clicked() {
+                    api_action = Some(String::from("scan"));
+                }
+                if ui.button("Clear").clicked() {
+                    api_action = Some(String::from("clear"));
+                }
+                ui.label(format!(
+                    "{} event(s), {} image(s), {} OEP",
+                    events.len(),
+                    images,
+                    oeps.len()
+                ));
+                ui.label("Path:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.unpack_path)
+                        .desired_width(180.0)
+                        .hint_text("dump path"),
+                );
+                ui.label("Base:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.unpack_base)
+                        .desired_width(110.0)
+                        .hint_text("0x... (auto)"),
+                );
+                if ui.button("Dump").clicked() {
+                    if !state.unpack_path.trim().is_empty() {
+                        let base = state.unpack_base.trim().to_string();
+                        api_action = Some(if base.is_empty() {
+                            String::from("dump")
+                        } else {
+                            format!("dump {base} {}", state.unpack_path.trim())
+                        });
+                    }
+                }
+                if ui.button("Rebuild PE").clicked() {
+                    if !state.unpack_path.trim().is_empty() {
+                        let base = state.unpack_base.trim().to_string();
+                        api_action = Some(if base.is_empty() {
+                            String::from("rebuild")
+                        } else {
+                            format!("rebuild {base} {}", state.unpack_path.trim())
+                        });
+                    }
+                }
+            });
+            if let Some(action) = api_action {
+                let action = if matches!(action.as_str(), "dump" | "rebuild") {
+                    let mcp = mcp_arc(state);
+                    let base = {
+                        let guard = lock_mcp(&mcp);
+                        guard
+                            .session
+                            .as_ref()
+                            .and_then(|sess| sess.unpack.images().first().map(|img| img.base))
+                    };
+                    match base {
+                        Some(base) => format!("{action} 0x{base:x} {}", state.unpack_path.trim()),
+                        None => String::from("scan"),
+                    }
+                } else {
+                    action
+                };
+                let mcp = mcp_arc(state);
+                let mut guard = lock_mcp(&mcp);
+                match guard.session.as_mut() {
+                    Some(sess) => match unpack_action(sess, Some(action.as_str())) {
+                        Ok(lines) => messages.extend(lines),
+                        Err(e) => messages.push(e),
+                    },
+                    None => messages.push(String::from("unpack: no active debug session")),
+                }
+            }
+            for line in messages {
+                push_log(state, line);
+            }
+            egui::ScrollArea::both()
+                .id_salt("unpack_events_table")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("unpack_events_grid")
+                        .striped(true)
+                        .spacing([12.0, 2.0])
+                        .show(ui, |ui| {
+                            for header in ["#", "Kind", "Address", "Risk", "Conf", "Module", "Detail", "Evidence"] {
+                                ui.label(egui::RichText::new(header).strong().small());
+                            }
+                            ui.end_row();
+                            if events.is_empty() {
+                                ui.label(egui::RichText::new("(no unpacking events; click Scan)").monospace());
+                                ui.end_row();
+                            }
+                            for ev in &events {
+                                let color = if ev.kind.risk() == "high" {
+                                    theme::red()
+                                } else if ev.kind.risk() == "medium" {
+                                    theme::orange()
+                                } else {
+                                    theme::blue()
+                                };
+                                ui.label(egui::RichText::new(ev.id.to_string()).monospace());
+                                ui.label(egui::RichText::new(ev.kind.label()).monospace().strong().color(color));
+                                ui.label(egui::RichText::new(format!("0x{:x}", ev.address)).monospace());
+                                ui.label(egui::RichText::new(ev.kind.risk()).monospace());
+                                ui.label(egui::RichText::new(format!("{} ({})", ev.confidence, ev.confidence_label())).monospace());
+                                ui.label(egui::RichText::new(ev.module.as_deref().unwrap_or("-")).monospace());
+                                ui.label(egui::RichText::new(&ev.detail).monospace());
+                                ui.label(egui::RichText::new(ev.evidence.join("; ")).monospace().small());
+                                ui.end_row();
+                            }
+                        });
+                });
         }
         BottomTab::Coverage => {
             let started = std::time::Instant::now();

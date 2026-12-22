@@ -1271,6 +1271,18 @@ pub fn api_calls_to_json(calls: &[ApiCall]) -> String {
     out
 }
 
+/// One-line argument summary for the API Calls table.
+pub fn format_api_call_args_compact(call: &ApiCall) -> String {
+    call.decoded_args
+        .iter()
+        .map(|arg| {
+            let decoded = arg.decoded.replace(['\r', '\n'], " ");
+            format!("{}={}", arg.name, decoded)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

@@ -32,7 +32,7 @@ Useful options: `--open <file>`, `--tab <name>`, `--settings [--settings-tab <ev
 | Binary Diff | Compare two PEs: added, removed and modified functions. |
 | Security | Anti-BSOD guards, injection monitor, memory threats, MessageBox tracer, input/focus state. |
 
-Bottom panels: Breakpoints, Patches, Watch, Bookmarks, API Calls, Coverage, Trace, Maps, Modules, Symbols, Threads, History, Diagnostics, MCP, Console. A center view can also be docked on any side.
+Bottom panels: Breakpoints, Patches, Watch, Bookmarks, API Calls, Unpack, Coverage, Trace, Maps, Modules, Symbols, Threads, History, Diagnostics, MCP, Console. A center view can also be docked on any side.
 
 ## 3. Interface tools
 
@@ -157,7 +157,9 @@ Console commands also work in the `rdbg debug <exe>` REPL.
 | `events` / `diagnostics [list\|clear\|<kind>] [text]` | Debug event log. |
 | `notify <text>`, `notify push <level> <text>`, `notify list\|clear` | GUI notifications. |
 | `snapshot` / `snap [save <name> [addr] [size]\|list\|diff <name>\|remove <name>\|clear]` | Memory snapshots and diff. |
-| `apitrace` / `api [on\|off\|clear\|list [filter]\|detail <id>\|export json\|csv [path]\|json\|csv]` | Trace imported API calls: origin DLL, call/caller address, thread, decoded arguments, return value, status, duration, call stack; filter (`api=`, `dll=`, `tid=`, `arg=`, `status=`, text) and export JSON/CSV. |
+| `apitrace` / `api [on\|off\|clear\|list [filter]\|detail <id>\|export json\|csv [path]\|json\|csv]` | Trace imported API calls: origin DLL, call/caller address, thread, decoded arguments (compact `Args` column in the table and full detail below), return value, status, duration, call stack; filter (`api=`, `dll=`, `tid=`, `arg=`, `status=`, text) and export JSON/CSV. |
+| `unpack [scan\|report\|events\|images\|oep\|dump <base> <path>\|imports <base>\|rebuild <base> <path>\|clear]` | Unpacking assistant: detects new executable regions, protection changes, writes followed by execution, control transfers to fresh code, in-memory PE images, OEP candidates; dumps mapped image, reconstructs IAT imports and rebuilds a PE when possible. |
+| `project [save [path]\|export [path]\|load <path>\|import <path>\|summary\|compare <a> [b]\|history [path]\|autosave on\|off\|status]` | `.rdbgproj` project files: metadata, binary hash, architecture, symbols, types, annotations, bookmarks, breakpoints, patches, analysis, snapshots, history; autosave after mutating MCP tools. |
 | `label [addr [text]]` / `comment [addr [text]]` | Persistent per-target labels and comments. |
 | `bookmark` / `bm [list\|<addr> [color] [text]\|remove <addr>\|clear]` | Persistent colored bookmarks. |
 | `threats [list\|apply <addr> <hex>\|revert [i]]` | Memory threats and reversible patches. |
@@ -261,6 +263,8 @@ The MCP server is embedded in the GUI and CLI (`rdbg mcp`, `rdbg mcp-tcp`, `rdbg
 | `debug_trace` | `action` | enable, disable, clear, list. |
 | `debug_api` | `action`, `filter`, `id`, `format`, `path` | API tracing: on, off, clear, list [filter], detail <id>, export json/csv [path], json, csv. |
 | `debug_hook` | `action`, `target`, `name` | add, remove, list, clear, resolve. |
+| `debug_unpack` | `action`, `base`, `path` | Unpacking assistant: scan, report, events, images, oep, dump, imports, rebuild, clear. |
+| `debug_project` | `action`, `path`, `other`, `mode`, `autosave` | `.rdbgproj`: save, export, load, import, summary, compare, history, autosave. |
 | `debug_events` | `action`, `kind`, `query`, `limit` | Diagnostic log: list, clear. |
 | `debug_notify` | `action`, `message`, `level` | Notifications: push, list, clear. |
 

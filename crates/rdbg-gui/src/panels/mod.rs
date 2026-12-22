@@ -24,8 +24,7 @@ use rdbg_win32::console::{
     format_memory_map_summary, format_modules, format_stack_rows, format_threads,
     import_live_patch_file, redo_live_patches, remove_breakpoints, resolve_breakpoint_ids,
     revert_guards, revert_live_patches, seh_candidates, set_breakpoints_condition,
-    set_breakpoints_enabled,
-    trace_action, watch_action,
+    set_breakpoints_enabled, trace_action, unpack_action, watch_action,
 };
 use rdbg_win32::{
     apply_anti_bsod_guards, format_guard_report_lines, inspect_input_state,

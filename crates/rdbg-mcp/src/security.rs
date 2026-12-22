@@ -116,6 +116,11 @@ pub fn is_mutating(tool: &str, args: &Value) -> bool {
         "debug_watch" => action != "list",
         "debug_snapshot" => !matches!(action.as_str(), "list" | "diff"),
         "debug_hook" => action.is_empty() || matches!(action.as_str(), "add" | "remove" | "clear"),
+        "debug_unpack" => matches!(action.as_str(), "dump" | "rebuild" | "clear"),
+        "debug_project" => !matches!(
+            action.as_str(),
+            "summary" | "status" | "show" | "compare" | "diff" | "history" | ""
+        ),
         _ => false,
     }
 }

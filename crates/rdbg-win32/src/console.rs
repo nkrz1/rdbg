@@ -564,6 +564,121 @@ pub fn api_trace_action(
     }
 }
 
+pub fn unpack_action(
+    sess: &mut DebugSession,
+    action: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
+    let raw = action.unwrap_or("scan").trim();
+    let mut parts = raw.split_whitespace();
+    let verb = parts.next().unwrap_or("scan").to_ascii_lowercase();
+    let parse_base = |token: Option<&str>| -> std::result::Result<Address, String> {
+        let token = token.ok_or("usage: unpack <dump|imports|rebuild> <base> [path]")?;
+        let hex = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token);
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid base address: {token}"))
+    };
+    match verb.as_str() {
+        "scan" | "observe" | "run" => {
+            sess.unpack_observe();
+            Ok(crate::unpack::format_unpack_report(&sess.unpack))
+        }
+        "report" | "list" | "events" => {
+            Ok(crate::unpack::format_unpack_report(&sess.unpack))
+        }
+        "clear" => {
+            sess.unpack.clear();
+            Ok(vec![String::from("unpack assistant cleared")])
+        }
+        "images" => {
+            let mut lines = vec![format!("{} manual PE image(s)", sess.unpack.images().len())];
+            for image in sess.unpack.images() {
+                lines.push(format!(
+                    "0x{:x} size=0x{:x} sections={} entry_rva=0x{:x}",
+                    image.base,
+                    image.pe.info.size_of_image,
+                    image.pe.sections.len(),
+                    image.pe.info.entry_point_rva
+                ));
+            }
+            if sess.unpack.images().is_empty() {
+                lines.push(String::from("(no manual PE image detected; run 'unpack scan')"));
+            }
+            Ok(lines)
+        }
+        "oep" => {
+            let mut lines: Vec<String> = sess
+                .unpack
+                .oep_candidates()
+                .iter()
+                .map(|oep| {
+                    format!(
+                        "OEP 0x{:x} image=0x{:x} rva=0x{:x} section={} confidence={} reason={}",
+                        oep.address, oep.image_base, oep.rva, oep.section, oep.confidence, oep.reason
+                    )
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push(String::from("(no OEP candidate; run 'unpack scan')"));
+            }
+            Ok(lines)
+        }
+        "dump" | "imports" | "rebuild" => {
+            let base = parse_base(parts.next())?;
+            if sess.unpack.image_at(base).is_none() {
+                sess.unpack_observe();
+            }
+            let image = sess
+                .unpack
+                .image_at(base)
+                .cloned()
+                .ok_or_else(|| format!("no detected PE image at 0x{base:x} (run 'unpack scan')"))?;
+            if verb == "dump" {
+                let path = parts.collect::<Vec<_>>().join(" ");
+                let path = path.trim_matches('"');
+                if path.is_empty() {
+                    return Err(String::from("usage: unpack dump <base> <path>"));
+                }
+                let memory = sess.memory();
+                let bytes = sess
+                    .unpack
+                    .dump_image(&image, &memory)
+                    .map_err(|e| e.to_string())?;
+                crate::unpack::write_dump(std::path::Path::new(path), &bytes)?;
+                return Ok(vec![format!(
+                    "dumped 0x{base:x} image ({} bytes) to {path}",
+                    bytes.len()
+                )]);
+            }
+            let memory = sess.memory();
+            let rebuilt = sess
+                .unpack
+                .rebuild_image(&image, &memory, &sess.modules)
+                .map_err(|e| e.to_string())?;
+            let mut lines = crate::unpack::format_rebuilt_image(&rebuilt);
+            if verb == "rebuild" {
+                let path = parts.collect::<Vec<_>>().join(" ");
+                let path = path.trim_matches('"');
+                if path.is_empty() {
+                    return Err(String::from("usage: unpack rebuild <base> <path>"));
+                }
+                let (bytes, kind) = match &rebuilt.rebuilt {
+                    Some(bytes) => (bytes.as_slice(), "rebuilt PE"),
+                    None => (rebuilt.dump.as_slice(), "memory dump"),
+                };
+                crate::unpack::write_dump(std::path::Path::new(path), bytes)?;
+                lines.push(format!(
+                    "wrote {kind} ({} bytes) to {path}",
+                    bytes.len()
+                ));
+            }
+            Ok(lines)
+        }
+        other => Err(format!("unknown unpack action: {other}")),
+    }
+}
+
 pub fn snapshot_action(
     sess: &mut DebugSession,
     action: Option<&str>,

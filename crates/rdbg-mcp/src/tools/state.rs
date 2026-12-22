@@ -156,6 +156,9 @@ pub struct McpEngineState {
     pub bookmarks_target: Option<String>,
     pub shortcuts: ShortcutConfig,
     pub shortcuts_revision: u64,
+    pub project: Option<rdbg_core::project::Project>,
+    pub project_path: Option<String>,
+    pub project_autosave: bool,
 }
 
 impl McpEngineState {

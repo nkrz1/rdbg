@@ -3,6 +3,9 @@ use super::*;
 pub fn call_tool(state: &mut McpEngineState, name: &str, args: &Value) -> Value {
     let sequence = state.activity.begin(name, args);
     let outcome = dispatch_tool(state, name, args);
+    if outcome.is_ok() {
+        crate::project::autosave_after_tool(state, name);
+    }
     let (is_error, summary) = match &outcome {
         Ok(text) => (false, summarize_text(text, 160)),
         Err(err) => (true, summarize_text(err, 160)),
@@ -38,9 +41,10 @@ pub(crate) fn dispatch_tool(
         }
         "memory_read" | "memory_write" | "debug_watch" | "debug_coverage" | "debug_trace"
         | "debug_events" | "debug_notify" | "debug_fonts" | "debug_shortcuts" | "debug_snapshot"
-        | "debug_api" | "debug_hook" => {
+        | "debug_api" | "debug_hook" | "debug_unpack" => {
             dispatch_runtime(state, name, args)
         }
+        "debug_project" => crate::project::project_action(state, args),
         _ => Err(format!("unknown tool: {name}")),
     }
 }

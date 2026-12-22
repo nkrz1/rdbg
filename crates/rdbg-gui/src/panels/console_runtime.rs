@@ -63,6 +63,7 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
             | "snap"
             | "apitrace"
             | "api"
+            | "unpack"
             | "hook"
             | "addr"
             | "antidebug"

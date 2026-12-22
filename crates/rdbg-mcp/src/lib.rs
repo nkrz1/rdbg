@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod project;
 pub mod protocol;
 pub mod security;
 pub mod server;
@@ -12,6 +13,7 @@ pub use server::{
     handle_json_line, handle_json_line_with_policy, run_stdio_server, spawn_tcp_server,
     spawn_tcp_server_with_policy,
 };
+pub use project::project_action;
 pub use tools::{
     address_translation, apply_address_translation, call_tool, discover_pe_functions, list_tools,
     pe_static_address, resolve_function_name, diff_pe_files, diff_pe_images, format_bin_diff,

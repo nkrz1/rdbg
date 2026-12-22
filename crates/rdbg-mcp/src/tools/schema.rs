@@ -223,6 +223,16 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "level": { "type": "string" }
             }
         })),
+        tool("debug_project", "Save, load/import, export, compare, inspect, list history or configure autosave for .rdbgproj project files (metadata, hash, arch, symbols, types, annotations, bookmarks, breakpoints, patches, analysis, snapshots, history): save, export, load, import, summary, compare, history, autosave on|off|status", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "path": { "type": "string" },
+                "other": { "type": "string" },
+                "mode": { "type": "string" },
+                "autosave": { "type": "boolean" }
+            }
+        })),
         tool("debug_snapshot", "Save, list, diff or remove memory snapshots: save, list, diff, remove, clear", json!({
             "type": "object",
             "properties": {
@@ -248,6 +258,14 @@ pub fn list_tools() -> Vec<McpToolDef> {
                 "action": { "type": "string" },
                 "target": { "type": "string" },
                 "name": { "type": "string" }
+            }
+        })),
+        tool("debug_unpack", "Unpacking assistant: scan, report, events, images, oep, dump, imports, rebuild, clear. Detects new executable regions, protection changes, writes followed by execution, control transfers to new code, in-memory PE images, OEP and imports", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string" },
+                "base": { "type": "string" },
+                "path": { "type": "string" }
             }
         })),
         tool("debug_fonts", "Get or set GUI font settings (ui_family, mono_family, ui_size 8-32, mono_size 8-32): get, set", json!({
@@ -380,9 +398,11 @@ mod tests {
         "debug_trace",
         "debug_events",
         "debug_notify",
+        "debug_project",
         "debug_snapshot",
         "debug_api",
         "debug_hook",
+        "debug_unpack",
         "debug_fonts",
         "debug_shortcuts",
         "debug_patch",

@@ -189,6 +189,28 @@ pub(crate) fn dispatch_runtime(
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             hook_action(sess, action, target, name).map(|lines| lines.join("\n"))
         }
+        "debug_unpack" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("scan")
+                .trim();
+            let mut full = action.to_string();
+            if let Some(base) = args.get("base").and_then(|v| v.as_str()) {
+                if matches!(action, "dump" | "imports" | "rebuild") && !base.trim().is_empty() {
+                    full.push(' ');
+                    full.push_str(base.trim());
+                }
+            }
+            if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+                if matches!(action, "dump" | "rebuild") && !path.trim().is_empty() {
+                    full.push(' ');
+                    full.push_str(path.trim());
+                }
+            }
+            let sess = state.session.as_mut().ok_or("no active debug session")?;
+            unpack_action(sess, Some(full.as_str())).map(|lines| lines.join("\n"))
+        }
         "debug_notify" => {
             let action = args
                 .get("action")

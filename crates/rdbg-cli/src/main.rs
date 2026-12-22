@@ -33,7 +33,7 @@ use rdbg_win32::console::{
     import_live_patch_file,
     redo_live_patches, remove_breakpoints, resolve_breakpoint_ids, revert_live_patches,
     set_breakpoints_condition,
-    set_breakpoints_enabled, trace_action, watch_action,
+    set_breakpoints_enabled, trace_action, unpack_action, watch_action,
 };
 use rdbg_win32::{
     apply_anti_bsod_guards, apply_reversible_threat_patch, build_sslkeylogfile_env,
@@ -1054,6 +1054,58 @@ fn run_live_console(exe_path: &str, enable_tls: bool) {
                     Err(e) => println!("{e}"),
                 }
             }
+            "unpack" => {
+                let raw = parts[1..].join(" ");
+                let action = (!raw.is_empty()).then_some(raw.as_str());
+                match unpack_action(&mut session, action) {
+                    Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                    Err(e) => println!("{e}"),
+                }
+            }
+            "project" | "proj" => {
+                let verb = parts.get(1).copied().unwrap_or("summary").to_ascii_lowercase();
+                let mut payload = serde_json::json!({ "action": verb });
+                let tail = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                match verb.as_str() {
+                    "save" | "export" | "load" | "import" | "history" => {
+                        if !tail.is_empty() {
+                            payload["path"] = serde_json::json!(tail);
+                        }
+                    }
+                    "compare" | "diff" => {
+                        if let Some(a) = parts.get(2) {
+                            payload["path"] = serde_json::json!(a);
+                        }
+                        if parts.len() > 3 {
+                            payload["other"] = serde_json::json!(parts[3..].join(" "));
+                        }
+                    }
+                    "autosave" => {
+                        if let Some(mode) = parts.get(2) {
+                            payload["mode"] = serde_json::json!(mode);
+                        }
+                    }
+                    _ => {}
+                }
+                let mut guard = mcp_state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.session = Some(session);
+                let value = rdbg_mcp::call_tool(&mut guard, "debug_project", &payload);
+                session = match guard.session.take() {
+                    Some(s) => s,
+                    None => {
+                        println!("(session closed)");
+                        break;
+                    }
+                };
+                let is_error = value["isError"].as_bool().unwrap_or(false);
+                let text = value["content"][0]["text"].as_str().unwrap_or("");
+                for line in text.lines().take(120) {
+                    println!("{line}");
+                }
+                if is_error {
+                    println!("project {verb}: error");
+                }
+            }
             "hook" => match hook_parts(&mut session, &parts[1..]) {
                 Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
                 Err(e) => println!("{e}"),
@@ -1522,6 +1574,8 @@ fn console_help_lines() -> Vec<&'static str> {
         "Modules:   loadlib <dll_path>, freelib <module>",
         "Breakpoints: bp <addr|module!api>, bph <addr|module!api> [slot] [size], bpm <addr|module!api> [size], bl, bc [id|addr], bd <id|addr>, be <id|addr>",
         "Hooks:     hook <addr|module!api> [name] | hook list | hook remove <addr|module!api|name> | hook clear, addr <addr|module!api>",
+        "Unpack:    unpack [scan|report|events|images|oep|dump <base> <path>|imports <base>|rebuild <base> <path>|clear]",
+        "Project:   project [save [path]|export [path]|load <path>|import <path>|summary|compare <a> [b]|history [path]|autosave on|off|status]",
         "Patches:   patch [list|import <file>|export <file>|revert [index]|redo [index]]",
         "Notes:     label [addr [text]] | comment [addr [text]] | bookmark [list|<addr> [color] [text]|remove <addr>|clear] | setrip 0xADDR",
         "Shortcuts: shortcut [list | set <action> <keys> | reset] | font [ui mono [ui_family mono_family]]",

@@ -30,6 +30,7 @@ use crate::guards::resolve_module_export;
 use crate::memory::ProcessMemory;
 use crate::memory_map::{build_memory_map, MemoryMapRow, MemorySection};
 use crate::trace::{diff_windows, CoverageTracker, MemoryChange, MemoryWrite, ReverseHistory, TraceRecorder};
+use crate::unpack::{UnpackAssistant, UnpackEvent};
 use crate::unwind::{module_seh_handlers_for_pc, unwind_frame, SehHandler};
 use rdbg_pe::{PeImage, PeRuntimeFunction};
 
@@ -277,6 +278,8 @@ pub struct DebugSession {
     pub coverage: CoverageTracker,
     pub watches: Vec<String>,
     pub snapshots: Vec<MemorySnapshot>,
+    pub unpack: UnpackAssistant,
+    unpack_last_pc: Option<Address>,
     pub api_calls: Vec<ApiCall>,
     pub api_trace_enabled: bool,
     api_hooks: Vec<ApiHook>,
@@ -303,6 +306,7 @@ impl DebugSession {
         let mut session = Self::new_with_handle(pid, tid, process, Some(exe_path.to_string()), args);
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
+        let _ = session.unpack_observe();
         session.install_api_guards();
         if session.break_on_tls_callbacks {
             let _ = session.install_tls_breakpoints();
@@ -316,6 +320,7 @@ impl DebugSession {
         let mut session = Self::new_with_handle(pid, 0, process, None, "");
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
+        let _ = session.unpack_observe();
         session.install_api_guards();
         Ok(session)
     }
@@ -373,6 +378,8 @@ impl DebugSession {
             coverage: CoverageTracker::default(),
             watches: Vec::new(),
             snapshots: Vec::new(),
+            unpack: UnpackAssistant::new(),
+            unpack_last_pc: None,
             api_calls: Vec::new(),
             api_trace_enabled: false,
             api_hooks: Vec::new(),
@@ -542,6 +549,13 @@ impl DebugSession {
             self.module_sections
                 .insert(path, build_module_sections(&pe, base));
         }
+    }
+
+    /// Observes the current map and memory with the unpacking assistant.
+    pub fn unpack_observe(&mut self) -> Vec<UnpackEvent> {
+        let rows = self.memory_map();
+        let memory = self.memory();
+        self.unpack.observe(&rows, &self.modules, &memory)
     }
 
     pub fn memory_map(&self) -> Vec<MemoryMapRow> {
@@ -2128,6 +2142,8 @@ impl DebugSession {
         self.trace = TraceRecorder::default();
         self.history.clear();
         self.checkpoints.clear();
+        self.unpack.clear();
+        self.unpack_last_pc = None;
         let (process, thread, pid, tid) = ffi::create_debug_process(&exe, &args, None)?;
         ffi::close_handle(thread);
         self.process = process;
@@ -2178,6 +2194,7 @@ impl DebugSession {
         self.protected_handles.clear();
         self.stepping = false;
         self.refresh_state()?;
+        let _ = self.unpack_observe();
         self.install_api_guards();
         if self.break_on_tls_callbacks {
             let _ = self.install_tls_breakpoints();
@@ -2562,6 +2579,14 @@ impl DebugSession {
             StopReason::SingleStep | StopReason::ProcessExit(_) => String::new(),
         };
         let address = self.registers().ok().map(|r| r.rip);
+        if let Some(to) = address {
+            if let Some(from) = self.unpack_last_pc {
+                let rows = self.memory_map();
+                self.unpack
+                    .record_control_transfer(from, to, &rows, &self.modules);
+            }
+            self.unpack_last_pc = Some(to);
+        }
         self.events.record(
             self.pid,
             self.active_tid,

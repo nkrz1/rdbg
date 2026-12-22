@@ -588,6 +588,46 @@ impl<'a> HeadlessRunner<'a> {
                 }
                 self.call_and_push("debug_api", payload);
             }
+            "project" | "proj" => {
+                let verb = parts.first().copied().unwrap_or("summary");
+                let lower = verb.to_ascii_lowercase();
+                let mut payload = json!({ "action": lower });
+                match lower.as_str() {
+                    "save" | "export" | "load" | "import" | "history" => {
+                        if parts.len() > 1 {
+                            payload["path"] = json!(parts[1..].join(" "));
+                        }
+                    }
+                    "compare" | "diff" => {
+                        if let Some(a) = parts.get(1) {
+                            payload["path"] = json!(a);
+                        }
+                        if parts.len() > 2 {
+                            payload["other"] = json!(parts[2..].join(" "));
+                        }
+                    }
+                    "autosave" => {
+                        if let Some(mode) = parts.get(1) {
+                            payload["mode"] = json!(mode);
+                        }
+                    }
+                    _ => {}
+                }
+                self.call_and_push("debug_project", payload);
+            }
+            "unpack" => {
+                let verb = parts.first().copied().unwrap_or("scan");
+                let mut payload = json!({ "action": verb });
+                if matches!(verb, "dump" | "imports" | "rebuild") {
+                    if let Some(base) = parts.get(1) {
+                        payload["base"] = json!(base);
+                    }
+                }
+                if matches!(verb, "dump" | "rebuild") && parts.len() > 2 {
+                    payload["path"] = json!(parts[2..].join(" "));
+                }
+                self.call_and_push("debug_unpack", payload);
+            }
             "hook" => {
                 let (action, target, name) = parse_hook_args(&parts);
                 let mut payload = json!({ "action": action });
