@@ -2,8 +2,8 @@ use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-    OPENFILENAMEW,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
 fn encode_wide(text: &str) -> Vec<u16> {
@@ -39,6 +39,35 @@ pub fn open_file_dialog(title: &str, filter_label: &str, filter_pattern: &str) -
     ofn.lpstrTitle = title_w.as_ptr();
     ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     let selected = unsafe { GetOpenFileNameW(&mut ofn) } != 0;
+    if com >= 0 {
+        unsafe { CoUninitialize() };
+    }
+    if !selected {
+        return None;
+    }
+    let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..len]).ok()
+}
+
+pub fn save_file_dialog(title: &str, filter_label: &str, filter_pattern: &str) -> Option<String> {
+    let title_w = encode_wide(title);
+    let filter_w = encode_filter(filter_label, filter_pattern);
+    let mut buffer = vec![0u16; 4096];
+    let com = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = std::ptr::null_mut();
+    ofn.lpstrFilter = filter_w.as_ptr();
+    ofn.lpstrFile = buffer.as_mut_ptr();
+    ofn.nMaxFile = buffer.len() as u32;
+    ofn.lpstrTitle = title_w.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let selected = unsafe { GetSaveFileNameW(&mut ofn) } != 0;
     if com >= 0 {
         unsafe { CoUninitialize() };
     }

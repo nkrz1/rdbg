@@ -15,9 +15,18 @@ pub(crate) fn hex_view_region(source: &dyn MemorySource, addr: Address) -> (Addr
 pub(crate) fn render_bindiff_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     ui.horizontal(|ui| {
         ui.label("Other PE:");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.bindiff_path)
-                .hint_text("path of the PE to compare with the current target"),
+        render_path_input(
+            ui,
+            &mut state.bindiff_path,
+            &mut state.path_edit,
+            "bindiff",
+            "Browse for PE...",
+            "Click to browse for a PE file to compare",
+            "Select PE file to compare",
+            "Executable",
+            "*.exe;*.dll",
+            320.0,
+            false,
         );
         if ui.button("Compare").clicked() {
             let other = state.bindiff_path.trim().to_string();

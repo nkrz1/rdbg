@@ -22,7 +22,7 @@ pub use commands::{
     parse_coverage_action, parse_patch_action, parse_trace_action, CoverageAction, PatchAction,
     TraceAction,
 };
-pub use dialog::open_file_dialog;
+pub use dialog::{open_file_dialog, save_file_dialog};
 pub use expr::{eval_condition, eval_expression};
 pub use ffi::enable_debug_privilege;
 pub use guards::{

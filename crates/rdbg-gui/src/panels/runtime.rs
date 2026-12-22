@@ -1835,10 +1835,18 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     oeps.len()
                 ));
                 ui.label("Path:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.unpack_path)
-                        .desired_width(180.0)
-                        .hint_text("dump path"),
+                render_path_input(
+                    ui,
+                    &mut state.unpack_path,
+                    &mut state.path_edit,
+                    "unpack",
+                    "dump path",
+                    "Click to choose the dump output path",
+                    "Dump output path",
+                    "Binary",
+                    "*.bin;*.exe",
+                    180.0,
+                    true,
                 );
                 ui.label("Base:");
                 ui.add(
@@ -2168,10 +2176,18 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                         .desired_width(220.0),
                 );
                 ui.separator();
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.module_load_input)
-                        .hint_text("DLL path to load (e.g. C:\\Windows\\System32\\winver.exe)")
-                        .desired_width(360.0),
+                render_path_input(
+                    ui,
+                    &mut state.module_load_input,
+                    &mut state.path_edit,
+                    "module",
+                    "Browse for DLL...",
+                    "Click to browse for a DLL or PE to load",
+                    "Select module to load",
+                    "Module",
+                    "*.dll;*.exe",
+                    360.0,
+                    false,
                 );
                 if ui.button("Load module").clicked()
                     && !state.module_load_input.trim().is_empty()
