@@ -316,9 +316,9 @@ fn create_process_spoofed_parent(
 ) -> Option<PROCESS_INFORMATION> {
     // The debug port comes from the creating process (rdbg), while the process
     // parent comes from the specified parent handle. Console targets need their
-    // own console because the spoofed parent (Explorer) has none.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let launch_flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    // own visible console because the spoofed parent (Explorer) has none.
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let launch_flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_CONSOLE;
     let parent = unsafe { OpenProcess(PROCESS_CREATE_PROCESS, FALSE, parent_pid) };
     if parent.is_null() {
         return None;
