@@ -40,12 +40,20 @@ use windows_sys::Win32::Security::{
     TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, CreateRemoteThread, GetCurrentProcess, GetExitCodeThread, OpenProcess,
-    OpenProcessToken, OpenThread, ResumeThread, SuspendThread, TerminateProcess, TerminateThread,
-    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DEBUG_ONLY_THIS_PROCESS, LPTHREAD_START_ROUTINE,
-    PROCESS_ALL_ACCESS, PROCESS_INFORMATION, STARTUPINFOW, THREAD_ALL_ACCESS,
+    CreateProcessW, CreateRemoteThread, DeleteProcThreadAttributeList, GetCurrentProcess,
+    GetExitCodeThread, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    OpenThread, ResumeThread, SuspendThread, TerminateProcess, TerminateThread,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+    DEBUG_ONLY_THIS_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
+    LPTHREAD_START_ROUTINE,
+    PROCESS_ALL_ACCESS, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, THREAD_ALL_ACCESS,
     THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_TERMINATE,
 };
+
+// PROCESS_CREATE_PROCESS is the minimal right needed to use a process as a
+// PROC_THREAD_ATTRIBUTE_PARENT_PROCESS parent.
+const PROCESS_CREATE_PROCESS: u32 = 0x0080;
+const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS: usize = 0x0002_0000;
 
 #[link(name = "dbghelp")]
 extern "system" {
@@ -297,6 +305,81 @@ pub fn open_process(pid: u32) -> Result<HANDLE> {
     Ok(h)
 }
 
+/// Creates the debuggee with an extended startup-info attribute so its real
+/// parent is another process (Explorer by default), not the debugger itself.
+/// Debugging still belongs to rdbg through DEBUG_ONLY_THIS_PROCESS.
+fn create_process_spoofed_parent(
+    cmd_w: &mut [u16],
+    flags: u32,
+    env_ptr: *const core::ffi::c_void,
+    parent_pid: u32,
+) -> Option<PROCESS_INFORMATION> {
+    // The debug port comes from the creating process (rdbg), while the process
+    // parent comes from the specified parent handle. Console targets need their
+    // own console because the spoofed parent (Explorer) has none.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let launch_flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    let parent = unsafe { OpenProcess(PROCESS_CREATE_PROCESS, FALSE, parent_pid) };
+    if parent.is_null() {
+        return None;
+    }
+    let mut size = 0usize;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+    }
+    if size == 0 {
+        close_handle(parent);
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    let list = buffer.as_mut_ptr() as *mut _;
+    let initialized = unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) } != 0;
+    if !initialized {
+        close_handle(parent);
+        return None;
+    }
+    let attribute_ok = unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+            &parent as *const HANDLE as *const _,
+            size_of::<HANDLE>(),
+            null_mut(),
+            null_mut(),
+        )
+    } != 0;
+    let mut created: Option<PROCESS_INFORMATION> = None;
+    if attribute_ok {
+        let mut six: STARTUPINFOEXW = unsafe { zeroed() };
+        six.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        six.lpAttributeList = list;
+        let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+        let ok = unsafe {
+            CreateProcessW(
+                null(),
+                cmd_w.as_mut_ptr(),
+                null(),
+                null(),
+                FALSE,
+                launch_flags,
+                env_ptr,
+                null(),
+                &six.StartupInfo,
+                &mut pi,
+            )
+        };
+        if ok != 0 {
+            created = Some(pi);
+        }
+    }
+    unsafe {
+        DeleteProcThreadAttributeList(list);
+    }
+    close_handle(parent);
+    created
+}
+
 pub fn create_debug_process(
     exe_path: &str,
     args: &str,
@@ -308,10 +391,6 @@ pub fn create_debug_process(
         format!("\"{exe_path}\" {args}")
     };
     let mut cmd_w = to_wide_null(&cmd);
-    let mut si: STARTUPINFOW = unsafe { zeroed() };
-    si.cb = size_of::<STARTUPINFOW>() as u32;
-    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
-
     let mut flags = DEBUG_ONLY_THIS_PROCESS;
     let env_ptr = match env_block {
         Some(block) => {
@@ -321,23 +400,41 @@ pub fn create_debug_process(
         None => null(),
     };
 
-    let ok = unsafe {
-        CreateProcessW(
-            null(),
-            cmd_w.as_mut_ptr(),
-            null(),
-            null(),
-            FALSE,
-            flags,
-            env_ptr,
-            null(),
-            &si,
-            &mut pi,
-        )
+    // Launch under Explorer when available so the debuggee is not a child of
+    // the debugger. Fall back to a normal launch if the attribute cannot apply.
+    let pi = if std::env::var_os("RDBG_NO_SPOOF_PARENT").is_some() {
+        None
+    } else {
+        find_process_id_by_name("explorer.exe").and_then(|parent_pid| {
+            create_process_spoofed_parent(&mut cmd_w, flags, env_ptr, parent_pid)
+        })
     };
-    if ok == 0 {
-        return Err(last_os_error("CreateProcessW"));
-    }
+    let pi = match pi {
+        Some(pi) => pi,
+        None => {
+            let mut si: STARTUPINFOW = unsafe { zeroed() };
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+            let ok = unsafe {
+                CreateProcessW(
+                    null(),
+                    cmd_w.as_mut_ptr(),
+                    null(),
+                    null(),
+                    FALSE,
+                    flags,
+                    env_ptr,
+                    null(),
+                    &si,
+                    &mut pi,
+                )
+            };
+            if ok == 0 {
+                return Err(last_os_error("CreateProcessW"));
+            }
+            pi
+        }
+    };
     Ok((pi.hProcess, pi.hThread, pi.dwProcessId, pi.dwThreadId))
 }
 
