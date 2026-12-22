@@ -2464,7 +2464,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "rdbg-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
  "rdbg-decompiler",
@@ -2477,18 +2477,18 @@ dependencies = [
 
 [[package]]
 name = "rdbg-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rdbg-decompiler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
 ]
 
 [[package]]
 name = "rdbg-disasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iced-x86",
  "rdbg-core",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "rdbg-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
  "rdbg-decompiler",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "rdbg-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "rdbg-core",
@@ -2520,21 +2520,21 @@ dependencies = [
 
 [[package]]
 name = "rdbg-gui-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-gui",
 ]
 
 [[package]]
 name = "rdbg-gui-static"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-gui",
 ]
 
 [[package]]
 name = "rdbg-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
  "rdbg-decompiler",
@@ -2547,18 +2547,18 @@ dependencies = [
 
 [[package]]
 name = "rdbg-pe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
 ]
 
 [[package]]
 name = "rdbg-testbin"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rdbg-win32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rdbg-core",
  "rdbg-disasm",
