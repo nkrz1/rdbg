@@ -15,6 +15,8 @@ pub(crate) fn dispatch_pe(
             ensure_pe_from_args(state, args)?;
             let pe = state.pe.as_ref().ok_or("no PE loaded")?;
             let i = &pe.info;
+            let packed_suspected = pe.sections.iter().any(|s| s.entropy >= 6.8)
+                || (pe.imports.is_empty() && pe.sections.len() <= 2);
             Ok(json!({
                 "arch": format!("{:?}", i.arch),
                 "image_base": format!("0x{:x}", i.image_base),
@@ -22,10 +24,13 @@ pub(crate) fn dispatch_pe(
                 "characteristics": i.characteristics_flags,
                 "dll_characteristics": i.dll_characteristics_flags,
                 "pdb": i.pdb_path,
+                "packed_suspected": packed_suspected,
                 "sections": pe.sections.iter().map(|s| json!({
                     "name": s.name,
                     "va": format!("0x{:x}", s.virtual_address),
                     "vsize": s.virtual_size,
+                    "raw_size": s.raw_size,
+                    "characteristics": format!("0x{:08x}", s.characteristics),
                     "entropy": s.entropy,
                 })).collect::<Vec<_>>()
             })

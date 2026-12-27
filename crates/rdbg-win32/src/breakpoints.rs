@@ -127,23 +127,7 @@ impl BreakpointManager {
             )));
         }
         let mut ctx = ffi::get_thread_context(tid)?;
-        match slot {
-            0 => ctx.Dr0 = address,
-            1 => ctx.Dr1 = address,
-            2 => ctx.Dr2 = address,
-            _ => ctx.Dr3 = address,
-        }
-        let len_bits: u64 = match size {
-            1 => 0b00,
-            2 => 0b01,
-            8 => 0b10,
-            4 => 0b11,
-            _ => 0b00,
-        };
-        ctx.Dr7 |= 1u64 << (slot * 2);
-        let shift = 16 + (slot as u64) * 4;
-        ctx.Dr7 &= !(0b1111u64 << shift);
-        ctx.Dr7 |= len_bits << (shift + 2);
+        Self::configure_hw_slot(&mut ctx, slot, address, size);
         ffi::set_thread_context(tid, &ctx)?;
 
         self.next_id += 1;
@@ -165,7 +149,9 @@ impl BreakpointManager {
     }
 
     pub fn add_memory(&mut self, process: HANDLE, address: Address, size: u64) -> Result<u32> {
-        let old = ffi::protect_memory(process, address, size as usize, PAGE_GUARD | 0x04)?;
+        let current = ffi::query_page_protect(process, address).unwrap_or(0x40);
+        let guard_prot = (current & !PAGE_GUARD) | PAGE_GUARD;
+        let old = ffi::protect_memory(process, address, size as usize, guard_prot)?;
         self.next_id += 1;
         let id = self.next_id;
         self.memory_protections.insert(id, old);
@@ -250,7 +236,11 @@ impl BreakpointManager {
             }
             BreakpointKind::Memory { size } => {
                 if let Some(old) = self.memory_protections.get(&id).copied() {
-                    let prot = if enabled { PAGE_GUARD | 0x04 } else { old };
+                    let prot = if enabled {
+                        (old & !PAGE_GUARD) | PAGE_GUARD
+                    } else {
+                        old
+                    };
                     ffi::protect_memory(process, address, size as usize, prot)?;
                 }
             }
@@ -284,6 +274,73 @@ impl BreakpointManager {
         self.breakpoints
             .values_mut()
             .find(|bp| bp.enabled && bp.address == address)
+    }
+
+    pub fn has_enabled_hardware(&self) -> bool {
+        self.breakpoints
+            .values()
+            .any(|bp| bp.enabled && matches!(bp.kind, BreakpointKind::Hardware { .. }))
+    }
+
+    pub fn apply_hardware_to_thread(&self, tid: u32) -> Result<()> {
+        if !self.has_enabled_hardware() {
+            return Ok(());
+        }
+        let mut ctx = ffi::get_thread_context(tid)?;
+        for bp in self.breakpoints.values() {
+            if !bp.enabled {
+                continue;
+            }
+            if let BreakpointKind::Hardware { slot, size } = bp.kind {
+                Self::configure_hw_slot(&mut ctx, slot, bp.address, size);
+            }
+        }
+        ffi::set_thread_context(tid, &ctx)
+    }
+
+    fn configure_hw_slot(ctx: &mut windows_sys::Win32::System::Diagnostics::Debug::CONTEXT, slot: u8, address: Address, size: u8) {
+        match slot {
+            0 => ctx.Dr0 = address,
+            1 => ctx.Dr1 = address,
+            2 => ctx.Dr2 = address,
+            _ => ctx.Dr3 = address,
+        }
+        let len_bits: u64 = match size {
+            1 => 0b00,
+            2 => 0b01,
+            8 => 0b10,
+            4 => 0b11,
+            _ => 0b00,
+        };
+        ctx.Dr7 |= 1u64 << (slot * 2);
+        let shift = 16 + (slot as u64) * 4;
+        ctx.Dr7 &= !(0b1111u64 << shift);
+        ctx.Dr7 |= len_bits << (shift + 2);
+    }
+
+    pub fn find_memory_bp_for_page(&self, access_addr: Address) -> Option<(u32, Address, u64, u32, bool)> {
+        for bp in self.breakpoints.values() {
+            if !bp.enabled {
+                continue;
+            }
+            if let BreakpointKind::Memory { size } = bp.kind {
+                let len = size.max(1);
+                let page_start = bp.address & !0xFFF;
+                let page_end = ((bp.address.saturating_add(len - 1)) & !0xFFF).saturating_add(0x1000);
+                if access_addr >= page_start && access_addr < page_end {
+                    let old_prot = self.memory_protections.get(&bp.id).copied().unwrap_or(0x40);
+                    let exact = access_addr >= bp.address && access_addr < bp.address.saturating_add(len);
+                    return Some((bp.id, bp.address, len, old_prot, exact));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn record_hit(&mut self, id: u32) -> Option<(u64, u32, Option<String>)> {
+        let bp = self.breakpoints.get_mut(&id)?;
+        bp.hit_count += 1;
+        Some((bp.hit_count, bp.skip_count, bp.condition.clone()))
     }
 }
 

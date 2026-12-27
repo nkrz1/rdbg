@@ -33,7 +33,11 @@ pub fn build_call_graph(
 
     for insn in insns {
         if insn.flow == InsnFlow::Call {
+            let next_ip = insn.address + insn.bytes.len() as u64;
             if let Some(target) = insn.branch_target {
+                if target == next_ip {
+                    continue;
+                }
                 graph.nodes.entry(target).or_insert_with(|| CallGraphNode {
                     address: target,
                     name: format!("sub_{target:x}"),
@@ -49,9 +53,13 @@ pub fn build_call_graph(
         if insn.flow != InsnFlow::Call {
             continue;
         }
+        let next_ip = insn.address + insn.bytes.len() as u64;
         let Some(target) = insn.branch_target else {
             continue;
         };
+        if target == next_ip {
+            continue;
+        }
         let caller = match func_starts.binary_search(&insn.address) {
             Ok(idx) => func_starts[idx],
             Err(0) => continue,

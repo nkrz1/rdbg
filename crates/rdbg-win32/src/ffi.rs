@@ -170,6 +170,26 @@ pub fn query_peb(process: HANDLE) -> Result<u64> {
     Ok(info.peb_base_address)
 }
 
+const PROCESS_WOW64_INFORMATION_CLASS: u32 = 26;
+
+pub fn query_wow64_peb(process: HANDLE) -> Option<u64> {
+    let mut peb32: usize = 0;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            PROCESS_WOW64_INFORMATION_CLASS,
+            (&mut peb32 as *mut usize).cast(),
+            size_of::<usize>() as u32,
+            null_mut(),
+        )
+    };
+    if status >= 0 && peb32 != 0 {
+        Some(peb32 as u64)
+    } else {
+        None
+    }
+}
+
 pub fn query_process_basic_information(process: HANDLE) -> Result<[u8; PROCESS_BASIC_INFORMATION_SIZE]> {
     let mut info: ProcessBasicInformation = unsafe { zeroed() };
     let status = unsafe {
@@ -524,6 +544,22 @@ pub fn protect_memory(process: HANDLE, address: Address, size: usize, new_prot: 
         return Err(last_os_error("VirtualProtectEx"));
     }
     Ok(old_prot)
+}
+
+pub fn query_page_protect(process: HANDLE, address: Address) -> Result<u32> {
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+    let ret = unsafe {
+        VirtualQueryEx(
+            process,
+            address as *const _,
+            &mut mbi,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if ret == 0 {
+        return Err(last_os_error("VirtualQueryEx"));
+    }
+    Ok(mbi.Protect)
 }
 
 pub fn write_memory_forced(process: HANDLE, address: Address, data: &[u8]) -> Result<usize> {

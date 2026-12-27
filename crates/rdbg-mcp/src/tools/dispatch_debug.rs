@@ -48,8 +48,20 @@ pub(crate) fn dispatch_debug(
                 "step_into" => stop_outcome(sess.step_into().map_err(|e| e.to_string())?),
                 "step_over" => stop_outcome(sess.step_over().map_err(|e| e.to_string())?),
                 "step_out" => stop_outcome(sess.step_out().map_err(|e| e.to_string())?),
-                "step_back" => format!("{:?}", sess.step_back().map_err(|e| e.to_string())?),
-                "step_forward" => format!("{:?}", sess.step_forward().map_err(|e| e.to_string())?),
+                "step_back" => {
+                    let regs = sess.step_back().map_err(|e| e.to_string())?;
+                    format!(
+                        "step_back RIP=0x{:x} RSP=0x{:x} RAX=0x{:x} RBX=0x{:x} RCX=0x{:x} RDX=0x{:x}",
+                        regs.rip, regs.rsp, regs.rax, regs.rbx, regs.rcx, regs.rdx
+                    )
+                }
+                "step_forward" => {
+                    let regs = sess.step_forward().map_err(|e| e.to_string())?;
+                    format!(
+                        "step_forward RIP=0x{:x} RSP=0x{:x} RAX=0x{:x} RBX=0x{:x} RCX=0x{:x} RDX=0x{:x}",
+                        regs.rip, regs.rsp, regs.rax, regs.rbx, regs.rcx, regs.rdx
+                    )
+                }
                 "goto_history" => {
                     let index = args
                         .get("index")

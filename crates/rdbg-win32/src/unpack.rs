@@ -227,7 +227,10 @@ impl UnpackAssistant {
                         );
                     }
                 }
-                Some(old) if old.protection != row.protection => {
+                Some(old)
+                    if (row.protection.execute && !old.protection.execute)
+                        || (row.protection.write && !old.protection.write) =>
+                {
                     let exec_gained = !old.protection.execute && row.protection.execute;
                     let confidence = if exec_gained { 80 } else { 55 };
                     self.emit(
@@ -552,6 +555,19 @@ impl UnpackAssistant {
             &format!("transfer:{to:x}"),
         );
         self.events.get(start).cloned()
+    }
+
+    pub fn resolve_image(
+        &self,
+        base: Address,
+        modules: &[ModuleInfo],
+        memory: &dyn MemorySource,
+    ) -> Option<DetectedImage> {
+        if let Some(img) = self.image_at(base) {
+            return Some(img.clone());
+        }
+        let module = modules.iter().find(|m| m.base == base)?;
+        read_memory_image(module.base, module.size, memory)
     }
 
     /// Rebuilds a mapped image from memory using its section table.

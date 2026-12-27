@@ -629,11 +629,12 @@ pub fn unpack_action(
             if sess.unpack.image_at(base).is_none() {
                 sess.unpack_observe();
             }
-            let image = sess
-                .unpack
-                .image_at(base)
-                .cloned()
-                .ok_or_else(|| format!("no detected PE image at 0x{base:x} (run 'unpack scan')"))?;
+            let image = {
+                let memory = sess.memory();
+                sess.unpack
+                    .resolve_image(base, &sess.modules, &memory)
+                    .ok_or_else(|| format!("no detected PE image at 0x{base:x} (run 'unpack scan')"))?
+            };
             if verb == "dump" {
                 let path = parts.collect::<Vec<_>>().join(" ");
                 let path = path.trim_matches('"');

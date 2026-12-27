@@ -112,7 +112,13 @@ fn is_domain(tok: &str) -> bool {
     let Some(tld) = labels.last() else {
         return false;
     };
-    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+    if tld.len() < 2
+        || (!tld.chars().all(|c| c.is_ascii_lowercase())
+            && !tld.chars().all(|c| c.is_ascii_uppercase()))
+    {
+        return false;
+    }
+    if labels.len() == 2 && labels[0].len() < 2 {
         return false;
     }
     let lower_tld = tld.to_ascii_lowercase();

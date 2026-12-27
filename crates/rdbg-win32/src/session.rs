@@ -249,6 +249,8 @@ pub struct DebugSession {
     paused_threads: Vec<u32>,
     pending_continue: Option<(u32, u32, i32)>,
     rearm_sw_bp: Vec<(u32, Address)>,
+    rearm_mem_bp: Vec<(u32, Address, u64, u32)>,
+    hw_rearm_on_entry: bool,
     stop_on_rearm: bool,
     pub break_on_dll_load: bool,
     pub break_on_dll_unload: bool,
@@ -294,6 +296,7 @@ pub struct DebugSession {
     entered_main: bool,
     initial_break_seen: bool,
     stepping: bool,
+    is_x86: bool,
     api_guards: Vec<ApiGuard>,
     protected_handles: Vec<u64>,
     anti_debug_guards_enabled: bool,
@@ -349,6 +352,8 @@ impl DebugSession {
             paused_threads: Vec::new(),
             pending_continue: None,
             rearm_sw_bp: Vec::new(),
+            rearm_mem_bp: Vec::new(),
+            hw_rearm_on_entry: false,
             stop_on_rearm: false,
             break_on_dll_load: false,
             break_on_dll_unload: false,
@@ -394,6 +399,7 @@ impl DebugSession {
             entered_main: false,
             initial_break_seen: false,
             stepping: false,
+            is_x86: ffi::query_wow64_peb(process).is_some(),
             api_guards: Vec::new(),
             protected_handles: Vec::new(),
             anti_debug_guards_enabled: true,
@@ -424,10 +430,7 @@ impl DebugSession {
 
     pub fn refresh_state(&mut self) -> Result<()> {
         self.ensure_not_polling()?;
-        self.modules = ffi::list_modules(self.pid).unwrap_or_default();
-        for module in &mut self.modules {
-            module.entry_point = read_module_entry_point(self.process, module.base).unwrap_or(0);
-        }
+        self.refresh_modules();
         let pending: Vec<(String, Address)> = self
             .modules
             .iter()
@@ -892,6 +895,31 @@ impl DebugSession {
                         auto: true,
                     });
                     added += 1;
+                }
+            }
+        }
+        if added == 0 {
+            for &(dll, func) in &[
+                ("KERNEL32.DLL", "LoadLibraryA"),
+                ("KERNEL32.DLL", "LoadLibraryW"),
+                ("KERNEL32.DLL", "GetProcAddress"),
+                ("KERNEL32.DLL", "VirtualProtect"),
+                ("KERNEL32.DLL", "VirtualAlloc"),
+            ] {
+                if let Some(target) = resolve_module_export(&self.modules, dll, func) {
+                    if self.api_hooks.iter().any(|h| h.address == target) {
+                        continue;
+                    }
+                    if let Ok(id) = self.breakpoints.add_software(self.process, target) {
+                        self.api_hooks.push(ApiHook {
+                            address: target,
+                            name: format!("{dll}!{func}"),
+                            bp_id: id,
+                            owned_bp: true,
+                            auto: true,
+                        });
+                        added += 1;
+                    }
                 }
             }
         }
@@ -1380,13 +1408,17 @@ impl DebugSession {
     }
 
     pub fn continue_run(&mut self) -> Result<StopReason> {
+        self.history.clear();
+        self.continue_run_internal()
+    }
+
+    fn continue_run_internal(&mut self) -> Result<StopReason> {
         self.ensure_not_polling()?;
         if let Some(code) = self.exited {
             return Ok(StopReason::ProcessExit(code));
         }
         self.stop_on_rearm = false;
         self.stepping = false;
-        self.history.clear();
         self.resume_pending()?;
         let reason = self.wait_until_pause(u32::MAX)?;
         self.refresh_state()?;
@@ -1501,7 +1533,7 @@ impl DebugSession {
         let before = self.registers().ok().map(|r| self.capture_history_window(r.rsp));
         let before_tid = self.active_tid;
         self.breakpoints.set_temp_software(self.process, address)?;
-        let reason = self.continue_run()?;
+        let reason = self.continue_run_internal()?;
         if !matches!(reason, StopReason::ProcessExit(_)) {
             self.record_current_step(before.as_ref(), before_tid);
         }
@@ -1826,10 +1858,25 @@ impl DebugSession {
     }
 
     fn target_is_x86(&self) -> bool {
+        if self.is_x86 {
+            return true;
+        }
         self.main_module()
             .and_then(|module| self.tls_tables.get(&module.path))
             .map(|table| !table.is_64bit)
             .unwrap_or(false)
+    }
+
+    fn refresh_modules(&mut self) {
+        if let Ok(mods) = ffi::list_modules(self.pid) {
+            if !mods.is_empty() {
+                self.modules = mods;
+                for module in &mut self.modules {
+                    module.entry_point =
+                        read_module_entry_point(self.process, module.base).unwrap_or(0);
+                }
+            }
+        }
     }
 
     fn address_in_loaded_module(&self, address: Address) -> bool {
@@ -2339,7 +2386,7 @@ impl DebugSession {
 
     pub fn revert_patch(&mut self, index: usize) -> Result<(Address, usize)> {
         let Some(patch) = self.live_patches.get(index).cloned() else {
-            return Err(RdbgError::InvalidAddress(index as u64));
+            return Err(RdbgError::Unsupported(format!("patch #{index} not found")));
         };
         ffi::write_memory_forced(self.process, patch.0, &patch.1)?;
         self.live_patches.remove(index);
@@ -2461,12 +2508,12 @@ impl DebugSession {
 
     fn step_until_flow(&mut self, pred: fn(InsnFlow) -> bool, max_steps: usize) -> Result<StopReason> {
         let mem = self.memory();
-        let mut reason = StopReason::UserPause;
+        let mut reason = None;
         for _ in 0..max_steps {
             let regs = self.registers()?;
             let insns = disassemble_from(&mem, self.arch(), regs.rip, 16, 1)?;
             if insns.first().map(|i| pred(i.flow)).unwrap_or(false) {
-                reason = StopReason::SingleStep;
+                reason = Some(StopReason::SingleStep);
                 break;
             }
             let before = self.registers().ok().map(|r| self.capture_history_window(r.rsp));
@@ -2474,12 +2521,14 @@ impl DebugSession {
             let step = self.step_into_raw()?;
             self.record_current_step(before.as_ref(), before_tid);
             if !matches!(step, StopReason::SingleStep) {
-                reason = step;
+                reason = Some(step);
                 break;
             }
         }
         self.refresh_state()?;
-        Ok(reason)
+        reason.ok_or_else(|| {
+            RdbgError::Unsupported(format!("step limit ({max_steps}) reached before target instruction"))
+        })
     }
 
     fn set_trap_flag(&self, tid: u32) -> Result<()> {
@@ -2493,8 +2542,27 @@ impl DebugSession {
         for tid in paused {
             let _ = ffi::resume_thread(tid);
         }
+        if self.initial_break_seen
+            && !self.entered_main
+            && self.breakpoints.has_enabled_hardware()
+            && !self.hw_rearm_on_entry
+        {
+            if let Some(ep) = self
+                .main_module()
+                .filter(|m| m.entry_point != 0)
+                .map(|m| m.base.saturating_add(m.entry_point))
+            {
+                if self.breakpoints.set_temp_software(self.process, ep).is_ok() {
+                    self.hw_rearm_on_entry = true;
+                }
+            }
+        }
         let rearm_tids: Vec<u32> = self.rearm_sw_bp.iter().map(|(tid, _)| *tid).collect();
         for tid in rearm_tids {
+            self.set_trap_flag(tid)?;
+        }
+        let rearm_mem_tids: Vec<u32> = self.rearm_mem_bp.iter().map(|(tid, _, _, _)| *tid).collect();
+        for tid in rearm_mem_tids {
             self.set_trap_flag(tid)?;
         }
         if let Some((pid, tid, status)) = self.pending_continue.take() {
@@ -2618,6 +2686,7 @@ impl DebugSession {
                 Ok(None)
             }
             CREATE_THREAD_DEBUG_EVENT => {
+                let _ = self.breakpoints.apply_hardware_to_thread(tid);
                 self.events.record(
                     self.pid,
                     tid,
@@ -2691,7 +2760,7 @@ impl DebugSession {
                     Some(name),
                     path.clone(),
                 );
-                self.modules = ffi::list_modules(self.pid).unwrap_or_default();
+                self.refresh_modules();
                 let pending: Vec<(String, Address)> = self
                     .modules
                     .iter()
@@ -2771,6 +2840,33 @@ impl DebugSession {
                         return self.handle_api_guard(pid, tid, guard);
                     }
                     if self.breakpoints.take_temp_software(self.process, addr)? {
+                        let mut regs = ffi::get_thread_registers(tid)?;
+                        regs.rip = addr;
+                        ffi::set_thread_registers(tid, &regs)?;
+                        if self.hw_rearm_on_entry {
+                            self.hw_rearm_on_entry = false;
+                            self.entered_main = true;
+                            let _ = self.breakpoints.apply_hardware_to_thread(tid);
+                            if let Some(bp) = self.breakpoints.find_by_address_mut(addr) {
+                                if matches!(bp.kind, BreakpointKind::Hardware { .. }) {
+                                    bp.hit_count += 1;
+                                    let bp_id = bp.id;
+                                    let hit_count = bp.hit_count;
+                                    self.events.record(
+                                        self.pid,
+                                        tid,
+                                        DiagnosticKind::Breakpoint,
+                                        Some(addr),
+                                        None,
+                                        format!("breakpoint #{bp_id} (hardware) hit #{hit_count}"),
+                                    );
+                                    self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                                    return Ok(Some(StopReason::Breakpoint(bp_id)));
+                                }
+                            }
+                            ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                            return Ok(None);
+                        }
                         self.events.record(
                             self.pid,
                             tid,
@@ -2779,9 +2875,6 @@ impl DebugSession {
                             None,
                             "temporary breakpoint",
                         );
-                        let mut regs = ffi::get_thread_registers(tid)?;
-                        regs.rip = addr;
-                        ffi::set_thread_registers(tid, &regs)?;
                         self.pending_continue = Some((pid, tid, DBG_CONTINUE));
                         return Ok(Some(StopReason::SingleStep));
                     }
@@ -2900,6 +2993,67 @@ impl DebugSession {
 
                 if is_single_step_code(code) || code == STATUS_GUARD_PAGE_VIOLATION as u32 {
                     let from_step = std::mem::take(&mut self.stepping);
+                    if let Some((bp_addr, size, guard_prot)) = self.take_rearm_mem(tid) {
+                        let _ = ffi::protect_memory(self.process, bp_addr, size as usize, guard_prot);
+                        if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                            regs.rflags &= !0x100;
+                            let _ = ffi::set_thread_registers(tid, &regs);
+                        }
+                        if !from_step {
+                            ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                            return Ok(None);
+                        }
+                    }
+                    if code == STATUS_GUARD_PAGE_VIOLATION as u32 {
+                        let access_addr = if ex.ExceptionRecord.NumberParameters >= 2 {
+                            ex.ExceptionRecord.ExceptionInformation[1] as u64
+                        } else {
+                            addr
+                        };
+                        let found = self
+                            .breakpoints
+                            .find_memory_bp_for_page(access_addr)
+                            .or_else(|| self.breakpoints.find_memory_bp_for_page(addr));
+                        if let Some((bp_id, bp_addr, size, old_prot, exact_hit)) = found {
+                            let guard_prot = (old_prot & !0x100u32) | 0x100u32;
+                            self.set_rearm_mem(tid, bp_addr, size, guard_prot);
+                            if exact_hit {
+                                if let Some((hit_count, skip_count, condition)) =
+                                    self.breakpoints.record_hit(bp_id)
+                                {
+                                    let mut cond_met = hit_count > skip_count as u64;
+                                    if cond_met {
+                                        if let Some(ref cond) = condition {
+                                            if let Ok(regs) = ffi::get_thread_registers(tid) {
+                                                let mem = ProcessMemory::new(self.process);
+                                                if matches!(
+                                                    eval_condition(cond, &regs, Some(&mem), hit_count),
+                                                    Ok(false)
+                                                ) {
+                                                    cond_met = false;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if cond_met {
+                                        self.events.record(
+                                            self.pid,
+                                            tid,
+                                            DiagnosticKind::Breakpoint,
+                                            Some(addr),
+                                            None,
+                                            format!("breakpoint #{bp_id} (memory) hit #{hit_count}"),
+                                        );
+                                        self.pending_continue = Some((pid, tid, DBG_CONTINUE));
+                                        return Ok(Some(StopReason::Breakpoint(bp_id)));
+                                    }
+                                }
+                            }
+                            let _ = self.set_trap_flag(tid);
+                            ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                            return Ok(None);
+                        }
+                    }
                     if let Some(bp_addr) = self.take_rearm(tid) {
                         ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
                         if let Ok(mut regs) = ffi::get_thread_registers(tid) {
@@ -3061,21 +3215,38 @@ impl DebugSession {
     }
 
     fn restore_peb_state(&self) {
-        let Ok(peb) = ffi::query_peb(self.process) else {
-            return;
-        };
-        let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[1]);
-        let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &0x70u32.to_le_bytes());
-        let mut heap_raw = [0u8; 8];
-        if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_err() {
-            return;
+        if let Ok(peb) = ffi::query_peb(self.process) {
+            let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[1]);
+            let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &0x70u32.to_le_bytes());
+            let mut heap_raw = [0u8; 8];
+            if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_ok() {
+                let heap = u64::from_le_bytes(heap_raw);
+                if heap != 0 {
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x70, &0x62u32.to_le_bytes());
+                    let _ = ffi::write_memory_forced(
+                        self.process,
+                        heap + 0x74,
+                        &0x4000_0060u32.to_le_bytes(),
+                    );
+                }
+            }
         }
-        let heap = u64::from_le_bytes(heap_raw);
-        if heap == 0 {
-            return;
+        if let Some(peb32) = ffi::query_wow64_peb(self.process) {
+            let _ = ffi::write_memory_forced(self.process, peb32 + 0x02, &[1]);
+            let _ = ffi::write_memory_forced(self.process, peb32 + 0x68, &0x70u32.to_le_bytes());
+            let mut heap_raw = [0u8; 4];
+            if ffi::read_memory(self.process, peb32 + 0x18, &mut heap_raw).is_ok() {
+                let heap = u32::from_le_bytes(heap_raw) as u64;
+                if heap != 0 {
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x40, &0x62u32.to_le_bytes());
+                    let _ = ffi::write_memory_forced(
+                        self.process,
+                        heap + 0x44,
+                        &0x4000_0060u32.to_le_bytes(),
+                    );
+                }
+            }
         }
-        let _ = ffi::write_memory_forced(self.process, heap + 0x70, &0x62u32.to_le_bytes());
-        let _ = ffi::write_memory_forced(self.process, heap + 0x74, &0x4000_0060u32.to_le_bytes());
     }
 
     fn install_api_guards(&mut self) {
@@ -3108,21 +3279,30 @@ impl DebugSession {
     }
 
     fn apply_peb_cleanup(&self) {
-        let Ok(peb) = ffi::query_peb(self.process) else {
-            return;
-        };
-        let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[0]);
-        let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &[0, 0, 0, 0]);
-        let mut heap_raw = [0u8; 8];
-        if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_err() {
-            return;
+        if let Ok(peb) = ffi::query_peb(self.process) {
+            let _ = ffi::write_memory_forced(self.process, peb + 0x02, &[0]);
+            let _ = ffi::write_memory_forced(self.process, peb + 0xBC, &[0, 0, 0, 0]);
+            let mut heap_raw = [0u8; 8];
+            if ffi::read_memory(self.process, peb + 0x30, &mut heap_raw).is_ok() {
+                let heap = u64::from_le_bytes(heap_raw);
+                if heap != 0 {
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x70, &2u32.to_le_bytes());
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x74, &0u32.to_le_bytes());
+                }
+            }
         }
-        let heap = u64::from_le_bytes(heap_raw);
-        if heap == 0 {
-            return;
+        if let Some(peb32) = ffi::query_wow64_peb(self.process) {
+            let _ = ffi::write_memory_forced(self.process, peb32 + 0x02, &[0]);
+            let _ = ffi::write_memory_forced(self.process, peb32 + 0x68, &[0, 0, 0, 0]);
+            let mut heap_raw = [0u8; 4];
+            if ffi::read_memory(self.process, peb32 + 0x18, &mut heap_raw).is_ok() {
+                let heap = u32::from_le_bytes(heap_raw) as u64;
+                if heap != 0 {
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x40, &2u32.to_le_bytes());
+                    let _ = ffi::write_memory_forced(self.process, heap + 0x44, &0u32.to_le_bytes());
+                }
+            }
         }
-        let _ = ffi::write_memory_forced(self.process, heap + 0x70, &2u32.to_le_bytes());
-        let _ = ffi::write_memory_forced(self.process, heap + 0x74, &0u32.to_le_bytes());
     }
 
     fn in_main_module(&self, address: Address) -> bool {
@@ -3139,6 +3319,17 @@ impl DebugSession {
     fn take_rearm(&mut self, tid: u32) -> Option<Address> {
         let index = self.rearm_sw_bp.iter().position(|(t, _)| *t == tid)?;
         Some(self.rearm_sw_bp.remove(index).1)
+    }
+
+    fn set_rearm_mem(&mut self, tid: u32, address: Address, size: u64, guard_prot: u32) {
+        self.rearm_mem_bp.retain(|(t, _, _, _)| *t != tid);
+        self.rearm_mem_bp.push((tid, address, size, guard_prot));
+    }
+
+    fn take_rearm_mem(&mut self, tid: u32) -> Option<(Address, u64, u32)> {
+        let index = self.rearm_mem_bp.iter().position(|(t, _, _, _)| *t == tid)?;
+        let (_, addr, size, prot) = self.rearm_mem_bp.remove(index);
+        Some((addr, size, prot))
     }
 
     fn has_rearm_at(&self, address: Address) -> bool {

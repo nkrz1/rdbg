@@ -90,7 +90,12 @@ pub(crate) fn dispatch_analysis(
                         "start": format!("0x{:x}", b.start),
                         "end": format!("0x{:x}", b.end),
                         "insns": b.instructions.iter().map(|i| i.text.clone()).collect::<Vec<_>>(),
-                        "edges": b.edges.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>(),
+                        "edges": b.edges.iter().map(|e| match e {
+                            rdbg_disasm::CfgEdge::Fallthrough(a) => format!("Fallthrough(0x{a:x})"),
+                            rdbg_disasm::CfgEdge::Jump(a) => format!("Jump(0x{a:x})"),
+                            rdbg_disasm::CfgEdge::TrueBranch(a) => format!("TrueBranch(0x{a:x})"),
+                            rdbg_disasm::CfgEdge::FalseBranch(a) => format!("FalseBranch(0x{a:x})"),
+                        }).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -229,8 +234,29 @@ pub(crate) fn dispatch_analysis(
                 .join("\n"))
         }
         "seh" => {
-            let sess = state.session.as_ref().ok_or("no active debug session")?;
-            Ok(seh_candidates(sess)?.join("\n"))
+            if let Some(sess) = state.session.as_ref() {
+                return Ok(seh_candidates(sess)?.join("\n"));
+            }
+            let pe = state.pe.as_ref().ok_or("no PE or debug session loaded")?;
+            let base = pe.info.image_base;
+            let lines: Vec<String> = pe
+                .runtime_functions
+                .iter()
+                .take(200)
+                .map(|f| {
+                    format!(
+                        "pdata 0x{:x}..0x{:x} unwind=0x{:x}",
+                        base.saturating_add(f.begin_rva as u64),
+                        base.saturating_add(f.end_rva as u64),
+                        base.saturating_add(f.unwind_rva as u64)
+                    )
+                })
+                .collect();
+            if lines.is_empty() {
+                Ok(String::from("(no .pdata runtime functions in PE)"))
+            } else {
+                Ok(lines.join("\n"))
+            }
         }
         "symbols" => {
             ensure_pe_from_args(state, args)?;

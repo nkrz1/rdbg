@@ -34,13 +34,44 @@ pub fn build_cfg(
 ) -> Result<ControlFlowGraph> {
     let mut queue = VecDeque::new();
     let mut visited = BTreeSet::new();
-    let mut blocks = BTreeMap::new();
+    let mut blocks: BTreeMap<Address, BasicBlock> = BTreeMap::new();
 
     queue.push_back(entry);
 
     while let Some(block_start) = queue.pop_front() {
         if !visited.insert(block_start) {
             continue;
+        }
+        if let Some((&existing_start, _)) = blocks
+            .range(..block_start)
+            .next_back()
+            .filter(|(_, b)| block_start > b.start && block_start < b.end)
+        {
+            if let Some(mut existing) = blocks.remove(&existing_start) {
+                if let Some(split_idx) = existing
+                    .instructions
+                    .iter()
+                    .position(|i| i.address == block_start)
+                {
+                    let tail_insns = existing.instructions.split_off(split_idx);
+                    let tail_edges = std::mem::take(&mut existing.edges);
+                    let tail_end = existing.end;
+                    existing.end = block_start;
+                    existing.edges.push(CfgEdge::Fallthrough(block_start));
+                    blocks.insert(existing_start, existing);
+                    blocks.insert(
+                        block_start,
+                        BasicBlock {
+                            start: block_start,
+                            end: tail_end,
+                            instructions: tail_insns,
+                            edges: tail_edges,
+                        },
+                    );
+                    continue;
+                }
+                blocks.insert(existing_start, existing);
+            }
         }
         let Ok(insns) = disassemble_from(source, arch, block_start, window_bytes.min(4096), 256)
         else {
@@ -54,6 +85,10 @@ pub fn build_cfg(
         let mut edges = Vec::new();
 
         for insn in insns {
+            if !block_insns.is_empty() && blocks.contains_key(&insn.address) {
+                edges.push(CfgEdge::Fallthrough(insn.address));
+                break;
+            }
             let next_ip = insn.address + insn.bytes.len() as u64;
             let flow = insn.flow;
             let target = insn.branch_target;
@@ -203,8 +238,9 @@ mod tests {
         assert_eq!(entry.instructions.len(), 1);
         assert!(cfg.blocks.contains_key(&0x1004));
         let fallthrough = cfg.blocks.get(&0x1002).unwrap();
-        assert_eq!(fallthrough.instructions.len(), 3);
-        assert_eq!(fallthrough.end, 0x1005);
+        assert_eq!(fallthrough.instructions.len(), 2);
+        assert_eq!(fallthrough.end, 0x1004);
+        assert_eq!(fallthrough.edges, vec![CfgEdge::Fallthrough(0x1004)]);
     }
 
     #[test]
