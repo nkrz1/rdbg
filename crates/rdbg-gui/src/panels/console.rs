@@ -118,15 +118,73 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
             Err(e) => push_log(state, e),
         },
-        "process" | "processes" | "children" => match process_action(sess, &parts[1..]) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
-        },
+        "process" | "processes" | "children" => {
+            if parts.get(1).copied() == Some("switch") {
+                if let Some(pid) = parts.get(2).and_then(|s| s.parse::<u32>().ok()) {
+                    let _ = sess.detach_child(pid);
+                    match rdbg_win32::DebugSession::attach(pid) {
+                        Ok(attached) => {
+                            *sess = attached;
+                            push_log(state, format!("switched active session to PID {pid}"));
+                        }
+                        Err(e) => push_log(state, format!("switch failed: {e}")),
+                    }
+                    return;
+                }
+                push_log(state, "usage: process switch <pid>".into());
+            } else {
+                match process_action(sess, &parts[1..]) {
+                    Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
+                    Err(e) => push_log(state, e),
+                }
+            }
+        }
         "untilret" | "until_return" => {
             process_exited = log_stop_result(state, sess.until_return());
         }
         "untilsyscall" | "until_syscall" => {
             process_exited = log_stop_result(state, sess.until_syscall());
+        }
+        "traceinto" | "trace_into" | "traceover" | "trace_over" => {
+            let cond = parts[1..].join(" ");
+            if cond.trim().is_empty() {
+                push_log(state, "usage: traceinto <condition> (e.g. traceinto rip == 0x140001000)".into());
+            } else {
+                let step_over = matches!(head, "traceover" | "trace_over");
+                process_exited = log_stop_result(state, sess.trace_until(cond.trim(), step_over, 10_000));
+            }
+        }
+        "peb" => {
+            let mem = sess.memory();
+            if let Ok(base) = rdbg_win32::ffi::query_peb(sess.process_handle()) {
+                let bd = mem.read_exact(base + 0x02, 1).ok().map(|b| b[0]).unwrap_or(0);
+                let ngf = mem
+                    .read_exact(base + 0xBC, 4)
+                    .ok()
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .unwrap_or(0);
+                push_log(state, format!("PEB64=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
+            }
+            if let Some(base) = rdbg_win32::ffi::query_wow64_peb(sess.process_handle()) {
+                let bd = mem.read_exact(base + 0x02, 1).ok().map(|b| b[0]).unwrap_or(0);
+                let ngf = mem
+                    .read_exact(base + 0x68, 4)
+                    .ok()
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .unwrap_or(0);
+                push_log(state, format!("PEB32=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
+            }
+        }
+        "teb" => {
+            let mem = sess.memory();
+            if let Some(teb) = sess.threads.iter().find(|t| t.tid == sess.active_tid).map(|t| t.teb_address) {
+                let sb = mem.read_exact(teb + 0x08, 8).ok().and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).unwrap_or(0);
+                let sl = mem.read_exact(teb + 0x10, 8).ok().and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).unwrap_or(0);
+                let err = mem.read_exact(teb + 0x68, 4).ok().map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
+                push_log(state, format!("TEB64=0x{teb:x} Stack=0x{sl:x}..0x{sb:x} LastError={err}"));
+            } else {
+                push_log(state, "active thread TEB unavailable".into());
+            }
         }
         "runtouser" | "run_to_user_code" => {
             process_exited = log_stop_result(state, sess.run_to_user_code());
