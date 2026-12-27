@@ -17,9 +17,36 @@ pub(crate) fn dispatch_analysis(
                 .unwrap_or(default_addr);
             let insns = disassemble_from(src.as_ref(), arch, addr, count * 15, count)
                 .map_err(|e| e.to_string())?;
+            let ptr_size = if arch == Arch::X86 { 4 } else { 8 };
             Ok(insns
                 .into_iter()
-                .map(|i| format!("0x{:016x}: {}", i.address, i.text))
+                .map(|i| {
+                    let mut line = format!("0x{:016x}: {}", i.address, i.text);
+                    if let Some(sess) = state.session.as_ref() {
+                        if matches!(
+                            i.flow,
+                            InsnFlow::IndirectCall | InsnFlow::UnconditionalBranch | InsnFlow::Call
+                        ) {
+                            if let Some(&mem_addr) = i.memory_refs.first() {
+                                if let Ok(bytes) = src.read_exact(mem_addr, ptr_size) {
+                                    let ptr = if ptr_size == 8 {
+                                        u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]))
+                                    } else {
+                                        u32::from_le_bytes(bytes.try_into().unwrap_or([0; 4]))
+                                            as u64
+                                    };
+                                    if ptr != 0 {
+                                        let sym = sess.format_symbol(ptr);
+                                        if !sym.starts_with("0x") {
+                                            line.push_str(&format!(" ; -> {sym}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    line
+                })
                 .collect::<Vec<_>>()
                 .join("\n"))
         }

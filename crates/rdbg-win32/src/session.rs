@@ -166,6 +166,8 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
 
 const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
 const STATUS_WX86_SINGLE_STEP: u32 = 0x4000_001E;
+const STATUS_PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
+const GUARD_TRAP_BYTE: u8 = 0xF4;
 const STATUS_PORT_NOT_SET: u64 = 0xC000_0353;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xC000_0004;
 const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
@@ -248,7 +250,7 @@ pub struct DebugSession {
     polling: bool,
     paused_threads: Vec<u32>,
     pending_continue: Option<(u32, u32, i32)>,
-    rearm_sw_bp: Vec<(u32, Address)>,
+    rearm_sw_bp: Vec<(u32, Address, u8)>,
     rearm_mem_bp: Vec<(u32, Address, u64, u32)>,
     hw_rearm_on_entry: bool,
     stop_on_rearm: bool,
@@ -1269,30 +1271,59 @@ impl DebugSession {
         }];
         let mut current = (*regs).clone();
         let mut visited: Vec<Address> = vec![regs.rip];
-        while frames.len() < max_frames {
-            let step = self.find_module_for_addr(current.rip).and_then(|module| {
-                let funcs = self.unwind_tables.get(&module.path)?;
-                if funcs.is_empty() {
-                    return None;
+        if self.target_is_x86() {
+            let mut ebp = current.rbp & 0xFFFF_FFFF;
+            while frames.len() < max_frames && ebp != 0 && ebp % 4 == 0 {
+                let Ok(buf) = mem.read_exact(ebp, 8) else {
+                    break;
+                };
+                let next_ebp = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as u64;
+                let ret_addr = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as u64;
+                if ret_addr == 0
+                    || !self.address_in_loaded_module(ret_addr)
+                    || visited.contains(&ret_addr)
+                {
+                    break;
                 }
-                unwind_frame(&mem, module.base, module.size, funcs, &current)
-            });
-            let Some(outcome) = step else {
-                break;
-            };
-            let next = outcome.registers;
-            if next.rip == 0 || next.rip == current.rip || visited.contains(&next.rip) {
-                break;
+                visited.push(ret_addr);
+                frames.push(CallstackFrame {
+                    index: frames.len(),
+                    address: ret_addr,
+                    sp: ebp.saturating_add(8),
+                    symbol: self.format_symbol(ret_addr),
+                    via: String::from("ebp"),
+                });
+                if next_ebp <= ebp {
+                    break;
+                }
+                ebp = next_ebp;
             }
-            current = next;
-            visited.push(current.rip);
-            frames.push(CallstackFrame {
-                index: frames.len(),
-                address: current.rip,
-                sp: current.rsp,
-                symbol: self.format_symbol(current.rip),
-                via: outcome.via.to_string(),
-            });
+        } else {
+            while frames.len() < max_frames {
+                let step = self.find_module_for_addr(current.rip).and_then(|module| {
+                    let funcs = self.unwind_tables.get(&module.path)?;
+                    if funcs.is_empty() {
+                        return None;
+                    }
+                    unwind_frame(&mem, module.base, module.size, funcs, &current)
+                });
+                let Some(outcome) = step else {
+                    break;
+                };
+                let next = outcome.registers;
+                if next.rip == 0 || next.rip == current.rip || visited.contains(&next.rip) {
+                    break;
+                }
+                current = next;
+                visited.push(current.rip);
+                frames.push(CallstackFrame {
+                    index: frames.len(),
+                    address: current.rip,
+                    sp: current.rsp,
+                    symbol: self.format_symbol(current.rip),
+                    via: outcome.via.to_string(),
+                });
+            }
         }
         if frames.len() < max_frames {
             let scan_base = frames.last().map(|f| f.sp).unwrap_or(regs.rsp);
@@ -1498,7 +1529,7 @@ impl DebugSession {
 
     fn step_into_raw(&mut self) -> Result<StopReason> {
         self.set_trap_flag(self.active_tid)?;
-        self.stop_on_rearm = self.rearm_sw_bp.iter().any(|(t, _)| *t == self.active_tid);
+        self.stop_on_rearm = self.rearm_sw_bp.iter().any(|(t, _, _)| *t == self.active_tid);
         self.stepping = true;
         self.resume_pending()?;
         self.wait_until_pause(5000)
@@ -1547,7 +1578,35 @@ impl DebugSession {
 
     pub fn until_syscall(&mut self) -> Result<StopReason> {
         self.ensure_not_polling()?;
-        self.step_until_flow(|f| f == InsnFlow::Syscall, 4096)
+        self.step_until_flow(|f| f == InsnFlow::Syscall, 65536)
+    }
+
+    pub fn trace_until(
+        &mut self,
+        condition: &str,
+        step_over_calls: bool,
+        max_steps: usize,
+    ) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        let mem = self.memory();
+        let limit = max_steps.clamp(1, 100_000);
+        for step_idx in 0..limit {
+            let step = if step_over_calls {
+                self.step_over()?
+            } else {
+                self.step_into()?
+            };
+            if !matches!(step, StopReason::SingleStep) {
+                return Ok(step);
+            }
+            let regs = self.registers()?;
+            if eval_condition(condition, &regs, Some(&mem), (step_idx + 1) as u64)? {
+                return Ok(StopReason::SingleStep);
+            }
+        }
+        Err(RdbgError::Unsupported(format!(
+            "trace condition '{condition}' not met within {limit} steps"
+        )))
     }
 
     pub fn run_to_user_code(&mut self) -> Result<StopReason> {
@@ -2560,7 +2619,7 @@ impl DebugSession {
                 }
             }
         }
-        let rearm_tids: Vec<u32> = self.rearm_sw_bp.iter().map(|(tid, _)| *tid).collect();
+        let rearm_tids: Vec<u32> = self.rearm_sw_bp.iter().map(|(tid, _, _)| *tid).collect();
         for tid in rearm_tids {
             self.set_trap_flag(tid)?;
         }
@@ -2830,6 +2889,16 @@ impl DebugSession {
                 let addr = ex.ExceptionRecord.ExceptionAddress as u64;
                 let first_chance = ex.dwFirstChance != 0;
 
+                if code == STATUS_PRIVILEGED_INSTRUCTION {
+                    if let Some(guard) = self
+                        .api_guards
+                        .iter()
+                        .find(|g| g.address == addr)
+                        .copied()
+                    {
+                        return self.handle_api_guard(pid, tid, guard);
+                    }
+                }
                 if is_breakpoint_code(code) {
                     if self.complete_api_call_return(pid, tid, addr)? {
                         return Ok(None);
@@ -3057,8 +3126,8 @@ impl DebugSession {
                             return Ok(None);
                         }
                     }
-                    if let Some(bp_addr) = self.take_rearm(tid) {
-                        ffi::write_memory_forced(self.process, bp_addr, &[0xCC])?;
+                    if let Some((bp_addr, trap_byte)) = self.take_rearm(tid) {
+                        ffi::write_memory_forced(self.process, bp_addr, &[trap_byte])?;
                         if let Ok(mut regs) = ffi::get_thread_registers(tid) {
                             regs.rflags &= !0x100;
                             let _ = ffi::set_thread_registers(tid, &regs);
@@ -3267,10 +3336,10 @@ impl DebugSession {
             if ffi::read_memory(self.process, address, &mut original).is_err() {
                 continue;
             }
-            if original[0] == 0xCC {
+            if original[0] == 0xCC || original[0] == GUARD_TRAP_BYTE {
                 continue;
             }
-            if ffi::write_memory_forced(self.process, address, &[0xCC]).is_ok() {
+            if ffi::write_memory_forced(self.process, address, &[GUARD_TRAP_BYTE]).is_ok() {
                 self.api_guards.push(ApiGuard {
                     address,
                     original_byte: original[0],
@@ -3315,13 +3384,18 @@ impl DebugSession {
     }
 
     fn set_rearm(&mut self, tid: u32, address: Address) {
-        self.rearm_sw_bp.retain(|(t, _)| *t != tid);
-        self.rearm_sw_bp.push((tid, address));
+        self.set_rearm_byte(tid, address, 0xCC);
     }
 
-    fn take_rearm(&mut self, tid: u32) -> Option<Address> {
-        let index = self.rearm_sw_bp.iter().position(|(t, _)| *t == tid)?;
-        Some(self.rearm_sw_bp.remove(index).1)
+    fn set_rearm_byte(&mut self, tid: u32, address: Address, trap_byte: u8) {
+        self.rearm_sw_bp.retain(|(t, _, _)| *t != tid);
+        self.rearm_sw_bp.push((tid, address, trap_byte));
+    }
+
+    fn take_rearm(&mut self, tid: u32) -> Option<(Address, u8)> {
+        let index = self.rearm_sw_bp.iter().position(|(t, _, _)| *t == tid)?;
+        let (_, addr, trap_byte) = self.rearm_sw_bp.remove(index);
+        Some((addr, trap_byte))
     }
 
     fn set_rearm_mem(&mut self, tid: u32, address: Address, size: u64, guard_prot: u32) {
@@ -3336,11 +3410,11 @@ impl DebugSession {
     }
 
     fn has_rearm_at(&self, address: Address) -> bool {
-        self.rearm_sw_bp.iter().any(|(_, a)| *a == address)
+        self.rearm_sw_bp.iter().any(|(_, a, _)| *a == address)
     }
 
     fn clear_rearm_at(&mut self, address: Address) {
-        self.rearm_sw_bp.retain(|(_, a)| *a != address);
+        self.rearm_sw_bp.retain(|(_, a, _)| *a != address);
     }
 
     fn spoofed_object_type_list(&self, target_base: u64) -> Option<Vec<u8>> {
@@ -3489,7 +3563,7 @@ impl DebugSession {
         }
         regs.rflags |= 0x100;
         ffi::set_thread_registers(tid, &regs)?;
-        self.set_rearm(tid, guard.address);
+        self.set_rearm_byte(tid, guard.address, GUARD_TRAP_BYTE);
         self.stop_on_rearm = false;
         ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
         Ok(None)
@@ -3563,7 +3637,7 @@ impl DebugSession {
             .find(|m| addr >= m.base && addr < m.base.saturating_add(m.size))
     }
 
-    fn format_symbol(&self, addr: Address) -> String {
+    pub fn format_symbol(&self, addr: Address) -> String {
         match self.find_module_for_addr(addr) {
             Some(m) => format!("{}+0x{:x}", m.name, addr - m.base),
             None => format!("0x{addr:x}"),

@@ -66,6 +66,21 @@ pub(crate) fn dispatch_debug(
                 }
                 "until_return" => stop_outcome(sess.until_return().map_err(|e| e.to_string())?),
                 "until_syscall" => stop_outcome(sess.until_syscall().map_err(|e| e.to_string())?),
+                "trace_into" | "trace_over" => {
+                    let cond = args
+                        .get("condition")
+                        .and_then(|v| v.as_str())
+                        .ok_or("missing condition")?;
+                    let max_steps = args
+                        .get("max_steps")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(10_000) as usize;
+                    let step_over = action == "trace_over";
+                    stop_outcome(
+                        sess.trace_until(cond, step_over, max_steps)
+                            .map_err(|e| e.to_string())?,
+                    )
+                }
                 "run_to_user_code" => {
                     stop_outcome(sess.run_to_user_code().map_err(|e| e.to_string())?)
                 }
@@ -289,6 +304,18 @@ pub(crate) fn dispatch_debug(
                 }
                 other => return Err(format!("unknown action: {other}")),
             };
+            if action == "switch" {
+                let target_pid = pid.ok_or("missing pid")? as u32;
+                if let Some(sess) = state.session.as_mut() {
+                    let _ = sess.detach_child(target_pid);
+                }
+                if let Some(old) = state.session.take() {
+                    let _ = old.detach();
+                }
+                let attached = DebugSession::attach(target_pid).map_err(|e| e.to_string())?;
+                state.session = Some(attached);
+                return Ok(format!("switched active session to PID {target_pid}"));
+            }
             let sess = state.session.as_mut().ok_or("no active debug session")?;
             Ok(process_action(sess, &parts)?.join("\n"))
         }
@@ -336,6 +363,72 @@ pub(crate) fn dispatch_debug(
                 .join("\n")),
                 "modules" => Ok(format_modules(&sess.modules).join("\n")),
                 "threads" => Ok(format_threads(&sess.threads, sess.active_tid).join("\n")),
+                "peb" => {
+                    let mem = sess.memory();
+                    let peb64 = rdbg_win32::ffi::query_peb(sess.process_handle()).ok();
+                    let peb32 = rdbg_win32::ffi::query_wow64_peb(sess.process_handle());
+                    let read_u32 = |addr: u64| -> Option<u32> {
+                        let b = mem.read_exact(addr, 4).ok()?;
+                        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    };
+                    let read_u64 = |addr: u64| -> Option<u64> {
+                        let b = mem.read_exact(addr, 8).ok()?;
+                        Some(u64::from_le_bytes(b.try_into().ok()?))
+                    };
+                    let mut out = json!({});
+                    if let Some(base) = peb64 {
+                        out["peb64"] = json!({
+                            "address": format!("0x{base:x}"),
+                            "BeingDebugged": mem.read_exact(base + 0x02, 1).ok().map(|b| b[0]),
+                            "ImageBaseAddress": read_u64(base + 0x10).map(|v| format!("0x{v:x}")),
+                            "Ldr": read_u64(base + 0x18).map(|v| format!("0x{v:x}")),
+                            "ProcessHeap": read_u64(base + 0x30).map(|v| format!("0x{v:x}")),
+                            "NtGlobalFlag": read_u32(base + 0xBC).map(|v| format!("0x{v:x}")),
+                        });
+                    }
+                    if let Some(base) = peb32 {
+                        out["peb32"] = json!({
+                            "address": format!("0x{base:x}"),
+                            "BeingDebugged": mem.read_exact(base + 0x02, 1).ok().map(|b| b[0]),
+                            "ImageBaseAddress": read_u32(base + 0x08).map(|v| format!("0x{v:x}")),
+                            "Ldr": read_u32(base + 0x0C).map(|v| format!("0x{v:x}")),
+                            "ProcessHeap": read_u32(base + 0x18).map(|v| format!("0x{v:x}")),
+                            "NtGlobalFlag": read_u32(base + 0x68).map(|v| format!("0x{v:x}")),
+                        });
+                    }
+                    Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+                }
+                "teb" => {
+                    let mem = sess.memory();
+                    let teb = sess
+                        .threads
+                        .iter()
+                        .find(|t| t.tid == sess.active_tid)
+                        .map(|t| t.teb_address)
+                        .unwrap_or(0);
+                    if teb == 0 {
+                        return Err(String::from("active thread TEB is unavailable"));
+                    }
+                    let read_u32 = |addr: u64| -> Option<u32> {
+                        let b = mem.read_exact(addr, 4).ok()?;
+                        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    };
+                    let read_u64 = |addr: u64| -> Option<u64> {
+                        let b = mem.read_exact(addr, 8).ok()?;
+                        Some(u64::from_le_bytes(b.try_into().ok()?))
+                    };
+                    let teb32 = teb.saturating_add(0x2000);
+                    let out = json!({
+                        "tid": sess.active_tid,
+                        "teb64": format!("0x{teb:x}"),
+                        "StackBase": read_u64(teb + 0x08).map(|v| format!("0x{v:x}")),
+                        "StackLimit": read_u64(teb + 0x10).map(|v| format!("0x{v:x}")),
+                        "Peb64": read_u64(teb + 0x60).map(|v| format!("0x{v:x}")),
+                        "LastErrorValue": read_u32(teb + 0x68),
+                        "teb32_ExceptionList": read_u32(teb32).map(|v| format!("0x{v:x}")),
+                    });
+                    Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+                }
                 "maps" => {
                     let rows = sess.memory_map();
                     let mut lines = vec![

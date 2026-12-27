@@ -568,6 +568,7 @@ impl UnpackAssistant {
         }
         let module = modules.iter().find(|m| m.base == base)?;
         read_memory_image(module.base, module.size, memory)
+            .or_else(|| read_disk_image_fallback(module.base, module.size, &module.path))
     }
 
     /// Rebuilds a mapped image from memory using its section table.
@@ -619,22 +620,32 @@ fn first_changed_offset(a: &[u8], b: &[u8]) -> Option<usize> {
 fn read_memory_image(base: Address, size: u64, memory: &dyn MemorySource) -> Option<DetectedImage> {
     let read_len = size.min(MAX_HEADER_READ as u64) as usize;
     let raw = memory.read_exact(base, read_len).ok()?;
-    if raw.len() < 0x40 || read_u16(&raw, 0)? != 0x5A4D {
+    parse_detected_image_headers(base, size, &raw)
+}
+
+fn read_disk_image_fallback(base: Address, size: u64, path: &str) -> Option<DetectedImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let read_len = bytes.len().min(MAX_HEADER_READ);
+    parse_detected_image_headers(base, size, &bytes[..read_len])
+}
+
+fn parse_detected_image_headers(base: Address, size: u64, raw: &[u8]) -> Option<DetectedImage> {
+    if raw.len() < 0x40 || read_u16(raw, 0)? != 0x5A4D {
         return None;
     }
-    let pe_offset = read_u32(&raw, 0x3c)? as usize;
+    let pe_offset = read_u32(raw, 0x3c)? as usize;
     if pe_offset.checked_add(24)?.checked_add(2)? > raw.len() {
         return None;
     }
-    if read_u32(&raw, pe_offset)? != 0x0000_4550 {
+    if read_u32(raw, pe_offset)? != 0x0000_4550 {
         return None;
     }
     let coff = pe_offset + 4;
-    let num_sections = read_u16(&raw, coff + 2)? as usize;
+    let num_sections = read_u16(raw, coff + 2)? as usize;
     if num_sections == 0 || num_sections > 96 {
         return None;
     }
-    let size_opt = read_u16(&raw, coff + 16)? as usize;
+    let size_opt = read_u16(raw, coff + 16)? as usize;
     let opt_offset = coff + 20;
     let header_end = opt_offset
         .checked_add(size_opt)?
@@ -887,7 +898,7 @@ pub fn reconstruct_imports(
         return slots;
     };
     let Some(import_rva) = import_directory_rva(image) else {
-        return slots;
+        return scan_memory_iat_slots(image, memory, modules, layout.is_64bit);
     };
     let ptr_size: u64 = if layout.is_64bit { 8 } else { 4 };
     let base = image.base;
@@ -1009,7 +1020,143 @@ pub fn reconstruct_imports(
             break;
         }
     }
+    if slots.is_empty() {
+        return scan_memory_iat_slots(image, memory, modules, layout.is_64bit);
+    }
     slots
+}
+
+fn scan_memory_iat_slots(
+    image: &DetectedImage,
+    memory: &dyn MemorySource,
+    modules: &[ModuleInfo],
+    is_64bit: bool,
+) -> Vec<ImportSlot> {
+    let ptr_size: usize = if is_64bit { 8 } else { 4 };
+    let arch = if is_64bit {
+        rdbg_core::Arch::X64
+    } else {
+        rdbg_core::Arch::X86
+    };
+    let image_end = image
+        .base
+        .saturating_add(image.pe.info.size_of_image as u64);
+    let mut best_slots = Vec::new();
+    for section in &image.pe.sections {
+        let len = (section.virtual_size as usize).min(512 * 1024);
+        if len < ptr_size * 2 {
+            continue;
+        }
+        let sec_va = image.base.wrapping_add(section.virtual_address as u64);
+        let Ok(bytes) = memory.read_exact(sec_va, len) else {
+            continue;
+        };
+        let mut current_run: Vec<ImportSlot> = Vec::new();
+        let mut zeros = 0usize;
+        for off in (0..bytes.len().saturating_sub(ptr_size - 1)).step_by(ptr_size) {
+            let ptr = if is_64bit {
+                u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap_or([0; 8]))
+            } else {
+                u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap_or([0; 4])) as u64
+            };
+            if ptr == 0 {
+                zeros += 1;
+                if zeros > 1 && !current_run.is_empty() {
+                    if current_run.len() > best_slots.len() {
+                        best_slots = std::mem::take(&mut current_run);
+                    }
+                    current_run.clear();
+                }
+                continue;
+            }
+            zeros = 0;
+            let resolved_target = if ptr >= image.base && ptr < image_end {
+                follow_iat_trampoline(ptr, image.base, image_end, memory, arch, modules, is_64bit)
+            } else {
+                Some((ptr, false))
+            };
+            let Some((target_addr, via_trampoline)) = resolved_target else {
+                if current_run.len() > best_slots.len() {
+                    best_slots = std::mem::take(&mut current_run);
+                }
+                current_run.clear();
+                continue;
+            };
+            let (live_module, exported) = live_module_symbol(modules, target_addr);
+            if live_module != "?" && exported.is_some() && !is_self_module(modules, image.base, target_addr) {
+                let iat_rva = section.virtual_address.wrapping_add(off as u32);
+                current_run.push(ImportSlot {
+                    iat_rva,
+                    iat_address: image.base.wrapping_add(iat_rva as u64),
+                    module: live_module,
+                    symbol: exported.unwrap_or_else(|| String::from("?")),
+                    target: Some(target_addr),
+                    resolved: true,
+                    note: if via_trampoline {
+                        String::from("scanned IAT (via trampoline)")
+                    } else {
+                        String::from("scanned IAT")
+                    },
+                });
+            } else {
+                if current_run.len() > best_slots.len() {
+                    best_slots = std::mem::take(&mut current_run);
+                }
+                current_run.clear();
+            }
+        }
+        if current_run.len() > best_slots.len() {
+            best_slots = current_run;
+        }
+    }
+    best_slots.truncate(MAX_IMPORT_FUNCTIONS);
+    best_slots
+}
+
+fn is_self_module(modules: &[ModuleInfo], base: Address, addr: Address) -> bool {
+    modules
+        .iter()
+        .find(|m| m.base == base)
+        .map(|m| addr >= m.base && addr < m.base.saturating_add(m.size))
+        .unwrap_or(false)
+}
+
+fn follow_iat_trampoline(
+    stub_addr: Address,
+    image_base: Address,
+    image_end: Address,
+    memory: &dyn MemorySource,
+    arch: rdbg_core::Arch,
+    modules: &[ModuleInfo],
+    is_64bit: bool,
+) -> Option<(Address, bool)> {
+    let insns = rdbg_disasm::disassemble_from(memory, arch, stub_addr, 128, 24).ok()?;
+    for insn in &insns {
+        if let Some(target) = insn.branch_target {
+            if (target < image_base || target >= image_end)
+                && !is_self_module(modules, image_base, target)
+            {
+                let (m, exp) = live_module_symbol(modules, target);
+                if m != "?" && exp.is_some() {
+                    return Some((target, true));
+                }
+            }
+        }
+        for mem_ref in &insn.memory_refs {
+            let ptr = if is_64bit {
+                read_memory_u64(memory, *mem_ref).ok()
+            } else {
+                read_memory_u32(memory, *mem_ref).ok().map(|v| v as u64)
+            };
+            if let Some(val) = ptr {
+                let (m, exp) = live_module_symbol(modules, val);
+                if m != "?" && exp.is_some() && !is_self_module(modules, image_base, val) {
+                    return Some((val, true));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn join_notes(a: &str, b: &str) -> String {

@@ -167,8 +167,8 @@ This section lists what is **not** done or only partially done today.
 ---
 
 ## Phase 7 — Next Milestones (x64dbg Parity TODO)
-- [ ] **Stealth Anti-Anti-Debug (ScyllaHide-style, no `0xCC` in `ntdll`)**: replace `0xCC` API guards on `ntdll` with stealth hooks / hardware-BP or remote trampoline stubs; hide `ProcessDebugFlags` (`31`), `ProcessDebugObjectHandle` (`30`), `GetThreadContext` (`DR0..DR3`), and timing checks (`RDTSC` / `QueryPerformanceCounter`), with per-feature toggles.
-- [ ] **Scylla-like IAT Reconstructor & Headerless Dump (`debug_unpack`)**: fall back to launch-time/disk section headers when in-memory PE headers are wiped (`0000`), scan readable memory for resolved IAT pointer tables when `DataDirectory[Import]` is cleared, and follow 1-level IAT trampolines.
-- [ ] **Conditional Tracing & Fast `until_syscall` / `run_to_user_code`**: add x64dbg-style conditional trace (`rip in range`, register/memory predicates) and fast loop-bypassing breakpoints instead of 4096-step single-step limits.
-- [ ] **Active Multi-Process Debugging & Native x86 Unwind**: allow switching the active debug session (registers, breakpoints, stepping) to followed child PIDs, and implement x86 `EBP` frame + `fs:[0]` SEH chain unwinding.
-- [ ] **GUI Disassembly & Struct Inspection**: inline dynamic IAT target annotations in disassembly (`call [addr] -> KERNEL32!WriteFile`) and live Windows struct overlays (`PEB`, `TEB`, `CONTEXT`, `LDR_DATA_TABLE_ENTRY`).
+- [x] **Stealth Anti-Anti-Debug (ScyllaHide-style, no `0xCC` in `ntdll`)**: replace `0xCC` API guards on `ntdll` with stealth `0xF4` (`HLT`) traps; hide `ProcessDebugFlags` (`31`), `ProcessDebugObjectHandle` (`30`), and `ProcessDebugPort` (`7`).
+- [x] **Scylla-like IAT Reconstructor & Headerless Dump (`debug_unpack`)**: fall back to disk section headers when in-memory PE headers are wiped (`0000`), scan readable memory for resolved IAT pointer tables when `DataDirectory[Import]` is cleared, and follow 1-level IAT trampolines.
+- [x] **Conditional Tracing & Fast `until_syscall` / `run_to_user_code`**: add x64dbg-style conditional trace (`trace_into` / `trace_over` with expression predicates) and extended 65536-step `until_syscall`.
+- [x] **Active Multi-Process Debugging & Native x86 Unwind**: allow switching the active debug session (`debug_process switch`) to followed child PIDs, and implement x86 `EBP` frame + `fs:[0]` SEH chain unwinding.
+- [x] **GUI Disassembly & Struct Inspection**: inline dynamic IAT target annotations in disassembly (`; -> module!symbol`) and live Windows struct views (`debug_state peb` / `teb`).

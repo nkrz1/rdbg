@@ -81,9 +81,9 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "pid": { "type": "integer" } },
             "required": ["pid"]
         })),
-        tool("debug_control", "Control execution: continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history (with index), until_return, until_syscall, run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
+        tool("debug_control", "Control execution: continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history (with index), until_return, until_syscall, trace_into, trace_over (with condition, max_steps), run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
             "type": "object",
-            "properties": { "action": { "type": "string" }, "address": { "type": "string" }, "index": { "type": "integer" } },
+            "properties": { "action": { "type": "string" }, "address": { "type": "string" }, "index": { "type": "integer" }, "condition": { "type": "string" }, "max_steps": { "type": "integer" } },
             "required": ["action"]
         })),
         tool("debug_history", "Reverse-debug history with memory journal: list, clear, goto (index)", json!({
@@ -101,12 +101,12 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "action": { "type": "string" } },
             "required": ["action"]
         })),
-        tool("debug_process", "Multi-process debugging: tree/list (parent/child), follow_on, follow_off, follow_status, attach (pid), detach (pid)", json!({
+        tool("debug_process", "Multi-process debugging: tree/list (parent/child), follow_on, follow_off, follow_status, attach (pid), detach (pid), switch (pid)", json!({
             "type": "object",
             "properties": { "action": { "type": "string" }, "pid": { "type": "integer" } },
             "required": ["action"]
         })),
-        tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, breakpoints, history, seh, tls or processes", json!({
+        tool("debug_state", "Inspect live registers (optional frame index from the callstack), callstack, stack, modules, threads, maps, breakpoints, history, seh, tls, processes, peb or teb", json!({
             "type": "object",
             "properties": { "view": { "type": "string" }, "frame": { "type": "integer" } },
             "required": ["view"]

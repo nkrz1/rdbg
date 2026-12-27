@@ -1,7 +1,8 @@
 use std::fs;
 
 use rdbg_core::{
-    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, ModuleInfo, ThreadInfo,
+    format_snapshot_diff, format_snapshot_summary, Address, Breakpoint, MemorySource, ModuleInfo,
+    ThreadInfo,
 };
 use rdbg_pe::{export_1337, parse_1337, PeImage};
 
@@ -837,6 +838,51 @@ pub fn seh_entries(sess: &DebugSession) -> Vec<SehCandidate> {
             scope_end: handler.scope_end,
             jump_target: handler.jump_target,
         });
+    }
+    if out.is_empty() && sess.arch() == rdbg_core::Arch::X86 {
+        if let Some(teb) = sess
+            .threads
+            .iter()
+            .find(|t| t.tid == sess.active_tid)
+            .map(|t| t.teb_address)
+            .filter(|&t| t != 0)
+        {
+            let mem = sess.memory();
+            let teb32 = teb.saturating_add(0x2000);
+            if let Ok(head) = mem.read_exact(teb32, 4) {
+                let mut node = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as u64;
+                for _ in 0..32 {
+                    if node == 0 || node == 0xFFFF_FFFF {
+                        break;
+                    }
+                    let Ok(rec) = mem.read_exact(node, 8) else {
+                        break;
+                    };
+                    let next = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as u64;
+                    let handler = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as u64;
+                    let module = sess
+                        .modules
+                        .iter()
+                        .find(|m| handler >= m.base && handler < m.base.saturating_add(m.size))
+                        .map(|m| format!("{}+0x{:x}", m.name, handler - m.base))
+                        .unwrap_or_else(|| format!("0x{handler:x}"));
+                    out.push(SehCandidate {
+                        kind: String::from("fs:[0]"),
+                        function: None,
+                        slot: Some(node),
+                        handler,
+                        module,
+                        scope_begin: None,
+                        scope_end: None,
+                        jump_target: None,
+                    });
+                    if next <= node {
+                        break;
+                    }
+                    node = next;
+                }
+            }
+        }
     }
     if out.is_empty() {
         for (slot, handler, module) in sess.stack_scan_candidates().into_iter().take(32) {
