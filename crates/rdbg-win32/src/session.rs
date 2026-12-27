@@ -1774,6 +1774,9 @@ impl DebugSession {
 
     pub fn stop(mut self) -> Result<()> {
         self.cleanup_followed();
+        if self.exited.is_some() {
+            return Ok(());
+        }
         let _ = self.resume_pending();
         self.terminate_and_drain()
     }
@@ -2550,7 +2553,7 @@ impl DebugSession {
             if let Some(ep) = self
                 .main_module()
                 .filter(|m| m.entry_point != 0)
-                .map(|m| m.base.saturating_add(m.entry_point))
+                .map(|m| m.entry_point)
             {
                 if self.breakpoints.set_temp_software(self.process, ep).is_ok() {
                     self.hw_rearm_on_entry = true;

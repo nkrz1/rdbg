@@ -35,13 +35,7 @@ pub(crate) fn dispatch_debug(
         "debug_control" => {
             let action = req_str(args, "action")?;
             let sess = state.session.as_mut().ok_or("no active debug session")?;
-            let mut process_exited = false;
-            let mut stop_outcome = |reason: rdbg_core::StopReason| {
-                if matches!(&reason, rdbg_core::StopReason::ProcessExit(_)) {
-                    process_exited = true;
-                }
-                format!("{reason:?}")
-            };
+            let stop_outcome = |reason: rdbg_core::StopReason| format!("{reason:?}");
             let res = match action {
                 "continue" => stop_outcome(sess.continue_run().map_err(|e| e.to_string())?),
                 "break_now" => stop_outcome(sess.break_now().map_err(|e| e.to_string())?),
@@ -114,9 +108,6 @@ pub(crate) fn dispatch_debug(
                 }
                 _ => return Err(format!("unknown action: {action}")),
             };
-            if process_exited {
-                state.session = None;
-            }
             Ok(res)
         }
         "debug_thread" => {
