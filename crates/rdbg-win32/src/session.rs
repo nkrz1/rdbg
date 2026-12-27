@@ -913,7 +913,7 @@ impl DebugSession {
                     if let Ok(id) = self.breakpoints.add_software(self.process, target) {
                         self.api_hooks.push(ApiHook {
                             address: target,
-                            name: format!("{dll}!{func}"),
+                            name: func.to_string(),
                             bp_id: id,
                             owned_bp: true,
                             auto: true,
