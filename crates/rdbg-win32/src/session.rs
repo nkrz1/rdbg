@@ -1590,20 +1590,50 @@ impl DebugSession {
         self.ensure_not_polling()?;
         let mem = self.memory();
         let limit = max_steps.clamp(1, 100_000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
         for step_idx in 0..limit {
             let step = if step_over_calls {
-                self.step_over()?
+                let regs = self.registers()?;
+                let insns = disassemble_from(&mem, self.arch(), regs.rip, 16, 1)?;
+                if let Some(insn) = insns
+                    .first()
+                    .filter(|i| matches!(i.flow, InsnFlow::Call | InsnFlow::IndirectCall))
+                {
+                    let next_ip = insn.address + insn.bytes.len() as u64;
+                    self.breakpoints.set_temp_software(self.process, next_ip)?;
+                    self.continue_run_internal()?
+                } else {
+                    self.step_into_raw()?
+                }
             } else {
-                self.step_into()?
+                self.step_into_raw()?
             };
             if !matches!(step, StopReason::SingleStep) {
+                self.refresh_state()?;
                 return Ok(step);
             }
             let regs = self.registers()?;
+            if self.trace.enabled {
+                let text = disassemble_from(&mem, self.arch(), regs.rip, 16, 1)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+                    .map(|i| i.text)
+                    .unwrap_or_else(|| "???".into());
+                self.trace.record(self.active_tid, regs.rip, text, regs.clone());
+            }
             if eval_condition(condition, &regs, Some(&mem), (step_idx + 1) as u64)? {
+                self.refresh_state()?;
                 return Ok(StopReason::SingleStep);
             }
+            if std::time::Instant::now() >= deadline {
+                self.refresh_state()?;
+                return Err(RdbgError::Unsupported(format!(
+                    "trace timeout (4s) after {} steps; condition '{condition}' not met",
+                    step_idx + 1
+                )));
+            }
         }
+        self.refresh_state()?;
         Err(RdbgError::Unsupported(format!(
             "trace condition '{condition}' not met within {limit} steps"
         )))
