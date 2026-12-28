@@ -1,5 +1,26 @@
 use super::*;
 
+fn preview_ascii_or_wide(bytes: &[u8]) -> Option<String> {
+    let ascii_len = bytes
+        .iter()
+        .take_while(|&&b| b.is_ascii_graphic() || b == b' ')
+        .count();
+    if ascii_len >= 4 && bytes.get(ascii_len) == Some(&0) {
+        return Some(String::from_utf8_lossy(&bytes[..ascii_len]).into_owned());
+    }
+    let mut wide = Vec::new();
+    for chunk in bytes.chunks_exact(2) {
+        if chunk[1] == 0 && (chunk[0].is_ascii_graphic() || chunk[0] == b' ') {
+            wide.push(chunk[0]);
+        } else if chunk == [0, 0] && wide.len() >= 4 {
+            return Some(String::from_utf8_lossy(&wide).into_owned());
+        } else {
+            break;
+        }
+    }
+    None
+}
+
 pub(crate) fn dispatch_analysis(
     state: &mut McpEngineState,
     name: &str,
@@ -22,12 +43,12 @@ pub(crate) fn dispatch_analysis(
                 .into_iter()
                 .map(|i| {
                     let mut line = format!("0x{:016x}: {}", i.address, i.text);
-                    if let Some(sess) = state.session.as_ref() {
-                        if matches!(
-                            i.flow,
-                            InsnFlow::IndirectCall | InsnFlow::UnconditionalBranch | InsnFlow::Call
-                        ) {
-                            if let Some(&mem_addr) = i.memory_refs.first() {
+                    if let Some(&mem_addr) = i.memory_refs.first() {
+                        if let Some(sess) = state.session.as_ref() {
+                            if matches!(
+                                i.flow,
+                                InsnFlow::IndirectCall | InsnFlow::UnconditionalBranch | InsnFlow::Call
+                            ) {
                                 if let Ok(bytes) = src.read_exact(mem_addr, ptr_size) {
                                     let ptr = if ptr_size == 8 {
                                         u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]))
@@ -39,9 +60,15 @@ pub(crate) fn dispatch_analysis(
                                         let sym = sess.format_symbol(ptr);
                                         if !sym.starts_with("0x") {
                                             line.push_str(&format!(" ; -> {sym}"));
+                                            return line;
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if let Ok(preview) = src.read_exact(mem_addr, 48) {
+                            if let Some(s) = preview_ascii_or_wide(&preview) {
+                                line.push_str(&format!(" ; \"{s}\""));
                             }
                         }
                     }

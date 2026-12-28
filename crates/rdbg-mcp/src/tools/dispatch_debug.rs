@@ -38,6 +38,26 @@ pub(crate) fn dispatch_debug(
             let stop_outcome = |reason: rdbg_core::StopReason| format!("{reason:?}");
             let res = match action {
                 "continue" => stop_outcome(sess.continue_run().map_err(|e| e.to_string())?),
+                "pass_exception" => {
+                    stop_outcome(sess.continue_exception(false).map_err(|e| e.to_string())?)
+                }
+                "swallow_exception" => {
+                    stop_outcome(sess.continue_exception(true).map_err(|e| e.to_string())?)
+                }
+                "ignore_exception" => {
+                    let code = args
+                        .get("address")
+                        .and_then(|v| v.as_str())
+                        .and_then(parse_hex)
+                        .ok_or("missing hex exception code in 'address'")?
+                        as u32;
+                    sess.ignore_exception_code(code);
+                    format!("ignoring exception 0x{code:08x}")
+                }
+                "ignore_first_chance" => {
+                    sess.ignore_first_chance = !sess.ignore_first_chance;
+                    format!("ignore_first_chance={}", sess.ignore_first_chance)
+                }
                 "break_now" => stop_outcome(sess.break_now().map_err(|e| e.to_string())?),
                 "step_into" => stop_outcome(sess.step_into().map_err(|e| e.to_string())?),
                 "step_over" => stop_outcome(sess.step_over().map_err(|e| e.to_string())?),

@@ -136,6 +136,7 @@ enum ApiGuardKind {
     NtClose,
     SetHandleProtection,
     QueryObject,
+    QuerySystemInfo,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +163,8 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
     ("ntdll.dll", "ZwSetInformationObject", ApiGuardKind::SetHandleProtection),
     ("ntdll.dll", "NtQueryObject", ApiGuardKind::QueryObject),
     ("ntdll.dll", "ZwQueryObject", ApiGuardKind::QueryObject),
+    ("ntdll.dll", "NtQuerySystemInformation", ApiGuardKind::QuerySystemInfo),
+    ("ntdll.dll", "ZwQuerySystemInformation", ApiGuardKind::QuerySystemInfo),
 ];
 
 const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
@@ -1441,6 +1444,28 @@ impl DebugSession {
     pub fn continue_run(&mut self) -> Result<StopReason> {
         self.history.clear();
         self.continue_run_internal()
+    }
+
+    pub fn continue_exception(&mut self, handled: bool) -> Result<StopReason> {
+        self.ensure_not_polling()?;
+        if let Some(code) = self.exited {
+            return Ok(StopReason::ProcessExit(code));
+        }
+        if let Some((pid, tid, _)) = self.pending_continue.take() {
+            let status = if handled {
+                DBG_CONTINUE
+            } else {
+                DBG_EXCEPTION_NOT_HANDLED
+            };
+            self.pending_continue = Some((pid, tid, status));
+        }
+        self.continue_run()
+    }
+
+    pub fn ignore_exception_code(&mut self, code: u32) {
+        if !self.exception_ignore_ranges.contains(&(code, code)) {
+            self.exception_ignore_ranges.push((code, code));
+        }
     }
 
     fn continue_run_internal(&mut self) -> Result<StopReason> {
@@ -3549,6 +3574,17 @@ impl DebugSession {
                 let list = self.spoofed_object_type_list(regs.r8)?;
                 write_guard_output(self.process, regs.r8, &list);
                 Some((0, Some(needed)))
+            }
+            ApiGuardKind::QuerySystemInfo => {
+                if regs.rcx == 0x23 && regs.rdx != 0 && regs.r8 >= 2 {
+                    // SystemKernelDebuggerInformation: [KernelDebuggerEnabled=0, KernelDebuggerNotPresent=1]
+                    write_guard_output(self.process, regs.rdx, &[0u8, 1u8]);
+                    if regs.r9 != 0 {
+                        let _ = ffi::write_memory_forced(self.process, regs.r9, &2u32.to_le_bytes());
+                    }
+                    return Some((0, None));
+                }
+                None
             }
         }
     }

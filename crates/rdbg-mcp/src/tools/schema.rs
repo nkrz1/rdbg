@@ -81,7 +81,7 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "properties": { "pid": { "type": "integer" } },
             "required": ["pid"]
         })),
-        tool("debug_control", "Control execution: continue, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history (with index), until_return, until_syscall, trace_into, trace_over (with condition, max_steps), run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
+        tool("debug_control", "Control execution: continue, pass_exception, swallow_exception, ignore_exception, ignore_first_chance, break_now, step_into, step_over, step_out, step_back, step_forward, goto_history (with index), until_return, until_syscall, trace_into, trace_over (with condition, max_steps), run_to_user_code, run_to_cursor, set_rip, refresh, restart, detach, stop", json!({
             "type": "object",
             "properties": { "action": { "type": "string" }, "address": { "type": "string" }, "index": { "type": "integer" }, "condition": { "type": "string" }, "max_steps": { "type": "integer" } },
             "required": ["action"]

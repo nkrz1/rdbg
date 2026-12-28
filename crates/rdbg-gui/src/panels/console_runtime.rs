@@ -2,6 +2,9 @@ pub(crate) fn is_runtime_console_cmd(head: &str) -> bool {
     matches!(
         head,
         "c" | "continue"
+            | "pass"
+            | "swallow"
+            | "exc"
             | "breaknow"
             | "break"
             | "si"

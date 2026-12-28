@@ -74,6 +74,43 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 process_exited = log_stop_result(state, result);
             }
         }
+        "pass" => {
+            process_exited = log_stop_result(state, sess.continue_exception(false));
+        }
+        "swallow" => {
+            process_exited = log_stop_result(state, sess.continue_exception(true));
+        }
+        "exc" => {
+            let sub = parts.get(1).copied().unwrap_or("list").to_ascii_lowercase();
+            match sub.as_str() {
+                "ignore" => {
+                    if let Some(code) = parts.get(2).and_then(|s| parse_hex(s)) {
+                        sess.ignore_exception_code(code as u32);
+                        push_log(state, format!("ignoring exception 0x{:08x}", code as u32));
+                    } else {
+                        push_log(state, "usage: exc ignore 0xCODE".into());
+                    }
+                }
+                "first" => {
+                    sess.ignore_first_chance = !sess.ignore_first_chance;
+                    push_log(state, format!("ignore_first_chance={}", sess.ignore_first_chance));
+                }
+                "clear" => {
+                    sess.exception_ignore_ranges.clear();
+                    push_log(state, "cleared ignored exception ranges".into());
+                }
+                _ => {
+                    push_log(
+                        state,
+                        format!(
+                            "ignore_first_chance={} ignored_ranges={}",
+                            sess.ignore_first_chance,
+                            sess.exception_ignore_ranges.len()
+                        ),
+                    );
+                }
+            }
+        }
         "breaknow" | "break" => {
             process_exited = log_stop_result(state, sess.break_now());
         }
