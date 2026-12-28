@@ -320,19 +320,143 @@ pub struct DebugSession {
     anti_debug_guards_enabled: bool,
 }
 
+struct DllLaunchInfo {
+    dll_path: String,
+    entry_rva: u32,
+}
+
+fn strip_verbatim_prefix(path: &str) -> String {
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
+fn rundll32_host_path(is_64bit: bool) -> String {
+    let windir = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string());
+    if !is_64bit {
+        let wow64 = Path::new(&windir).join("SysWOW64").join("rundll32.exe");
+        if wow64.exists() {
+            return wow64.to_string_lossy().into_owned();
+        }
+    }
+    Path::new(&windir)
+        .join("System32")
+        .join("rundll32.exe")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn resolve_launch_target(target_path: &str, args: &str) -> (String, String, Option<DllLaunchInfo>) {
+    let Ok(bytes) = std::fs::read(target_path) else {
+        return (target_path.to_string(), args.to_string(), None);
+    };
+    let Ok(pe) = rdbg_pe::PeImage::parse(bytes) else {
+        return (target_path.to_string(), args.to_string(), None);
+    };
+    if pe.info.characteristics & 0x2000 == 0 {
+        return (target_path.to_string(), args.to_string(), None);
+    }
+    let abs_dll = std::fs::canonicalize(target_path)
+        .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+        .unwrap_or_else(|_| target_path.to_string());
+    let host = rundll32_host_path(pe.info.is_64bit);
+    let trimmed = args.trim();
+    let host_args = if trimmed.is_empty() {
+        format!("\"{abs_dll}\",#0")
+    } else if trimmed.starts_with(',') {
+        format!("\"{abs_dll}\"{trimmed}")
+    } else {
+        format!("\"{abs_dll}\",{trimmed}")
+    };
+    let info = DllLaunchInfo {
+        dll_path: abs_dll,
+        entry_rva: pe.info.entry_point_rva,
+    };
+    (host, host_args, Some(info))
+}
+
+fn paths_match_module(loaded_path: &str, target_dll: &str) -> bool {
+    let a = strip_verbatim_prefix(loaded_path);
+    let b = strip_verbatim_prefix(target_dll);
+    if a.eq_ignore_ascii_case(&b) {
+        return true;
+    }
+    match (Path::new(&a).file_name(), Path::new(&b).file_name()) {
+        (Some(fa), Some(fb)) => fa.to_string_lossy().eq_ignore_ascii_case(&fb.to_string_lossy()),
+        _ => false,
+    }
+}
+
 impl DebugSession {
     pub fn launch(exe_path: &str, args: &str, env_block: Option<&[u16]>) -> Result<Self> {
-        let (process, thread, pid, tid) = ffi::create_debug_process(exe_path, args, env_block)?;
+        let (launch_exe, launch_args, dll_info) = resolve_launch_target(exe_path, args);
+        let (process, thread, pid, tid) =
+            ffi::create_debug_process(&launch_exe, &launch_args, env_block)?;
         ffi::close_handle(thread);
-        let mut session = Self::new_with_handle(pid, tid, process, Some(exe_path.to_string()), args);
+        let mut session =
+            Self::new_with_handle(pid, tid, process, Some(exe_path.to_string()), args);
         let _ = session.wait_until_pause(5000)?;
         session.refresh_state()?;
+        if let Some(dll) = dll_info.as_ref() {
+            session.advance_to_dll_entry(dll)?;
+        }
         let _ = session.unpack_observe();
         session.install_api_guards();
         if session.break_on_tls_callbacks {
             let _ = session.install_tls_breakpoints();
         }
         Ok(session)
+    }
+
+    fn advance_to_dll_entry(&mut self, dll: &DllLaunchInfo) -> Result<()> {
+        let prev_break_on_dll = self.break_on_dll_load;
+        self.break_on_dll_load = true;
+        let mut loaded_base = self
+            .modules
+            .iter()
+            .find(|m| paths_match_module(&m.path, &dll.dll_path))
+            .map(|m| m.base);
+        while loaded_base.is_none() {
+            let reason = self.continue_run_internal()?;
+            match reason {
+                StopReason::DllLoad(ref path) if paths_match_module(path, &dll.dll_path) => {
+                    loaded_base = self
+                        .modules
+                        .iter()
+                        .find(|m| paths_match_module(&m.path, &dll.dll_path))
+                        .map(|m| m.base)
+                        .or_else(|| {
+                            self.events
+                                .events()
+                                .iter()
+                                .rev()
+                                .find(|e| {
+                                    e.kind == DiagnosticKind::ModuleLoaded
+                                        && paths_match_module(&e.detail, &dll.dll_path)
+                                })
+                                .and_then(|e| e.address)
+                        });
+                    break;
+                }
+                StopReason::DllLoad(_) => continue,
+                _ => break,
+            }
+        }
+        self.break_on_dll_load = prev_break_on_dll;
+        if let Some(base) = loaded_base {
+            if dll.entry_rva != 0 {
+                let entry_va = base + dll.entry_rva as u64;
+                if self
+                    .breakpoints
+                    .set_temp_software(self.process, entry_va)
+                    .is_ok()
+                {
+                    let _ = self.continue_run_internal()?;
+                }
+            }
+            self.refresh_state()?;
+        }
+        Ok(())
     }
 
     pub fn attach(pid: u32) -> Result<Self> {
@@ -2323,11 +2447,14 @@ impl DebugSession {
         self.checkpoints.clear();
         self.unpack.clear();
         self.unpack_last_pc = None;
-        let (process, thread, pid, tid) = ffi::create_debug_process(&exe, &args, None)?;
+        let (launch_exe, launch_args, dll_info) = resolve_launch_target(&exe, &args);
+        let (process, thread, pid, tid) =
+            ffi::create_debug_process(&launch_exe, &launch_args, None)?;
         ffi::close_handle(thread);
         self.process = process;
         self.pid = pid;
         self.active_tid = tid;
+        self.is_x86 = ffi::query_wow64_peb(process).is_some();
         self.exited = None;
         self.entered_main = false;
         self.initial_break_seen = false;
@@ -2368,6 +2495,11 @@ impl DebugSession {
         let wait_result = self.wait_until_pause(5000);
         self.break_on_dll_load = break_dll;
         self.break_on_dll_unload = break_unload;
+        if let Some(dll) = dll_info.as_ref() {
+            if wait_result.is_ok() {
+                self.advance_to_dll_entry(dll)?;
+            }
+        }
         self.break_on_thread_create = break_thread_create;
         self.break_on_thread_exit = break_thread_exit;
         self.break_on_debug_strings = break_debug_strings;
@@ -4013,5 +4145,58 @@ mod tests {
             last = session.continue_run();
         }
         assert!(matches!(last, Ok(StopReason::ProcessExit(_))), "last: {last:?}");
+    }
+
+    #[test]
+    fn resolve_launch_target_wraps_dll_with_rundll32() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let dll64 = format!(r"{dir}\System32\version.dll");
+        let (host, args, info) = resolve_launch_target(&dll64, "");
+        assert!(host.to_ascii_lowercase().ends_with(r"\system32\rundll32.exe"));
+        assert!(args.contains("version.dll") && args.ends_with(",#0"));
+        assert!(info.is_some());
+
+        let dll32 = format!(r"{dir}\SysWOW64\version.dll");
+        if Path::new(&dll32).exists() {
+            let (host32, _, info32) = resolve_launch_target(&dll32, "MyExport");
+            assert!(host32.to_ascii_lowercase().ends_with(r"\syswow64\rundll32.exe"));
+            assert!(info32.is_some());
+        }
+        assert!(paths_match_module(r"\\?\C:\Windows\System32\VERSION.DLL", &dll64));
+    }
+
+    #[test]
+    fn launch_dll_loads_and_stops_at_entry_point() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let dll = format!(r"{dir}\System32\version.dll");
+        let bytes = std::fs::read(&dll).expect("read version.dll");
+        let pe = rdbg_pe::PeImage::parse(bytes).expect("parse version.dll");
+        let session = DebugSession::launch(&dll, "", None).expect("launch version.dll");
+        let loaded = session
+            .modules
+            .iter()
+            .find(|m| paths_match_module(&m.path, &dll))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mods: Vec<_> = session.modules.iter().map(|m| m.path.as_str()).collect();
+                let evs: Vec<_> = session
+                    .events
+                    .events()
+                    .iter()
+                    .rev()
+                    .take(10)
+                    .map(|e| format!("{:?}:{}", e.kind, e.detail))
+                    .collect();
+                let rip = session.registers().map(|r| r.rip).ok();
+                panic!(
+                    "version.dll not in modules (exited={:?}, rip={:?}, mods={:?}, events={:?})",
+                    session.exited, rip, mods, evs
+                );
+            });
+        if pe.info.entry_point_rva != 0 {
+            let regs = session.registers().expect("registers");
+            assert_eq!(regs.rip, loaded.base + pe.info.entry_point_rva as u64);
+        }
+        let _ = session.stop();
     }
 }
