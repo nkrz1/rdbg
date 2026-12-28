@@ -137,6 +137,7 @@ enum ApiGuardKind {
     SetHandleProtection,
     QueryObject,
     QuerySystemInfo,
+    GetContextThread,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -165,6 +166,8 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
     ("ntdll.dll", "ZwQueryObject", ApiGuardKind::QueryObject),
     ("ntdll.dll", "NtQuerySystemInformation", ApiGuardKind::QuerySystemInfo),
     ("ntdll.dll", "ZwQuerySystemInformation", ApiGuardKind::QuerySystemInfo),
+    ("ntdll.dll", "NtGetContextThread", ApiGuardKind::GetContextThread),
+    ("ntdll.dll", "ZwGetContextThread", ApiGuardKind::GetContextThread),
 ];
 
 const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
@@ -303,6 +306,7 @@ pub struct DebugSession {
     stepping: bool,
     is_x86: bool,
     api_guards: Vec<ApiGuard>,
+    guard_pending_contexts: Vec<(u32, Address, Address, u8)>,
     protected_handles: Vec<u64>,
     anti_debug_guards_enabled: bool,
 }
@@ -406,6 +410,7 @@ impl DebugSession {
             stepping: false,
             is_x86: ffi::query_wow64_peb(process).is_some(),
             api_guards: Vec::new(),
+            guard_pending_contexts: Vec::new(),
             protected_handles: Vec::new(),
             anti_debug_guards_enabled: true,
         };
@@ -2320,6 +2325,9 @@ impl DebugSession {
         self.pending_continue = None;
         self.rearm_sw_bp.clear();
         self.stop_on_rearm = false;
+        for (_, ret_addr, _, orig_byte) in self.guard_pending_contexts.drain(..) {
+            let _ = ffi::write_memory_forced(self.process, ret_addr, &[orig_byte]);
+        }
         self.protected_handles.clear();
         self.polling = false;
         self.events.clear();
@@ -2355,6 +2363,9 @@ impl DebugSession {
         self.break_on_debug_strings = break_debug_strings;
         wait_result?;
         self.api_guards.clear();
+        for (_, ret_addr, _, orig_byte) in self.guard_pending_contexts.drain(..) {
+            let _ = ffi::write_memory_forced(self.process, ret_addr, &[orig_byte]);
+        }
         self.protected_handles.clear();
         self.stepping = false;
         self.refresh_state()?;
@@ -2955,6 +2966,22 @@ impl DebugSession {
                     }
                 }
                 if is_breakpoint_code(code) {
+                    if let Some(pos) = self
+                        .guard_pending_contexts
+                        .iter()
+                        .position(|(t, ret_addr, _, _)| *t == tid && *ret_addr == addr)
+                    {
+                        let (_, ret_addr, p_ctx, orig_byte) =
+                            self.guard_pending_contexts.remove(pos);
+                        let _ = ffi::write_memory_forced(self.process, ret_addr, &[orig_byte]);
+                        self.scrub_debug_registers_in_context(p_ctx);
+                        if let Ok(mut regs) = ffi::get_thread_registers(tid) {
+                            regs.rip = ret_addr;
+                            let _ = ffi::set_thread_registers(tid, &regs);
+                        }
+                        ffi::continue_debug_event(pid, tid, DBG_CONTINUE)?;
+                        return Ok(None);
+                    }
                     if self.complete_api_call_return(pid, tid, addr)? {
                         return Ok(None);
                     }
@@ -3338,6 +3365,9 @@ impl DebugSession {
                 let _ = ffi::write_memory_forced(self.process, guard.address, &[guard.original_byte]);
             }
         }
+        for (_, ret_addr, _, orig_byte) in self.guard_pending_contexts.drain(..) {
+            let _ = ffi::write_memory_forced(self.process, ret_addr, &[orig_byte]);
+        }
         self.protected_handles.clear();
     }
 
@@ -3585,6 +3615,47 @@ impl DebugSession {
                     return Some((0, None));
                 }
                 None
+            }
+            ApiGuardKind::GetContextThread => {
+                let p_ctx = regs.rdx;
+                if p_ctx != 0 {
+                    let mut ret_raw = [0u8; 8];
+                    if ffi::read_memory(self.process, regs.rsp, &mut ret_raw).is_ok() {
+                        let ret_addr = u64::from_le_bytes(ret_raw);
+                        let mut orig = [0u8; 1];
+                        if ret_addr != 0
+                            && ffi::read_memory(self.process, ret_addr, &mut orig).is_ok()
+                            && orig[0] != 0xCC
+                            && ffi::write_memory_forced(self.process, ret_addr, &[0xCC]).is_ok()
+                        {
+                            self.guard_pending_contexts.push((
+                                self.active_tid,
+                                ret_addr,
+                                p_ctx,
+                                orig[0],
+                            ));
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn scrub_debug_registers_in_context(&self, p_ctx: Address) {
+        if self.target_is_x86() {
+            let mut flags = [0u8; 4];
+            if ffi::read_memory(self.process, p_ctx, &mut flags).is_ok()
+                && (u32::from_le_bytes(flags) & 0x10) != 0
+            {
+                let _ = ffi::write_memory_forced(self.process, p_ctx + 0x04, &[0u8; 24]);
+            }
+        } else {
+            let mut flags = [0u8; 4];
+            if ffi::read_memory(self.process, p_ctx + 0x30, &mut flags).is_ok()
+                && (u32::from_le_bytes(flags) & 0x10) != 0
+            {
+                let _ = ffi::write_memory_forced(self.process, p_ctx + 0x48, &[0u8; 48]);
             }
         }
     }
