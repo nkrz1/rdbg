@@ -318,28 +318,242 @@ fn render_drop_overlay(ctx: &egui::Context, mode: GuiMode) {
         });
 }
 
-fn render_toolbar_common(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
-    if let Some(addr) = mcp_addr {
-        ui.colored_label(egui::Color32::from_rgb(110, 210, 140), format!("MCP {addr}"));
-        ui.separator();
-    }
-    render_favorites_button(ui, state);
-    let settings_label = if state.settings.interface.disable_icons {
-        "Settings"
+fn icon_btn(ui: &mut egui::Ui, glyph: &str, color: egui::Color32, tooltip: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(glyph).size(14.0).color(color))
+            .min_size(egui::vec2(26.0, 22.0))
+            .frame(false),
+    )
+    .on_hover_text(tooltip)
+}
+
+fn menu_action_row(ui: &mut egui::Ui, glyph: &str, label: &str, shortcut: &str) -> bool {
+    let text = if shortcut.is_empty() {
+        format!("{glyph}  {label}")
     } else {
-        "⚙ Settings"
+        format!("{glyph}  {label:<26} {shortcut}")
     };
-    if ui
-        .button(egui::RichText::new(settings_label).color(theme::text()))
-        .clicked()
-    {
-        settings::open_settings(state);
+    ui.button(egui::RichText::new(text).monospace().size(12.5)).clicked()
+}
+
+fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
+    let polling_pid = {
+        let guard = mcp_lock(state);
+        guard.session.as_ref().filter(|s| s.is_polling()).map(|s| s.pid)
+    };
+    let has_session = polling_pid.is_none() && mcp_lock(state).session.is_some();
+
+    egui::menu::bar(ui, |ui| {
+        ui.menu_button("File", |ui| {
+            if menu_action_row(ui, "📂", "Open / Load PE", "Ctrl+O") {
+                if state.mode == GuiMode::Static {
+                    load_static_pe(state);
+                } else {
+                    launch_debug(state);
+                }
+                ui.close_menu();
+            }
+            if has_session && menu_action_row(ui, "💾", "Save Minidump", "") {
+                timed_session_action(state, "Save Minidump", |sess| {
+                    sess.save_minidump(Path::new("rdbg_dump.dmp"), false)
+                });
+                ui.close_menu();
+            }
+            if has_session {
+                ui.separator();
+                if menu_action_row(ui, "📥", "Import .1337 Patch", "") {
+                    import_1337_into_session(state);
+                    ui.close_menu();
+                }
+                if menu_action_row(ui, "📤", "Export .1337 Patch", "") {
+                    export_1337_from_session(state);
+                    ui.close_menu();
+                }
+            }
+        });
+
+        if state.mode == GuiMode::Runtime {
+            ui.menu_button("Debug", |ui| {
+                if menu_action_row(ui, "▶", "Launch Debug", "") && polling_pid.is_none() {
+                    launch_debug(state);
+                    ui.close_menu();
+                }
+                if has_session {
+                    if menu_action_row(ui, "➡", "Run / Continue", "F9") {
+                        start_continue(state);
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "⇥", "Run to Cursor", "F4") && state.cursor_addr != 0 {
+                        let cursor = state.cursor_addr;
+                        timed_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+                        ui.close_menu();
+                    }
+                }
+                if polling_pid.is_some() && menu_action_row(ui, "⏸", "Pause", "F12") {
+                    run_control_action(state, "Break now", |sess| sess.break_now());
+                    ui.close_menu();
+                }
+                if has_session {
+                    if menu_action_row(ui, "↻", "Restart", "Ctrl+F2") {
+                        timed_session_action(state, "Restart", |sess| sess.restart());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "⏹", "Stop", "Alt+F2") {
+                        stop_active_session(state);
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "⏏", "Detach", "") {
+                        detach_active_session(state);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if menu_action_row(ui, "⇣", "Step Into", "F7") {
+                        timed_control_action(state, "Step Into", |sess| sess.step_into());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "↷", "Step Over", "F8") {
+                        timed_control_action(state, "Step Over", |sess| sess.step_over());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "⇡", "Step Out", "Ctrl+F9") {
+                        timed_control_action(state, "Step Out", |sess| sess.step_out());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "↩", "Until Return", "") {
+                        timed_control_action(state, "Until Return", |sess| sess.until_return());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "⚡", "Until Syscall", "") {
+                        timed_control_action(state, "Until Syscall", |sess| sess.until_syscall());
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "👤", "Run to User Code", "Alt+F9") {
+                        timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if menu_action_row(ui, "◀", "Step Back", "") {
+                        timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "▶", "Step Forward", "") {
+                        timed_session_action(state, "Step Forward", |sess| sess.step_forward().map(|_| ()));
+                        ui.close_menu();
+                    }
+                    if menu_action_row(ui, "🔄", "Refresh State", "") {
+                        timed_session_action(state, "Refresh", |sess| sess.refresh_state());
+                        ui.close_menu();
+                    }
+                } else if polling_pid.is_some() && menu_action_row(ui, "⏹", "Stop", "Alt+F2") {
+                    stop_active_session(state);
+                    ui.close_menu();
+                }
+            });
+        }
+
+        ui.menu_button("Options", |ui| {
+            if menu_action_row(ui, "⚙", "Settings", "") {
+                settings::open_settings(state);
+                ui.close_menu();
+            }
+            if has_session {
+                let (mut break_dll, mut break_exc) = {
+                    let guard = mcp_lock(state);
+                    guard
+                        .session
+                        .as_ref()
+                        .map(|s| (s.break_on_dll_load, s.break_on_exception))
+                        .unwrap_or((false, false))
+                };
+                ui.separator();
+                if ui.checkbox(&mut break_dll, "Break on DLL Load").changed() {
+                    with_session(state, |sess| sess.break_on_dll_load = break_dll);
+                }
+                if ui.checkbox(&mut break_exc, "Break on Exception").changed() {
+                    with_session(state, |sess| sess.break_on_exception = break_exc);
+                }
+            }
+        });
+
+        ui.menu_button("Tools", |ui| {
+            if menu_action_row(ui, "🧮", "Calculator", "Ctrl+Shift+C") {
+                panels::open_calculator_dialog(state);
+                ui.close_menu();
+            }
+        });
+
+        render_favorites_button(ui, state);
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(addr) = mcp_addr {
+                ui.colored_label(
+                    egui::Color32::from_rgb(110, 210, 140),
+                    format!("MCP {addr}"),
+                );
+            }
+        });
+    });
+}
+
+fn import_1337_into_session(state: &mut GuiState) {
+    let started = Instant::now();
+    let outcome = if let Ok(text) = fs::read_to_string(&state.patch_1337_path) {
+        if let Ok(recs) = parse_1337(&text) {
+            match with_session(state, |sess| sess.import_1337(&recs).map(|_| ())) {
+                Some(Ok(())) => format!("{} records imported", recs.len()),
+                Some(Err(e)) => format!("error: {e}"),
+                None => "no active session".to_string(),
+            }
+        } else {
+            "invalid .1337 file".to_string()
+        }
+    } else {
+        "cannot read .1337 file".to_string()
+    };
+    state.console_log.push(format!(
+        "Import .1337: {outcome} in {:.3} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    ));
+}
+
+fn export_1337_from_session(state: &mut GuiState) {
+    let started = Instant::now();
+    let records = with_session(state, |sess| sess.export_1337());
+    if let Some(records) = records {
+        let text = export_1337(&records);
+        let count = records.len();
+        match fs::write(&state.patch_1337_path, text) {
+            Ok(()) => state.console_log.push(format!(
+                "Export .1337: {count} records written in {:.3} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            )),
+            Err(e) => state.console_log.push(format!("Export .1337 failed: {e}")),
+        }
     }
-    let calc_resp = ui.button("Calc").on_hover_text("Hex / decimal calculator (Ctrl+Shift+C)");
-    state.action_targets.insert("btn.calculator", calc_resp.rect);
-    if calc_resp.clicked() {
-        panels::open_calculator_dialog(state);
+}
+
+fn stop_active_session(state: &mut GuiState) {
+    let started = Instant::now();
+    if let Some(sess) = take_session(state) {
+        let _ = sess.stop();
     }
+    panels::reset_view_after_live_session(state);
+    state.console_log.push(format!(
+        "Stopped debuggee in {:.3} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    ));
+}
+
+fn detach_active_session(state: &mut GuiState) {
+    let started = Instant::now();
+    if let Some(sess) = take_session(state) {
+        let _ = sess.detach();
+    }
+    panels::reset_view_after_live_session(state);
+    state.console_log.push(format!(
+        "Detached in {:.3} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    ));
 }
 
 fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>) {
@@ -417,15 +631,24 @@ fn render_path_bar(ui: &mut egui::Ui, state: &mut GuiState) {
 }
 
 fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
-    ui.horizontal_wrapped(|ui| {
-        render_toolbar_common(ui, state, mcp_addr);
-        ui.separator();
+    render_menu_bar(ui, state, mcp_addr);
+    ui.separator();
+    ui.horizontal(|ui| {
         render_path_bar(ui, state);
         if state.mode == GuiMode::Static {
-            let open_resp = ui.button("Open PE");
+            let open_resp = icon_btn(ui, "📂", theme::orange(), "Open PE");
             state.action_targets.insert("btn.open_pe", open_resp.rect);
             if open_resp.clicked() {
                 load_static_pe(state);
+            }
+            ui.separator();
+            let calc_resp = icon_btn(ui, "fx", theme::cyan(), "Calculator (Ctrl+Shift+C)");
+            state.action_targets.insert("btn.calculator", calc_resp.rect);
+            if calc_resp.clicked() {
+                panels::open_calculator_dialog(state);
+            }
+            if icon_btn(ui, "⚙", theme::text(), "Settings").clicked() {
+                settings::open_settings(state);
             }
             return;
         }
@@ -437,165 +660,108 @@ fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str
                 .filter(|sess| sess.is_polling())
                 .map(|sess| sess.pid)
         };
-        let launch_resp = ui.add_enabled(
-            polling_pid.is_none(),
-            egui::Button::new("Launch Debug"),
-        );
+        let launch_resp = ui
+            .add_enabled(
+                polling_pid.is_none(),
+                egui::Button::new(egui::RichText::new("▶").size(14.0).color(theme::green()))
+                    .min_size(egui::vec2(26.0, 22.0))
+                    .frame(false),
+            )
+            .on_hover_text("Launch Debug");
         state.action_targets.insert("btn.launch_debug", launch_resp.rect);
         if launch_resp.clicked() {
             launch_debug(state);
         }
 
-        ui.separator();
         if let Some(pid) = polling_pid {
-            ui.label(format!("Running PID {pid}..."));
-            let break_resp = ui.button("Break now");
+            ui.separator();
+            ui.label(
+                egui::RichText::new(format!("PID {pid}"))
+                    .monospace()
+                    .color(theme::green()),
+            );
+            let break_resp = icon_btn(ui, "⏸", theme::orange(), "Pause (F12)");
             state.action_targets.insert("btn.break_now", break_resp.rect);
-            if break_resp
-                .on_hover_text("Pause the running debuggee at its current address")
-                .clicked()
-            {
+            if break_resp.clicked() {
                 run_control_action(state, "Break now", |sess| sess.break_now());
             }
-            if ui.button("Stop Running").clicked() {
-                let started = Instant::now();
-                if let Some(sess) = take_session(state) {
-                    let _ = sess.stop();
-                }
-                panels::reset_view_after_live_session(state);
-                state.console_log.push(format!(
-                    "Stopped debuggee in {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
+            if icon_btn(ui, "⏹", theme::red(), "Stop (Alt+F2)").clicked() {
+                stop_active_session(state);
             }
-            ui.separator();
         }
         let has_session = polling_pid.is_none() && mcp_lock(state).session.is_some();
         if has_session {
-            let continue_resp = ui.button("Continue");
+            ui.separator();
+            let continue_resp = icon_btn(ui, "➡", theme::cyan(), "Run / Continue (F9)");
             state.action_targets.insert("btn.continue", continue_resp.rect);
             if continue_resp.clicked() {
                 start_continue(state);
             }
-            if ui.button("Step Over").clicked() {
-                timed_control_action(state, "Step Over", |sess| sess.step_over());
-            }
-            if ui.button("Step Into").clicked() {
-                timed_control_action(state, "Step Into", |sess| sess.step_into());
-            }
-            if ui.button("Step Out").clicked() {
-                timed_control_action(state, "Step Out", |sess| sess.step_out());
-            }
-            if ui.button("Run to Cursor").clicked() && state.cursor_addr != 0 {
+            if icon_btn(ui, "⇥", theme::cyan(), "Run to Cursor (F4)").clicked()
+                && state.cursor_addr != 0
+            {
                 let cursor = state.cursor_addr;
                 timed_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
             }
-            if ui.button("Until Return").clicked() {
-                timed_control_action(state, "Until Return", |sess| sess.until_return());
-            }
-            if ui.button("Until Syscall").clicked() {
-                timed_control_action(state, "Until Syscall", |sess| sess.until_syscall());
-            }
-            if ui.button("Step Back").clicked() {
-                timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
-            }
-            if ui.button("Step Forward").clicked() {
-                timed_session_action(state, "Step Forward", |sess| sess.step_forward().map(|_| ()));
-            }
-            if ui.button("Run to User Code").clicked() {
-                timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
-            }
-            if ui.button("Refresh").clicked() {
-                timed_session_action(state, "Refresh", |sess| sess.refresh_state());
-            }
-            if ui.button("Restart").clicked() {
+            if icon_btn(ui, "↻", theme::cyan(), "Restart (Ctrl+F2)").clicked() {
                 timed_session_action(state, "Restart", |sess| sess.restart());
             }
-            let dump_resp = ui.button("Save Minidump");
+            let stop_resp = icon_btn(ui, "⏹", theme::red(), "Stop (Alt+F2)");
+            state.action_targets.insert("btn.stop", stop_resp.rect);
+            if stop_resp.clicked() {
+                stop_active_session(state);
+            }
+            let detach_resp = icon_btn(ui, "⏏", theme::muted(), "Detach");
+            state.action_targets.insert("btn.detach", detach_resp.rect);
+            if detach_resp.clicked() {
+                detach_active_session(state);
+                return;
+            }
+            ui.separator();
+            if icon_btn(ui, "⇣", theme::cyan(), "Step Into (F7)").clicked() {
+                timed_control_action(state, "Step Into", |sess| sess.step_into());
+            }
+            if icon_btn(ui, "↷", theme::cyan(), "Step Over (F8)").clicked() {
+                timed_control_action(state, "Step Over", |sess| sess.step_over());
+            }
+            if icon_btn(ui, "⇡", theme::cyan(), "Step Out (Ctrl+F9)").clicked() {
+                timed_control_action(state, "Step Out", |sess| sess.step_out());
+            }
+            if icon_btn(ui, "↩", theme::text(), "Until Return").clicked() {
+                timed_control_action(state, "Until Return", |sess| sess.until_return());
+            }
+            if icon_btn(ui, "⚡", theme::orange(), "Until Syscall").clicked() {
+                timed_control_action(state, "Until Syscall", |sess| sess.until_syscall());
+            }
+            if icon_btn(ui, "👤", theme::cyan(), "Run to User Code (Alt+F9)").clicked() {
+                timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
+            }
+            ui.separator();
+            if icon_btn(ui, "◀", theme::muted(), "Step Back").clicked() {
+                timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
+            }
+            if icon_btn(ui, "▶", theme::muted(), "Step Forward").clicked() {
+                timed_session_action(state, "Step Forward", |sess| sess.step_forward().map(|_| ()));
+            }
+            if icon_btn(ui, "🔄", theme::text(), "Refresh State").clicked() {
+                timed_session_action(state, "Refresh", |sess| sess.refresh_state());
+            }
+            let dump_resp = icon_btn(ui, "💾", theme::orange(), "Save Minidump");
             state.action_targets.insert("btn.minidump", dump_resp.rect);
             if dump_resp.clicked() {
                 timed_session_action(state, "Save Minidump", |sess| {
                     sess.save_minidump(Path::new("rdbg_dump.dmp"), false)
                 });
             }
-
-            let (mut break_dll, mut break_exc) = {
-                let guard = mcp_lock(state);
-                guard
-                    .session
-                    .as_ref()
-                    .map(|s| (s.break_on_dll_load, s.break_on_exception))
-                    .unwrap_or((false, false))
-            };
-            if ui.checkbox(&mut break_dll, "Break DLL").changed() {
-                with_session(state, |sess| sess.break_on_dll_load = break_dll);
-            }
-            if ui.checkbox(&mut break_exc, "Break Exc").changed() {
-                with_session(state, |sess| sess.break_on_exception = break_exc);
-            }
-
-            if ui.button("Import .1337").clicked() {
-                let started = Instant::now();
-                let outcome = if let Ok(text) = fs::read_to_string(&state.patch_1337_path) {
-                    if let Ok(recs) = parse_1337(&text) {
-                        match with_session(state, |sess| sess.import_1337(&recs).map(|_| ())) {
-                            Some(Ok(())) => format!("{} records imported", recs.len()),
-                            Some(Err(e)) => format!("error: {e}"),
-                            None => "no active session".to_string(),
-                        }
-                    } else {
-                        "invalid .1337 file".to_string()
-                    }
-                } else {
-                    "cannot read .1337 file".to_string()
-                };
-                state.console_log.push(format!(
-                    "Import .1337: {outcome} in {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
-            }
-            if ui.button("Export .1337").clicked() {
-                let started = Instant::now();
-                let records = with_session(state, |sess| sess.export_1337());
-                if let Some(records) = records {
-                    let text = export_1337(&records);
-                    let count = records.len();
-                    match fs::write(&state.patch_1337_path, text) {
-                        Ok(()) => state.console_log.push(format!(
-                            "Export .1337: {count} records written in {:.3} ms",
-                            started.elapsed().as_secs_f64() * 1000.0
-                        )),
-                        Err(e) => state.console_log.push(format!("Export .1337 failed: {e}")),
-                    }
-                }
-            }
-            let detach_resp = ui.button("Detach");
-            state.action_targets.insert("btn.detach", detach_resp.rect);
-            if detach_resp.clicked() {
-                let started = Instant::now();
-                if let Some(sess) = take_session(state) {
-                    let _ = sess.detach();
-                }
-                panels::reset_view_after_live_session(state);
-                state.console_log.push(format!(
-                    "Detached in {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
-                return;
-            }
-            let stop_resp = ui.button("Stop");
-            state.action_targets.insert("btn.stop", stop_resp.rect);
-            if stop_resp.clicked() {
-                let started = Instant::now();
-                if let Some(sess) = take_session(state) {
-                    let _ = sess.stop();
-                }
-                panels::reset_view_after_live_session(state);
-                state.console_log.push(format!(
-                    "Stopped debuggee in {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                ));
-            }
+        }
+        ui.separator();
+        let calc_resp = icon_btn(ui, "fx", theme::cyan(), "Calculator (Ctrl+Shift+C)");
+        state.action_targets.insert("btn.calculator", calc_resp.rect);
+        if calc_resp.clicked() {
+            panels::open_calculator_dialog(state);
+        }
+        if icon_btn(ui, "⚙", theme::text(), "Settings").clicked() {
+            settings::open_settings(state);
         }
     });
 }
