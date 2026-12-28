@@ -1,4 +1,5 @@
 mod app;
+mod engine;
 mod favorites;
 mod graph;
 mod mode;

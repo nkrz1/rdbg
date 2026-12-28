@@ -32,6 +32,27 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         push_log(state, format!("{head}: runtime only"));
         return;
     }
+    if state.mode == GuiMode::Runtime && state.engine.is_some() {
+        match head {
+            "c" | "continue" => {
+                crate::app::start_continue(state);
+                return;
+            }
+            "breaknow" | "break" => {
+                crate::app::break_running_session(state);
+                return;
+            }
+            "stop" => {
+                crate::app::stop_active_session(state);
+                return;
+            }
+            "detach" => {
+                crate::app::detach_active_session(state);
+                return;
+            }
+            _ => {}
+        }
+    }
     if execute_console_static(state, head, rest, &parts) {
         return;
     }

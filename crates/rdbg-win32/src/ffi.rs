@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::OnceLock;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -405,6 +407,23 @@ pub fn create_debug_process(
     args: &str,
     env_block: Option<&[u16]>,
 ) -> Result<(HANDLE, HANDLE, u32, u32)> {
+    let (tx, rx) = mpsc::channel();
+    let msg = DebugDriverMsg::Create {
+        exe_path: exe_path.to_string(),
+        args: args.to_string(),
+        env: env_block.map(|block| block.to_vec()),
+        reply: tx,
+    };
+    driver_sender().send(msg).map_err(|_| driver_error())?;
+    let created = rx.recv().map_err(|_| driver_error())??;
+    Ok((created.0, created.1, created.2, created.3))
+}
+
+fn create_debug_process_direct(
+    exe_path: &str,
+    args: &str,
+    env_block: Option<&[u16]>,
+) -> Result<(HANDLE, HANDLE, u32, u32)> {
     let cmd = if args.trim().is_empty() {
         format!("\"{exe_path}\"")
     } else {
@@ -459,6 +478,14 @@ pub fn create_debug_process(
 }
 
 pub fn debug_attach(pid: u32) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    driver_sender()
+        .send(DebugDriverMsg::Attach { pid, reply: tx })
+        .map_err(|_| driver_error())?;
+    rx.recv().map_err(|_| driver_error())?
+}
+
+fn debug_attach_direct(pid: u32) -> Result<()> {
     let ok = unsafe { DebugActiveProcess(pid) };
     if ok == 0 {
         return Err(last_os_error("DebugActiveProcess"));
@@ -467,6 +494,14 @@ pub fn debug_attach(pid: u32) -> Result<()> {
 }
 
 pub fn debug_detach(pid: u32) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    driver_sender()
+        .send(DebugDriverMsg::Detach { pid, reply: tx })
+        .map_err(|_| driver_error())?;
+    rx.recv().map_err(|_| driver_error())?
+}
+
+fn debug_detach_direct(pid: u32) -> Result<()> {
     let ok = unsafe { DebugActiveProcessStop(pid) };
     if ok == 0 {
         return Err(last_os_error("DebugActiveProcessStop"));
@@ -482,22 +517,227 @@ pub fn terminate_process(process: HANDLE, exit_code: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn wait_debug_event(timeout_ms: u32) -> Option<DEBUG_EVENT> {
-    let mut ev: DEBUG_EVENT = unsafe { zeroed() };
-    let ok = unsafe { WaitForDebugEventEx(&mut ev, timeout_ms) };
-    if ok == 0 {
-        None
-    } else {
-        Some(ev)
-    }
+pub fn wait_debug_event(pid: u32, timeout_ms: u32) -> Option<DEBUG_EVENT> {
+    let (tx, rx) = mpsc::channel();
+    driver_sender()
+        .send(DebugDriverMsg::Wait {
+            pid,
+            timeout_ms,
+            reply: tx,
+        })
+        .ok()?;
+    let event = rx.recv().ok()??;
+    Some(event.0)
 }
 
 pub fn continue_debug_event(pid: u32, tid: u32, status: i32) -> Result<()> {
-    let ok = unsafe { ContinueDebugEvent(pid, tid, status) };
-    if ok == 0 {
-        return Err(last_os_error("ContinueDebugEvent"));
+    let (tx, rx) = mpsc::channel();
+    driver_sender()
+        .send(DebugDriverMsg::Continue {
+            pid,
+            tid,
+            status,
+            reply: tx,
+        })
+        .map_err(|_| driver_error())?;
+    rx.recv().map_err(|_| driver_error())?
+}
+
+/// Win32 requires `WaitForDebugEventEx` / `ContinueDebugEvent` (and the create
+/// or attach call that binds the debuggee) to run on the same thread. All those
+/// calls are marshaled to one dedicated driver thread so any rdbg thread (UI
+/// worker, MCP server, console) can drive a session safely.
+struct SendDebugEvent(DEBUG_EVENT);
+unsafe impl Send for SendDebugEvent {}
+
+struct SendProcess(HANDLE, HANDLE, u32, u32);
+unsafe impl Send for SendProcess {}
+
+enum DebugDriverMsg {
+    Create {
+        exe_path: String,
+        args: String,
+        env: Option<Vec<u16>>,
+        reply: Sender<Result<SendProcess>>,
+    },
+    Attach {
+        pid: u32,
+        reply: Sender<Result<()>>,
+    },
+    Detach {
+        pid: u32,
+        reply: Sender<Result<()>>,
+    },
+    Wait {
+        pid: u32,
+        timeout_ms: u32,
+        reply: Sender<Option<SendDebugEvent>>,
+    },
+    Continue {
+        pid: u32,
+        tid: u32,
+        status: i32,
+        reply: Sender<Result<()>>,
+    },
+}
+
+fn driver_error() -> RdbgError {
+    RdbgError::Platform {
+        code: 0,
+        message: String::from("debug driver thread is unavailable"),
     }
-    Ok(())
+}
+
+fn driver_sender() -> &'static Sender<DebugDriverMsg> {
+    static DRIVER: OnceLock<Sender<DebugDriverMsg>> = OnceLock::new();
+    DRIVER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<DebugDriverMsg>();
+        let _ = std::thread::Builder::new()
+            .name(String::from("rdbg-debug-driver"))
+            .spawn(move || debug_driver_loop(rx));
+        tx
+    })
+}
+
+struct DriverWaiter {
+    pid: u32,
+    deadline: Option<std::time::Instant>,
+    reply: Sender<Option<SendDebugEvent>>,
+}
+
+fn debug_driver_loop(rx: Receiver<DebugDriverMsg>) {
+    let mut waiters: Vec<DriverWaiter> = Vec::new();
+    let mut pending: HashMap<u32, std::collections::VecDeque<SendDebugEvent>> = HashMap::new();
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => handle_driver_msg(msg, &mut waiters, &mut pending),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
+        expire_waiters(&mut waiters);
+        if waiters.is_empty() {
+            match rx.recv() {
+                Ok(msg) => handle_driver_msg(msg, &mut waiters, &mut pending),
+                Err(_) => return,
+            }
+            continue;
+        }
+        let now = std::time::Instant::now();
+        let mut slice_ms = 10u32;
+        let mut immediate = false;
+        for waiter in &waiters {
+            if let Some(deadline) = waiter.deadline {
+                let remaining = deadline.saturating_duration_since(now);
+                if remaining.is_zero() {
+                    immediate = true;
+                } else {
+                    let ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+                    slice_ms = slice_ms.min(ms.max(1));
+                }
+            }
+        }
+        if immediate {
+            slice_ms = 0;
+        }
+        let mut ev: DEBUG_EVENT = unsafe { zeroed() };
+        let ok = unsafe { WaitForDebugEventEx(&mut ev, slice_ms) };
+        if ok != 0 {
+            deliver_event(SendDebugEvent(ev), &mut waiters, &mut pending);
+        }
+    }
+}
+
+fn handle_driver_msg(
+    msg: DebugDriverMsg,
+    waiters: &mut Vec<DriverWaiter>,
+    pending: &mut HashMap<u32, std::collections::VecDeque<SendDebugEvent>>,
+) {
+    match msg {
+        DebugDriverMsg::Create {
+            exe_path,
+            args,
+            env,
+            reply,
+        } => {
+            let result = create_debug_process_direct(&exe_path, &args, env.as_deref())
+                .map(|(process, thread, pid, tid)| SendProcess(process, thread, pid, tid));
+            let _ = reply.send(result);
+        }
+        DebugDriverMsg::Attach { pid, reply } => {
+            let _ = reply.send(debug_attach_direct(pid));
+        }
+        DebugDriverMsg::Detach { pid, reply } => {
+            let _ = reply.send(debug_detach_direct(pid));
+        }
+        DebugDriverMsg::Wait {
+            pid,
+            timeout_ms,
+            reply,
+        } => {
+            if let Some(queue) = pending.get_mut(&pid) {
+                if let Some(ev) = queue.pop_front() {
+                    let _ = reply.send(Some(ev));
+                    return;
+                }
+            }
+            let deadline = if timeout_ms == u32::MAX {
+                None
+            } else {
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
+            };
+            waiters.push(DriverWaiter {
+                pid,
+                deadline,
+                reply,
+            });
+        }
+        DebugDriverMsg::Continue {
+            pid,
+            tid,
+            status,
+            reply,
+        } => {
+            let ok = unsafe { ContinueDebugEvent(pid, tid, status) };
+            let _ = reply.send(if ok == 0 {
+                Err(last_os_error("ContinueDebugEvent"))
+            } else {
+                Ok(())
+            });
+        }
+    }
+}
+
+fn deliver_event(
+    event: SendDebugEvent,
+    waiters: &mut Vec<DriverWaiter>,
+    pending: &mut HashMap<u32, std::collections::VecDeque<SendDebugEvent>>,
+) {
+    let pid = event.0.dwProcessId;
+    if let Some(index) = waiters.iter().position(|waiter| waiter.pid == pid) {
+        let waiter = waiters.remove(index);
+        let _ = waiter.reply.send(Some(event));
+    } else {
+        pending.entry(pid).or_default().push_back(event);
+    }
+}
+
+fn expire_waiters(waiters: &mut Vec<DriverWaiter>) {
+    let now = std::time::Instant::now();
+    let mut index = 0;
+    while index < waiters.len() {
+        let expired = waiters[index]
+            .deadline
+            .map(|deadline| now >= deadline)
+            .unwrap_or(false);
+        if expired {
+            let waiter = waiters.remove(index);
+            let _ = waiter.reply.send(None);
+        } else {
+            index += 1;
+        }
+    }
 }
 
 pub fn read_memory(process: HANDLE, address: Address, buf: &mut [u8]) -> Result<usize> {

@@ -43,8 +43,14 @@ pub fn handle_json_line(state: &Arc<Mutex<McpEngineState>>, line: &str) -> Optio
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let args = req.params.get("arguments").cloned().unwrap_or(Value::Null);
-            let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
-            let result = call_tool(&mut guard, name, &args);
+            let result = if name == "debug_control"
+                && args.get("action").and_then(|v| v.as_str()) == Some("continue")
+            {
+                debug_continue_without_holding_lock(state, &args)
+            } else {
+                let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+                call_tool(&mut guard, name, &args)
+            };
             JsonRpcResponse::ok(id, result)
         }
         other => JsonRpcResponse::err(id, -32601, format!("method not found: {other}")),
@@ -101,6 +107,50 @@ fn proxy_to_tcp(line: &str) -> Option<Option<String>> {
         return None;
     }
     Some(Some(resp.trim_end().to_string()))
+}
+
+/// Runs `debug_control` `continue` without holding the shared engine lock
+/// across waits, so the GUI thread can keep painting while the debuggee runs.
+fn debug_continue_without_holding_lock(state: &Arc<Mutex<McpEngineState>>, args: &Value) -> Value {
+    use crate::protocol::mcp_tool_result;
+    use crate::summarize_text;
+    use rdbg_core::StopReason;
+
+    let sequence = {
+        let guard = state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.activity.begin("debug_control", args)
+    };
+    let mut first_slice = true;
+    let outcome: std::result::Result<String, String> = loop {
+        let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(sess) = guard.session.as_mut() else {
+            break Err(String::from("no active debug session"));
+        };
+        if !first_slice && !sess.is_polling() {
+            // Another thread paused or stopped the debuggee.
+            break Ok(format!("{:?}", StopReason::UserPause));
+        }
+        match sess.continue_poll(0) {
+            Ok(Some(reason)) => break Ok(format!("{reason:?}")),
+            Ok(None) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+        first_slice = false;
+        drop(guard);
+        thread::sleep(Duration::from_millis(4));
+    };
+    let (is_error, summary) = match &outcome {
+        Ok(text) => (false, summarize_text(text, 160)),
+        Err(err) => (true, summarize_text(err, 160)),
+    };
+    {
+        let guard = state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.activity.finish(sequence, is_error, summary);
+    }
+    match outcome {
+        Ok(text) => mcp_tool_result(text, false),
+        Err(err) => mcp_tool_result(err, true),
+    }
 }
 
 pub fn spawn_tcp_server(state: Arc<Mutex<McpEngineState>>, addr: &str) -> io::Result<String> {

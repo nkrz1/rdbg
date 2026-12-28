@@ -9,6 +9,7 @@ use rdbg_mcp::{spawn_auto_mcp, McpEngineState};
 use rdbg_pe::{export_1337, parse_1337, PeImage};
 use rdbg_win32::{build_sslkeylogfile_env, DebugSession};
 
+use crate::engine::{EngineEvent, EngineHandle};
 use crate::favorites;
 use crate::overlay::{self, AiOverlay};
 use crate::panels;
@@ -38,6 +39,7 @@ impl RdbgApp {
             .clone();
         let mut state = GuiState::for_mode(mode);
         state.mcp = Arc::clone(&shared);
+        state.engine = Some(EngineHandle::spawn(Arc::clone(&shared)));
         state.activity = activity;
         state.favorites = favorites::load_favorites();
         state.settings = settings::load_settings();
@@ -259,7 +261,8 @@ impl eframe::App for RdbgApp {
             .as_ref()
             .map(|sess| sess.is_polling())
             .unwrap_or(false);
-        if polling || locked {
+        let engine_busy = state.engine.as_ref().map(|e| e.is_busy()).unwrap_or(false);
+        if polling || locked || engine_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
@@ -426,7 +429,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
                         && state.cursor_addr != 0
                     {
                         let cursor = state.cursor_addr;
-                        timed_control_action(state, "Run to Cursor", |sess| {
+                        timed_control_action(state, "Run to Cursor", move |sess| {
                             sess.run_to_cursor(cursor)
                         });
                         ui.close_menu();
@@ -435,7 +438,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
                 if polling_pid.is_some()
                     && menu_action_row(ui, "⏸", theme::orange(), "Pause", "F12")
                 {
-                    run_control_action(state, "Break now", |sess| sess.break_now());
+                    break_running_session(state);
                     ui.close_menu();
                 }
                 if has_session {
@@ -585,28 +588,69 @@ fn export_1337_from_session(state: &mut GuiState) {
     }
 }
 
-fn stop_active_session(state: &mut GuiState) {
-    let started = Instant::now();
-    if let Some(sess) = take_session(state) {
-        let _ = sess.stop();
+pub(crate) fn break_running_session(state: &mut GuiState) {
+    let requested = state
+        .engine
+        .as_ref()
+        .map(|engine| engine.submit_break_now());
+    match requested {
+        Some(true) => {
+            state.console_log.push("Break requested".into());
+        }
+        Some(false) => {
+            state.console_log.push("Break now: engine busy".into());
+        }
+        None => run_control_action(state, "Break now", |sess| sess.break_now()),
     }
-    panels::reset_view_after_live_session(state);
-    state.console_log.push(format!(
-        "Stopped debuggee in {:.3} ms",
-        started.elapsed().as_secs_f64() * 1000.0
-    ));
 }
 
-fn detach_active_session(state: &mut GuiState) {
-    let started = Instant::now();
-    if let Some(sess) = take_session(state) {
-        let _ = sess.detach();
+pub(crate) fn stop_active_session(state: &mut GuiState) {
+    let submitted = state.engine.as_ref().map(|engine| engine.submit_stop());
+    match submitted {
+        Some(true) => {
+            state.console_log.push("Stopping debuggee...".into());
+        }
+        Some(false) => {
+            state.console_log.push("Stop: engine channel closed".into());
+        }
+        None => {
+            let started = Instant::now();
+            if let Some(sess) = take_session(state) {
+                let _ = sess.stop();
+            }
+            panels::reset_view_after_live_session(state);
+            state.console_log.push(format!(
+                "Stopped debuggee in {:.3} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
     }
-    panels::reset_view_after_live_session(state);
-    state.console_log.push(format!(
-        "Detached in {:.3} ms",
-        started.elapsed().as_secs_f64() * 1000.0
-    ));
+}
+
+pub(crate) fn detach_active_session(state: &mut GuiState) {
+    let submitted = state
+        .engine
+        .as_ref()
+        .map(|engine| engine.submit_detach());
+    match submitted {
+        Some(true) => {
+            state.console_log.push("Detaching debuggee...".into());
+        }
+        Some(false) => {
+            state.console_log.push("Detach: engine channel closed".into());
+        }
+        None => {
+            let started = Instant::now();
+            if let Some(sess) = take_session(state) {
+                let _ = sess.detach();
+            }
+            panels::reset_view_after_live_session(state);
+            state.console_log.push(format!(
+                "Detached in {:.3} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
+    }
 }
 
 fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>) {
@@ -644,6 +688,11 @@ fn render_status_bar(ui: &mut egui::Ui, state: &GuiState, mcp_addr: Option<&str>
         ui.label(format!("BP {bp_count}"));
         ui.separator();
         ui.label(format!("Patches {patch_count}"));
+        if let Some(label) = state.engine.as_ref().and_then(|e| e.busy_label()) {
+            ui.separator();
+            ui.spinner();
+            ui.colored_label(theme::yellow(), format!("busy: {label}"));
+        }
         if state.mode == GuiMode::Runtime {
             ui.separator();
             ui.label(if !has_session {
@@ -736,7 +785,7 @@ fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str
             let break_resp = icon_btn(ui, "⏸", theme::orange(), "Pause (F12)");
             state.action_targets.insert("btn.break_now", break_resp.rect);
             if break_resp.clicked() {
-                run_control_action(state, "Break now", |sess| sess.break_now());
+                break_running_session(state);
             }
             if icon_btn(ui, "⏹", theme::red(), "Stop (Alt+F2)").clicked() {
                 stop_active_session(state);
@@ -754,7 +803,7 @@ fn render_toolbar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str
                 && state.cursor_addr != 0
             {
                 let cursor = state.cursor_addr;
-                timed_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+                timed_control_action(state, "Run to Cursor", move |sess| sess.run_to_cursor(cursor));
             }
             if icon_btn(ui, "↻", theme::cyan(), "Restart (Ctrl+F2)").clicked() {
                 timed_session_action(state, "Restart", |sess| sess.restart());
@@ -835,11 +884,24 @@ fn take_session(state: &GuiState) -> Option<DebugSession> {
     mcp_lock(state).session.take()
 }
 
-fn timed_session_action<R>(
+fn timed_session_action(
     state: &mut GuiState,
     label: &str,
-    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<R>,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<()> + Send + 'static,
 ) {
+    if state.engine.is_some() {
+        let submitted = state
+            .engine
+            .as_ref()
+            .map(|engine| engine.submit_session(label, Box::new(action)))
+            .unwrap_or(false);
+        if !submitted {
+            state
+                .console_log
+                .push(format!("{label}: engine busy"));
+        }
+        return;
+    }
     let started = Instant::now();
     let result = with_session(state, action);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -935,7 +997,7 @@ fn finish_control_result(
 fn timed_control_action(
     state: &mut GuiState,
     label: &str,
-    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason> + Send + 'static,
 ) {
     run_control_action(state, label, action);
 }
@@ -943,8 +1005,19 @@ fn timed_control_action(
 pub(crate) fn run_control_action(
     state: &mut GuiState,
     label: &str,
-    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason>,
+    action: impl FnOnce(&mut DebugSession) -> rdbg_core::Result<StopReason> + Send + 'static,
 ) {
+    if state.engine.is_some() {
+        let submitted = state
+            .engine
+            .as_ref()
+            .map(|engine| engine.submit_control(label, Box::new(action)))
+            .unwrap_or(false);
+        if !submitted {
+            state.console_log.push(format!("{label}: engine busy"));
+        }
+        return;
+    }
     let started = Instant::now();
     let result = with_session(state, action);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
@@ -1002,7 +1075,7 @@ fn apply_shortcut_action(state: &mut GuiState, action: &str) {
             let has_session = mcp_lock(state).session.is_some();
             if has_session && state.cursor_addr != 0 {
                 let cursor = state.cursor_addr;
-                run_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+                run_control_action(state, "Run to Cursor", move |sess| sess.run_to_cursor(cursor));
             }
         }
         "decompile" => panels::decompile_shortcut(state),
@@ -1197,7 +1270,19 @@ fn goto_next_breakpoint(state: &mut GuiState) {
     state.console_log.push(format!("F3: breakpoint 0x{target:x}"));
 }
 
-fn start_continue(state: &mut GuiState) {
+pub(crate) fn start_continue(state: &mut GuiState) {
+    let submitted = state.engine.as_ref().map(|engine| engine.submit_continue());
+    match submitted {
+        Some(true) => {
+            state.console_log.push("Continue: running".into());
+            return;
+        }
+        Some(false) => {
+            state.console_log.push("Continue: engine busy".into());
+            return;
+        }
+        None => {}
+    }
     let started = Instant::now();
     let result = with_session(state, |session| session.continue_poll(0));
     match result {
@@ -1213,6 +1298,10 @@ fn start_continue(state: &mut GuiState) {
 }
 
 fn poll_continue(state: &mut GuiState) {
+    if state.engine.is_some() {
+        poll_engine(state);
+        return;
+    }
     let result = {
         let mut guard = mcp_lock(state);
         let Some(session) = guard.session.as_mut() else {
@@ -1242,8 +1331,118 @@ fn poll_continue(state: &mut GuiState) {
     }
 }
 
+fn poll_engine(state: &mut GuiState) {
+    let events: Vec<EngineEvent> = {
+        let Some(engine) = state.engine.as_ref() else {
+            return;
+        };
+        engine.drain()
+    };
+    for event in events {
+        apply_engine_event(state, event);
+    }
+}
+
+fn apply_engine_event(state: &mut GuiState, event: EngineEvent) {
+    match event {
+        EngineEvent::ControlDone {
+            label,
+            result,
+            elapsed_ms,
+        } => finish_control_result(state, &label, Some(result), elapsed_ms),
+        EngineEvent::SessionDone {
+            label,
+            result,
+            elapsed_ms,
+        } => {
+            let outcome = match result {
+                Ok(()) => String::from("ok"),
+                Err(e) => format!("error: {e}"),
+            };
+            state
+                .console_log
+                .push(format!("{label}: {outcome} in {elapsed_ms:.3} ms"));
+        }
+        EngineEvent::LaunchDone {
+            result,
+            elapsed_ms,
+        } => match result {
+            Ok((_pid, rip)) => {
+                state.cursor_addr = rip;
+                record_stop(state, "start");
+                settings::apply_to_session(state);
+                state.console_log.push(format!(
+                    "Launched debuggee (RIP 0x{rip:x}) in {elapsed_ms:.3} ms"
+                ));
+            }
+            Err(e) => state
+                .console_log
+                .push(format!("Launch failed in {elapsed_ms:.3} ms: {e}")),
+        },
+        EngineEvent::Continued { result, elapsed_ms } => match result {
+            Ok(reason) => {
+                if matches!(reason, StopReason::ProcessExit(_)) {
+                    let _ = take_session(state);
+                    panels::reset_view_after_live_session(state);
+                } else {
+                    record_stop(state, &format!("{reason:?}"));
+                }
+                let label = match &reason {
+                    StopReason::Breakpoint(id) => format!("Breakpoint #{id} hit"),
+                    StopReason::Exception { .. } => String::from("Exception"),
+                    _ => String::new(),
+                };
+                if !label.is_empty() {
+                    panels::notify_state(state, label, "warn");
+                }
+                state
+                    .console_log
+                    .push(format!("Continue: {reason:?} in {elapsed_ms:.3} ms"));
+            }
+            Err(e) => {
+                let _ = take_session(state);
+                panels::reset_view_after_live_session(state);
+                state.console_log.push(format!("Continue: error: {e}"));
+            }
+        },
+        EngineEvent::Stopped { elapsed_ms } => {
+            panels::reset_view_after_live_session(state);
+            state.console_log.push(format!(
+                "Stopped debuggee in {elapsed_ms:.3} ms"
+            ));
+        }
+        EngineEvent::Detached { elapsed_ms } => {
+            panels::reset_view_after_live_session(state);
+            state
+                .console_log
+                .push(format!("Detached in {elapsed_ms:.3} ms"));
+        }
+        EngineEvent::Log(line) => {
+            state.console_log.push(line);
+        }
+    }
+}
+
 pub(crate) fn launch_debug(state: &mut GuiState) {
     load_static_pe(state);
+    let submitted = state.engine.as_ref().map(|engine| {
+        engine.submit_launch(state.target_path.clone(), state.tls_keylog_enabled)
+    });
+    match submitted {
+        Some(true) => {
+            state
+                .console_log
+                .push(format!("Launching {}...", state.target_path));
+            return;
+        }
+        Some(false) => {
+            state
+                .console_log
+                .push(String::from("Launch: engine busy"));
+            return;
+        }
+        None => {}
+    }
     let env = state
         .tls_keylog_enabled
         .then(|| build_sslkeylogfile_env(Path::new("sslkeylog_session.log")));

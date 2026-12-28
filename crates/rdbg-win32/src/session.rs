@@ -409,6 +409,7 @@ impl DebugSession {
     }
 
     fn advance_to_dll_entry(&mut self, dll: &DllLaunchInfo) -> Result<()> {
+        const DLL_ADVANCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
         let prev_break_on_dll = self.break_on_dll_load;
         self.break_on_dll_load = true;
         let mut loaded_base = self
@@ -416,10 +417,18 @@ impl DebugSession {
             .iter()
             .find(|m| paths_match_module(&m.path, &dll.dll_path))
             .map(|m| m.base);
+        let deadline = std::time::Instant::now() + DLL_ADVANCE_TIMEOUT;
+        let mut timed_out = false;
         while loaded_base.is_none() {
-            let reason = self.continue_run_internal()?;
-            match reason {
-                StopReason::DllLoad(ref path) if paths_match_module(path, &dll.dll_path) => {
+            if self.exited.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                timed_out = true;
+                break;
+            }
+            match self.continue_poll(50) {
+                Ok(Some(StopReason::DllLoad(ref path))) if paths_match_module(path, &dll.dll_path) => {
                     loaded_base = self
                         .modules
                         .iter()
@@ -438,11 +447,23 @@ impl DebugSession {
                         });
                     break;
                 }
-                StopReason::DllLoad(_) => continue,
-                _ => break,
+                Ok(Some(StopReason::ProcessExit(_))) => break,
+                Ok(Some(_)) | Ok(None) => {}
+                Err(e) => {
+                    self.break_on_dll_load = prev_break_on_dll;
+                    return Err(e);
+                }
             }
         }
         self.break_on_dll_load = prev_break_on_dll;
+        if timed_out {
+            self.polling = false;
+            let _ = self.terminate_and_drain();
+            return Err(RdbgError::Unsupported(format!(
+                "timed out waiting for DLL load: {}",
+                dll.dll_path
+            )));
+        }
         if let Some(base) = loaded_base {
             if dll.entry_rva != 0 {
                 let entry_va = base + dll.entry_rva as u64;
@@ -451,7 +472,24 @@ impl DebugSession {
                     .set_temp_software(self.process, entry_va)
                     .is_ok()
                 {
-                    let _ = self.continue_run_internal()?;
+                    let deadline = std::time::Instant::now() + DLL_ADVANCE_TIMEOUT;
+                    loop {
+                        match self.continue_poll(50) {
+                            Ok(Some(_)) => break,
+                            Ok(None) => {
+                                if self.exited.is_some()
+                                    || std::time::Instant::now() >= deadline
+                                {
+                                    self.polling = false;
+                                    let _ = self.terminate_and_drain();
+                                    return Err(RdbgError::Unsupported(String::from(
+                                        "timed out waiting for DLL entry point",
+                                    )));
+                                }
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
                 }
             }
             self.refresh_state()?;
@@ -902,7 +940,7 @@ impl DebugSession {
             if std::time::Instant::now() >= deadline {
                 return Err(RdbgError::Unsupported("remote call timed out".into()));
             }
-            let Some(ev) = ffi::wait_debug_event(10) else {
+            let Some(ev) = ffi::wait_debug_event(self.pid, 10) else {
                 continue;
             };
             if ev.dwProcessId != self.pid {
@@ -929,7 +967,7 @@ impl DebugSession {
         ffi::debug_break_process(self.process)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
         loop {
-            let Some(ev) = ffi::wait_debug_event(50) else {
+            let Some(ev) = ffi::wait_debug_event(self.pid, 50) else {
                 if std::time::Instant::now() >= deadline {
                     return Err(RdbgError::Unsupported(
                         "could not stop debuggee after remote call".into(),
@@ -2533,7 +2571,7 @@ impl DebugSession {
         let pid = self.pid;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
-            let Some(ev) = ffi::wait_debug_event(50) else {
+            let Some(ev) = ffi::wait_debug_event(self.pid, 50) else {
                 if self.exited.is_some() {
                     break;
                 }
@@ -2874,7 +2912,7 @@ impl DebugSession {
             } else {
                 timeout_ms
             };
-            let Some(ev) = ffi::wait_debug_event(slice) else {
+            let Some(ev) = ffi::wait_debug_event(self.pid, slice) else {
                 if !self.follow_children {
                     return Ok(None);
                 }
@@ -4198,5 +4236,43 @@ mod tests {
             assert_eq!(regs.rip, loaded.base + pe.info.entry_point_rva as u64);
         }
         let _ = session.stop();
+    }
+
+    #[test]
+    fn launch_dll_can_be_stepped_from_another_thread() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let dll = format!(r"{dir}\System32\version.dll");
+        let dll_for_thread = dll.clone();
+        let mut session = std::thread::spawn(move || DebugSession::launch(&dll_for_thread, "", None))
+            .join()
+            .expect("join")
+            .expect("launch version.dll");
+        let step = session.step_into();
+        let _ = session.stop();
+        assert!(step.is_ok(), "cross-thread step_into after DLL entry: {step:?}");
+    }
+
+    #[test]
+    fn session_can_run_and_continue_from_other_threads() {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let exe = format!(r"{dir}\System32\cmd.exe");
+        let mut session = std::thread::spawn(move || DebugSession::launch(&exe, "/c exit", None))
+            .join()
+            .expect("join")
+            .expect("launch cmd.exe");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let reason = loop {
+            match session.continue_poll(50) {
+                Ok(Some(StopReason::ProcessExit(code))) => break Some(code),
+                Ok(Some(_)) | Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        break None;
+                    }
+                }
+                Err(e) => panic!("cross-thread continue error: {e}"),
+            }
+        };
+        let _ = session.stop();
+        assert!(reason.is_some(), "cmd.exe did not exit within 10s");
     }
 }
