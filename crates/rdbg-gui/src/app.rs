@@ -327,13 +327,50 @@ fn icon_btn(ui: &mut egui::Ui, glyph: &str, color: egui::Color32, tooltip: &str)
     .on_hover_text(tooltip)
 }
 
-fn menu_action_row(ui: &mut egui::Ui, glyph: &str, label: &str, shortcut: &str) -> bool {
-    let text = if shortcut.is_empty() {
-        format!("{glyph}  {label}")
+fn menu_action_row(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    color: egui::Color32,
+    label: &str,
+    shortcut: &str,
+) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    let mono = egui::FontId::monospace(12.5);
+    job.append(
+        &format!("{glyph:<2} "),
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(13.5),
+            color,
+            ..Default::default()
+        },
+    );
+    let label_text = if shortcut.is_empty() {
+        label.to_string()
     } else {
-        format!("{glyph}  {label:<26} {shortcut}")
+        format!("{label:<22} ")
     };
-    ui.button(egui::RichText::new(text).monospace().size(12.5)).clicked()
+    job.append(
+        &label_text,
+        0.0,
+        egui::TextFormat {
+            font_id: mono.clone(),
+            color: theme::text(),
+            ..Default::default()
+        },
+    );
+    if !shortcut.is_empty() {
+        job.append(
+            shortcut,
+            0.0,
+            egui::TextFormat {
+                font_id: mono,
+                color: theme::muted(),
+                ..Default::default()
+            },
+        );
+    }
+    ui.button(job).clicked()
 }
 
 fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&str>) {
@@ -345,7 +382,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
 
     egui::menu::bar(ui, |ui| {
         ui.menu_button("File", |ui| {
-            if menu_action_row(ui, "📂", "Open / Load PE", "Ctrl+O") {
+            if menu_action_row(ui, "📂", theme::orange(), "Open / Load PE", "Ctrl+O") {
                 if state.mode == GuiMode::Static {
                     load_static_pe(state);
                 } else {
@@ -353,7 +390,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
                 }
                 ui.close_menu();
             }
-            if has_session && menu_action_row(ui, "💾", "Save Minidump", "") {
+            if has_session && menu_action_row(ui, "💾", theme::orange(), "Save Minidump", "") {
                 timed_session_action(state, "Save Minidump", |sess| {
                     sess.save_minidump(Path::new("rdbg_dump.dmp"), false)
                 });
@@ -361,11 +398,11 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
             }
             if has_session {
                 ui.separator();
-                if menu_action_row(ui, "📥", "Import .1337 Patch", "") {
+                if menu_action_row(ui, "📥", theme::cyan(), "Import .1337 Patch", "") {
                     import_1337_into_session(state);
                     ui.close_menu();
                 }
-                if menu_action_row(ui, "📤", "Export .1337 Patch", "") {
+                if menu_action_row(ui, "📤", theme::orange(), "Export .1337 Patch", "") {
                     export_1337_from_session(state);
                     ui.close_menu();
                 }
@@ -374,77 +411,93 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
 
         if state.mode == GuiMode::Runtime {
             ui.menu_button("Debug", |ui| {
-                if menu_action_row(ui, "▶", "Launch Debug", "") && polling_pid.is_none() {
+                if menu_action_row(ui, "▶", theme::green(), "Launch Debug", "")
+                    && polling_pid.is_none()
+                {
                     launch_debug(state);
                     ui.close_menu();
                 }
                 if has_session {
-                    if menu_action_row(ui, "➡", "Run / Continue", "F9") {
+                    if menu_action_row(ui, "➡", theme::cyan(), "Run / Continue", "F9") {
                         start_continue(state);
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "⇥", "Run to Cursor", "F4") && state.cursor_addr != 0 {
+                    if menu_action_row(ui, "⇥", theme::cyan(), "Run to Cursor", "F4")
+                        && state.cursor_addr != 0
+                    {
                         let cursor = state.cursor_addr;
-                        timed_control_action(state, "Run to Cursor", |sess| sess.run_to_cursor(cursor));
+                        timed_control_action(state, "Run to Cursor", |sess| {
+                            sess.run_to_cursor(cursor)
+                        });
                         ui.close_menu();
                     }
                 }
-                if polling_pid.is_some() && menu_action_row(ui, "⏸", "Pause", "F12") {
+                if polling_pid.is_some()
+                    && menu_action_row(ui, "⏸", theme::orange(), "Pause", "F12")
+                {
                     run_control_action(state, "Break now", |sess| sess.break_now());
                     ui.close_menu();
                 }
                 if has_session {
-                    if menu_action_row(ui, "↻", "Restart", "Ctrl+F2") {
+                    if menu_action_row(ui, "↻", theme::cyan(), "Restart", "Ctrl+F2") {
                         timed_session_action(state, "Restart", |sess| sess.restart());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "⏹", "Stop", "Alt+F2") {
+                    if menu_action_row(ui, "⏹", theme::red(), "Stop", "Alt+F2") {
                         stop_active_session(state);
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "⏏", "Detach", "") {
+                    if menu_action_row(ui, "⏏", theme::muted(), "Detach", "") {
                         detach_active_session(state);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_action_row(ui, "⇣", "Step Into", "F7") {
+                    if menu_action_row(ui, "⇣", theme::cyan(), "Step Into", "F7") {
                         timed_control_action(state, "Step Into", |sess| sess.step_into());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "↷", "Step Over", "F8") {
+                    if menu_action_row(ui, "↷", theme::cyan(), "Step Over", "F8") {
                         timed_control_action(state, "Step Over", |sess| sess.step_over());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "⇡", "Step Out", "Ctrl+F9") {
+                    if menu_action_row(ui, "⇡", theme::cyan(), "Step Out", "Ctrl+F9") {
                         timed_control_action(state, "Step Out", |sess| sess.step_out());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "↩", "Until Return", "") {
+                    if menu_action_row(ui, "↩", theme::text(), "Until Return", "") {
                         timed_control_action(state, "Until Return", |sess| sess.until_return());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "⚡", "Until Syscall", "") {
+                    if menu_action_row(ui, "⚡", theme::orange(), "Until Syscall", "") {
                         timed_control_action(state, "Until Syscall", |sess| sess.until_syscall());
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "👤", "Run to User Code", "Alt+F9") {
-                        timed_control_action(state, "Run to User Code", |sess| sess.run_to_user_code());
+                    if menu_action_row(ui, "👤", theme::cyan(), "Run to User Code", "Alt+F9") {
+                        timed_control_action(state, "Run to User Code", |sess| {
+                            sess.run_to_user_code()
+                        });
                         ui.close_menu();
                     }
                     ui.separator();
-                    if menu_action_row(ui, "◀", "Step Back", "") {
-                        timed_session_action(state, "Step Back", |sess| sess.step_back().map(|_| ()));
+                    if menu_action_row(ui, "◀", theme::muted(), "Step Back", "") {
+                        timed_session_action(state, "Step Back", |sess| {
+                            sess.step_back().map(|_| ())
+                        });
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "▶", "Step Forward", "") {
-                        timed_session_action(state, "Step Forward", |sess| sess.step_forward().map(|_| ()));
+                    if menu_action_row(ui, "▶", theme::muted(), "Step Forward", "") {
+                        timed_session_action(state, "Step Forward", |sess| {
+                            sess.step_forward().map(|_| ())
+                        });
                         ui.close_menu();
                     }
-                    if menu_action_row(ui, "🔄", "Refresh State", "") {
+                    if menu_action_row(ui, "🔄", theme::text(), "Refresh State", "") {
                         timed_session_action(state, "Refresh", |sess| sess.refresh_state());
                         ui.close_menu();
                     }
-                } else if polling_pid.is_some() && menu_action_row(ui, "⏹", "Stop", "Alt+F2") {
+                } else if polling_pid.is_some()
+                    && menu_action_row(ui, "⏹", theme::red(), "Stop", "Alt+F2")
+                {
                     stop_active_session(state);
                     ui.close_menu();
                 }
@@ -452,7 +505,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
         }
 
         ui.menu_button("Options", |ui| {
-            if menu_action_row(ui, "⚙", "Settings", "") {
+            if menu_action_row(ui, "⚙", theme::text(), "Settings", "") {
                 settings::open_settings(state);
                 ui.close_menu();
             }
@@ -476,7 +529,7 @@ fn render_menu_bar(ui: &mut egui::Ui, state: &mut GuiState, mcp_addr: Option<&st
         });
 
         ui.menu_button("Tools", |ui| {
-            if menu_action_row(ui, "🧮", "Calculator", "Ctrl+Shift+C") {
+            if menu_action_row(ui, "fx", theme::cyan(), "Calculator", "Ctrl+Shift+C") {
                 panels::open_calculator_dialog(state);
                 ui.close_menu();
             }
