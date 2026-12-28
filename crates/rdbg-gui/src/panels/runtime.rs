@@ -1880,10 +1880,13 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                     let mcp = mcp_arc(state);
                     let base = {
                         let guard = lock_mcp(&mcp);
-                        guard
-                            .session
-                            .as_ref()
-                            .and_then(|sess| sess.unpack.images().first().map(|img| img.base))
+                        guard.session.as_ref().and_then(|sess| {
+                            sess.unpack
+                                .images()
+                                .first()
+                                .map(|img| img.base)
+                                .or_else(|| sess.modules.first().map(|m| m.base))
+                        })
                     };
                     match base {
                         Some(base) => format!("{action} 0x{base:x} {}", state.unpack_path.trim()),

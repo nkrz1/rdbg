@@ -138,6 +138,9 @@ enum ApiGuardKind {
     QueryObject,
     QuerySystemInfo,
     GetContextThread,
+    TickCount,
+    QueryPerfCounter,
+    NtQueryPerfCounter,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -168,6 +171,11 @@ const API_GUARD_SPECS: &[(&str, &str, ApiGuardKind)] = &[
     ("ntdll.dll", "ZwQuerySystemInformation", ApiGuardKind::QuerySystemInfo),
     ("ntdll.dll", "NtGetContextThread", ApiGuardKind::GetContextThread),
     ("ntdll.dll", "ZwGetContextThread", ApiGuardKind::GetContextThread),
+    ("kernel32.dll", "GetTickCount", ApiGuardKind::TickCount),
+    ("kernel32.dll", "GetTickCount64", ApiGuardKind::TickCount),
+    ("kernel32.dll", "QueryPerformanceCounter", ApiGuardKind::QueryPerfCounter),
+    ("ntdll.dll", "NtQueryPerformanceCounter", ApiGuardKind::NtQueryPerfCounter),
+    ("ntdll.dll", "ZwQueryPerformanceCounter", ApiGuardKind::NtQueryPerfCounter),
 ];
 
 const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
@@ -307,6 +315,7 @@ pub struct DebugSession {
     is_x86: bool,
     api_guards: Vec<ApiGuard>,
     guard_pending_contexts: Vec<(u32, Address, Address, u8)>,
+    virtual_tick_counter: u64,
     protected_handles: Vec<u64>,
     anti_debug_guards_enabled: bool,
 }
@@ -411,6 +420,7 @@ impl DebugSession {
             is_x86: ffi::query_wow64_peb(process).is_some(),
             api_guards: Vec::new(),
             guard_pending_contexts: Vec::new(),
+            virtual_tick_counter: 0x1000_0000,
             protected_handles: Vec::new(),
             anti_debug_guards_enabled: true,
         };
@@ -3638,6 +3648,44 @@ impl DebugSession {
                     }
                 }
                 None
+            }
+            ApiGuardKind::TickCount => {
+                self.virtual_tick_counter = self.virtual_tick_counter.wrapping_add(1);
+                Some((self.virtual_tick_counter, None))
+            }
+            ApiGuardKind::QueryPerfCounter => {
+                self.virtual_tick_counter = self.virtual_tick_counter.wrapping_add(1);
+                let out_ptr = if self.target_is_x86() {
+                    let mut raw = [0u8; 4];
+                    ffi::read_memory(self.process, regs.rsp + 4, &mut raw)
+                        .ok()
+                        .map(|_| u32::from_le_bytes(raw) as u64)
+                        .unwrap_or(0)
+                } else {
+                    regs.rcx
+                };
+                if out_ptr != 0 {
+                    write_guard_output(
+                        self.process,
+                        out_ptr,
+                        &self.virtual_tick_counter.to_le_bytes(),
+                    );
+                }
+                Some((1, None))
+            }
+            ApiGuardKind::NtQueryPerfCounter => {
+                self.virtual_tick_counter = self.virtual_tick_counter.wrapping_add(1);
+                if regs.rcx != 0 {
+                    write_guard_output(
+                        self.process,
+                        regs.rcx,
+                        &self.virtual_tick_counter.to_le_bytes(),
+                    );
+                }
+                if regs.rdx != 0 {
+                    write_guard_output(self.process, regs.rdx, &10_000_000u64.to_le_bytes());
+                }
+                Some((0, None))
             }
         }
     }
