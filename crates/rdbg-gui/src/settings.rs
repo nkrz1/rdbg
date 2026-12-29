@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::panels::{run_mcp_call, GuiState};
+use crate::panels::{submit_mcp_call, GuiState};
 use crate::theme::{self, ThemeColors};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1111,20 +1111,15 @@ pub fn run_shortcuts_command(state: &mut GuiState, _head: &str, rest: &str) {
             "keys": tokens.get(1..).map(|parts| parts.join(" ")).unwrap_or_default()
         }),
     };
-    let is_err;
-    let text;
-    {
-        let (err, out) = run_mcp_call(state, "debug_shortcuts", &payload);
-        is_err = err;
-        text = out;
-    }
-    for line in text.lines() {
-        state.console_log.push(if is_err {
-            format!("shortcut: {line}")
-        } else {
-            line.to_string()
-        });
-    }
+    submit_mcp_call(state, "debug_shortcuts", payload, |state, is_err, text| {
+        for line in text.lines() {
+            state.console_log.push(if is_err {
+                format!("shortcut: {line}")
+            } else {
+                line.to_string()
+            });
+        }
+    });
 }
 
 pub fn sync_shortcuts(state: &mut GuiState) {

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -7,14 +7,28 @@ use rdbg_core::{Result as RdbgResult, StopReason};
 use rdbg_mcp::McpEngineState;
 use rdbg_win32::{build_sslkeylogfile_env, DebugSession};
 
+use crate::panels::GuiState;
+
 pub(crate) type ControlAction =
     Box<dyn FnOnce(&mut DebugSession) -> RdbgResult<StopReason> + Send + 'static>;
 pub(crate) type SessionAction = Box<dyn FnOnce(&mut DebugSession) -> RdbgResult<()> + Send + 'static>;
+pub(crate) type ConsoleAction =
+    Box<dyn FnOnce(&mut Option<DebugSession>) -> ConsoleOutcome + Send + 'static>;
+pub(crate) type McpFollowUp = Box<dyn FnOnce(&mut GuiState, bool, &str) + Send + 'static>;
+
+/// Result of one debugger console command executed on the engine worker.
+pub(crate) struct ConsoleOutcome {
+    pub lines: Vec<String>,
+    pub process_exited: bool,
+    pub invalidate_cache: bool,
+}
 
 enum EngineJob {
     Launch { path: String, tls_keylog: bool },
     Control { label: String, action: ControlAction },
     Session { label: String, action: SessionAction },
+    Console { label: String, action: ConsoleAction },
+    Mcp { tool: String, args: serde_json::Value, on_done: McpFollowUp },
     Continue,
     BreakNow,
     Stop,
@@ -22,16 +36,25 @@ enum EngineJob {
 }
 
 impl EngineJob {
-    fn label(&self) -> &'static str {
+    fn label(&self) -> String {
         match self {
-            Self::Launch { .. } => "Launch",
-            Self::Control { .. } => "Control",
-            Self::Session { .. } => "Control",
-            Self::Continue => "Continue",
-            Self::BreakNow => "Break now",
-            Self::Stop => "Stop",
-            Self::Detach => "Detach",
+            Self::Launch { .. } => String::from("Launch"),
+            Self::Control { label, .. } | Self::Session { label, .. } | Self::Console { label, .. } => {
+                label.clone()
+            }
+            Self::Mcp { tool, .. } => format!("MCP {tool}"),
+            Self::Continue => String::from("Continue"),
+            Self::BreakNow => String::from("Break now"),
+            Self::Stop => String::from("Stop"),
+            Self::Detach => String::from("Detach"),
         }
+    }
+
+    /// Whether this job holds the shared engine lock for its whole duration.
+    /// Launch creates the session without the lock and Continue releases it
+    /// between poll slices, so only the other jobs can block UI state reads.
+    fn holds_state_lock(&self) -> bool {
+        !matches!(self, Self::Launch { .. } | Self::Continue)
     }
 }
 
@@ -45,6 +68,14 @@ pub(crate) enum EngineEvent {
         label: String,
         result: RdbgResult<()>,
         elapsed_ms: f64,
+    },
+    ConsoleDone {
+        outcome: ConsoleOutcome,
+    },
+    McpDone {
+        is_err: bool,
+        text: String,
+        on_done: McpFollowUp,
     },
     LaunchDone {
         result: std::result::Result<(u32, u64), String>,
@@ -69,15 +100,19 @@ const INTERRUPT_STOP: u8 = 2;
 
 /// Handle to the dedicated debug-engine worker thread.
 ///
-/// All blocking debug operations run on that thread so the egui update loop
-/// stays responsive. Blocking "continue" polls without holding the shared lock
-/// across waits, so the UI can still read debugger state while the process runs.
+/// All debugger operations run on that thread so the egui update loop stays
+/// responsive. Jobs submitted from a UI frame are queued and sent by `flush()`
+/// at the end of that frame, so the worker never grabs the shared lock while
+/// the UI is still reading it. Blocking "continue" polls without holding the
+/// shared lock across waits.
 pub(crate) struct EngineHandle {
     jobs: Sender<EngineJob>,
+    pending: Mutex<Vec<EngineJob>>,
     events: Receiver<EngineEvent>,
     interrupt: Arc<AtomicU8>,
     busy: Arc<AtomicBool>,
     busy_label: Arc<Mutex<Option<String>>>,
+    holds_lock: Arc<AtomicUsize>,
 }
 
 impl EngineHandle {
@@ -87,25 +122,42 @@ impl EngineHandle {
         let interrupt = Arc::new(AtomicU8::new(INTERRUPT_NONE));
         let busy = Arc::new(AtomicBool::new(false));
         let busy_label = Arc::new(Mutex::new(None::<String>));
+        let holds_lock = Arc::new(AtomicUsize::new(0));
         let thread_interrupt = Arc::clone(&interrupt);
         let thread_busy = Arc::clone(&busy);
         let thread_label = Arc::clone(&busy_label);
+        let thread_holds_lock = Arc::clone(&holds_lock);
         let _ = std::thread::Builder::new()
             .name(String::from("rdbg-engine"))
             .spawn(move || {
-                worker_loop(job_rx, event_tx, shared, thread_interrupt, thread_busy, thread_label);
+                worker_loop(
+                    job_rx,
+                    event_tx,
+                    shared,
+                    thread_interrupt,
+                    thread_busy,
+                    thread_label,
+                    thread_holds_lock,
+                );
             });
         Self {
             jobs: job_tx,
+            pending: Mutex::new(Vec::new()),
             events: event_rx,
             interrupt,
             busy,
             busy_label,
+            holds_lock,
         }
     }
 
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
+    }
+
+    /// True while the worker runs a job that holds the shared engine lock.
+    pub(crate) fn holds_state_lock(&self) -> bool {
+        self.holds_lock.load(Ordering::SeqCst) > 0
     }
 
     pub(crate) fn busy_label(&self) -> Option<String> {
@@ -120,10 +172,28 @@ impl EngineHandle {
     }
 
     fn submit(&self, job: EngineJob, allow_while_busy: bool) -> bool {
-        if !allow_while_busy && self.is_busy() {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        if !allow_while_busy && (self.is_busy() || !pending.is_empty()) {
             return false;
         }
-        self.jobs.send(job).is_ok()
+        if job.holds_state_lock() {
+            self.holds_lock.fetch_add(1, Ordering::SeqCst);
+        }
+        pending.push(job);
+        true
+    }
+
+    /// Sends all jobs queued during the current UI frame to the worker thread.
+    pub(crate) fn flush(&self) {
+        let jobs: Vec<EngineJob> = {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        for job in jobs {
+            if self.jobs.send(job).is_err() {
+                break;
+            }
+        }
     }
 
     pub(crate) fn submit_launch(&self, path: String, tls_keylog: bool) -> bool {
@@ -145,6 +215,32 @@ impl EngineHandle {
             EngineJob::Session {
                 label: label.to_string(),
                 action,
+            },
+            false,
+        )
+    }
+
+    pub(crate) fn submit_console(&self, label: &str, action: ConsoleAction) -> bool {
+        self.submit(
+            EngineJob::Console {
+                label: label.to_string(),
+                action,
+            },
+            false,
+        )
+    }
+
+    pub(crate) fn submit_mcp(
+        &self,
+        tool: &str,
+        args: serde_json::Value,
+        on_done: McpFollowUp,
+    ) -> bool {
+        self.submit(
+            EngineJob::Mcp {
+                tool: tool.to_string(),
+                args,
+                on_done,
             },
             false,
         )
@@ -192,9 +288,11 @@ fn worker_loop(
     interrupt: Arc<AtomicU8>,
     busy: Arc<AtomicBool>,
     busy_label: Arc<Mutex<Option<String>>>,
+    holds_lock: Arc<AtomicUsize>,
 ) {
     while let Ok(job) = jobs.recv() {
-        let label = job.label().to_string();
+        let label = job.label();
+        let holds = job.holds_state_lock();
         *busy_label.lock().unwrap_or_else(|p| p.into_inner()) = Some(label.clone());
         busy.store(true, Ordering::SeqCst);
         let started = Instant::now();
@@ -215,6 +313,9 @@ fn worker_loop(
             }
         };
         interrupt.store(INTERRUPT_NONE, Ordering::SeqCst);
+        if holds {
+            holds_lock.fetch_sub(1, Ordering::SeqCst);
+        }
         busy.store(false, Ordering::SeqCst);
         *busy_label.lock().unwrap_or_else(|p| p.into_inner()) = None;
         for event in produced {
@@ -280,6 +381,40 @@ fn execute_job(
                 label,
                 result,
                 elapsed_ms: elapsed_ms(),
+            }]
+        }
+        EngineJob::Console { action, .. } => {
+            let outcome = {
+                let mut guard = lock_shared(shared);
+                action(&mut guard.session)
+            };
+            vec![EngineEvent::ConsoleDone { outcome }]
+        }
+        EngineJob::Mcp {
+            tool,
+            args,
+            on_done,
+        } => {
+            let result = {
+                let mut guard = lock_shared(shared);
+                let before = guard.activity.last_sequence();
+                let result = rdbg_mcp::call_tool(&mut guard, &tool, &args);
+                guard.activity.remove_after(before);
+                result
+            };
+            let is_err = result
+                .get("isError")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let text = result
+                .pointer("/content/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(no output)")
+                .to_string();
+            vec![EngineEvent::McpDone {
+                is_err,
+                text,
+                on_done,
             }]
         }
         EngineJob::Continue => vec![EngineEvent::Continued {
@@ -362,5 +497,54 @@ fn poll_continue_until_stop(
         first_slice = false;
         drop(guard);
         std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_jobs_run_on_worker_only_after_flush() {
+        let shared = Arc::new(Mutex::new(McpEngineState::default()));
+        let engine = EngineHandle::spawn(shared);
+        assert!(engine.submit_console(
+            "console test",
+            Box::new(|session| {
+                assert!(session.is_none());
+                ConsoleOutcome {
+                    lines: vec![String::from("line-from-worker")],
+                    process_exited: false,
+                    invalidate_cache: true,
+                }
+            }),
+        ));
+        assert!(engine.holds_state_lock());
+        assert!(!engine.is_busy());
+        assert!(!engine.submit_console(
+            "console second",
+            Box::new(|_| ConsoleOutcome {
+                lines: Vec::new(),
+                process_exited: false,
+                invalidate_cache: false,
+            }),
+        ));
+        engine.flush();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut lines = Vec::new();
+        let mut invalidate = false;
+        while Instant::now() < deadline && lines.is_empty() {
+            for event in engine.drain() {
+                if let EngineEvent::ConsoleDone { outcome } = event {
+                    lines = outcome.lines;
+                    invalidate = outcome.invalidate_cache;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lines, vec![String::from("line-from-worker")]);
+        assert!(invalidate);
+        assert!(!engine.holds_state_lock());
+        assert!(!engine.is_busy());
     }
 }

@@ -32,22 +32,30 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         push_log(state, format!("{head}: runtime only"));
         return;
     }
-    if state.mode == GuiMode::Runtime && state.engine.is_some() {
+    if state.mode == GuiMode::Runtime {
         match head {
-            "c" | "continue" => {
+            "c" | "continue" if state.engine.is_some() => {
                 crate::app::start_continue(state);
                 return;
             }
-            "breaknow" | "break" => {
+            "breaknow" | "break" if state.engine.is_some() => {
                 crate::app::break_running_session(state);
                 return;
             }
-            "stop" => {
+            "stop" if state.engine.is_some() => {
                 crate::app::stop_active_session(state);
                 return;
             }
-            "detach" => {
+            "detach" if state.engine.is_some() => {
                 crate::app::detach_active_session(state);
+                return;
+            }
+            "stop" => {
+                stop_session_sync(state);
+                return;
+            }
+            "detach" => {
+                detach_session_sync(state);
                 return;
             }
             _ => {}
@@ -56,50 +64,96 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
     if execute_console_static(state, head, rest, &parts) {
         return;
     }
-    let mcp = mcp_arc(state);
-    let mut guard = lock_mcp(&mcp);
-    let Some(sess) = guard.session.as_mut() else {
-        push_log(
-            state,
-            if is_runtime_console_cmd(head) {
-                "(no active debug session)".into()
-            } else {
-                "(unknown command; type help)".into()
-            },
-        );
-        return;
-    };
-    let mut process_exited = false;
-    match head {
-        "c" | "continue" => {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            let mut final_result = None;
-            loop {
-                match sess.continue_poll(10) {
-                    Ok(Some(reason)) => {
-                        final_result = Some(Ok(reason));
-                        break;
-                    }
-                    Ok(None) if std::time::Instant::now() >= deadline => {
-                        push_log(state, "(running)".into());
-                        break;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        final_result = Some(Err(e));
-                        break;
-                    }
-                }
-            }
-            if let Some(result) = final_result {
-                process_exited = log_stop_result(state, result);
-            }
+    if state.mode == GuiMode::Runtime && state.engine.is_some() {
+        let head_owned = head.to_string();
+        let rest_owned = rest.to_string();
+        let parts_owned: Vec<String> = parts.iter().map(|part| part.to_string()).collect();
+        let label = format!("console {head}");
+        let action: crate::engine::ConsoleAction = Box::new(move |session| {
+            let part_refs: Vec<&str> = parts_owned.iter().map(String::as_str).collect();
+            console_session_outcome(session, &head_owned, &rest_owned, &part_refs)
+        });
+        let submitted = state
+            .engine
+            .as_ref()
+            .map(|engine| engine.submit_console(&label, action))
+            .unwrap_or(false);
+        if !submitted {
+            push_log(state, format!("{head}: engine busy"));
         }
-        "pass" => {
-            process_exited = log_stop_result(state, sess.continue_exception(false));
+        return;
+    }
+    if state.mode == GuiMode::Runtime && matches!(head, "c" | "continue") {
+        continue_console_sync(state);
+        return;
+    }
+    let mcp = mcp_arc(state);
+    let outcome = {
+        let mut guard = lock_mcp(&mcp);
+        console_session_outcome(&mut guard.session, head, rest, &parts)
+    };
+    apply_console_outcome(state, outcome);
+}
+
+fn console_session_outcome(
+    session: &mut Option<rdbg_win32::DebugSession>,
+    head: &str,
+    rest: &str,
+    parts: &[&str],
+) -> crate::engine::ConsoleOutcome {
+    let mut lines = Vec::new();
+    let Some(sess) = session.as_mut() else {
+        lines.push(if is_runtime_console_cmd(head) {
+            "(no active debug session)".to_string()
+        } else {
+            "(unknown command; type help)".to_string()
+        });
+        return crate::engine::ConsoleOutcome {
+            lines,
+            process_exited: false,
+            invalidate_cache: false,
+        };
+    };
+    let (process_exited, invalidate_cache) =
+        run_console_session_command(sess, head, rest, parts, &mut lines);
+    crate::engine::ConsoleOutcome {
+        lines,
+        process_exited,
+        invalidate_cache,
+    }
+}
+
+pub(crate) fn apply_console_outcome(state: &mut GuiState, outcome: crate::engine::ConsoleOutcome) {
+    for line in outcome.lines {
+        push_log(state, line);
+    }
+    if outcome.process_exited {
+        if let Some(sess) = take_session_from_state(state) {
+            drop(sess);
+        }
+        reset_view_after_live_session(state);
+        push_log(state, "(process exited)".into());
+    }
+    if outcome.invalidate_cache {
+        invalidate_disasm_cache(state);
+    }
+}
+
+fn run_console_session_command(
+    sess: &mut rdbg_win32::DebugSession,
+    head: &str,
+    rest: &str,
+    parts: &[&str],
+    out: &mut Vec<String>,
+) -> (bool, bool) {
+    let mut process_exited = false;
+    let mut invalidate_cache = false;
+    match head {
+            "pass" => {
+            process_exited = log_stop_result_lines(out, sess.continue_exception(false));
         }
         "swallow" => {
-            process_exited = log_stop_result(state, sess.continue_exception(true));
+            process_exited = log_stop_result_lines(out, sess.continue_exception(true));
         }
         "exc" => {
             let sub = parts.get(1).copied().unwrap_or("list").to_ascii_lowercase();
@@ -107,23 +161,21 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 "ignore" => {
                     if let Some(code) = parts.get(2).and_then(|s| parse_hex(s)) {
                         sess.ignore_exception_code(code as u32);
-                        push_log(state, format!("ignoring exception 0x{:08x}", code as u32));
+                        out.push(format!("ignoring exception 0x{:08x}", code as u32));
                     } else {
-                        push_log(state, "usage: exc ignore 0xCODE".into());
+                        out.push("usage: exc ignore 0xCODE".into());
                     }
                 }
                 "first" => {
                     sess.ignore_first_chance = !sess.ignore_first_chance;
-                    push_log(state, format!("ignore_first_chance={}", sess.ignore_first_chance));
+                    out.push(format!("ignore_first_chance={}", sess.ignore_first_chance));
                 }
                 "clear" => {
                     sess.exception_ignore_ranges.clear();
-                    push_log(state, "cleared ignored exception ranges".into());
+                    out.push("cleared ignored exception ranges".into());
                 }
                 _ => {
-                    push_log(
-                        state,
-                        format!(
+                    out.push(format!(
                             "ignore_first_chance={} ignored_ranges={}",
                             sess.ignore_first_chance,
                             sess.exception_ignore_ranges.len()
@@ -133,48 +185,48 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             }
         }
         "breaknow" | "break" => {
-            process_exited = log_stop_result(state, sess.break_now());
+            process_exited = log_stop_result_lines(out, sess.break_now());
         }
         "hook" => match hook_parts(sess, &parts[1..]) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "addr" | "resolve" => match resolve_address_lines(sess, parts.get(1).copied()) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "antidebug" => match rdbg_win32::console::anti_debug_action(sess, parts.get(1).copied()) {
-            Ok(line) => push_log(state, line),
-            Err(e) => push_log(state, e),
+            Ok(line) => out.push(line),
+            Err(e) => out.push(e),
         },
         "si" => {
-            process_exited = log_stop_result(state, sess.step_into());
+            process_exited = log_stop_result_lines(out, sess.step_into());
         }
         "so" => {
-            process_exited = log_stop_result(state, sess.step_over());
+            process_exited = log_stop_result_lines(out, sess.step_over());
         }
         "sout" => {
-            process_exited = log_stop_result(state, sess.step_out());
+            process_exited = log_stop_result_lines(out, sess.step_out());
         }
-        "stepback" | "sb" => push_log(state, format!("{:?}", sess.step_back())),
+        "stepback" | "sb" => out.push(format!("{:?}", sess.step_back())),
         "stepforward" | "step-forward" | "sf" => {
-            push_log(state, format!("{:?}", sess.step_forward()))
+            out.push(format!("{:?}", sess.step_forward()))
         }
         "history" => match history_action(sess, (!rest.is_empty()).then_some(rest)) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "checkpoint" | "checkpoints" => match checkpoint_action(sess, &parts[1..]) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "restore" => match checkpoint_action(sess, &parts) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "tls" => match tls_action(sess, &parts[1..]) {
-            Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-            Err(e) => push_log(state, e),
+            Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+            Err(e) => out.push(e),
         },
         "process" | "processes" | "children" => {
             if parts.get(1).copied() == Some("switch") {
@@ -183,33 +235,33 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     match rdbg_win32::DebugSession::attach(pid) {
                         Ok(attached) => {
                             *sess = attached;
-                            push_log(state, format!("switched active session to PID {pid}"));
+                            out.push(format!("switched active session to PID {pid}"));
                         }
-                        Err(e) => push_log(state, format!("switch failed: {e}")),
+                        Err(e) => out.push(format!("switch failed: {e}")),
                     }
-                    return;
+                    return (process_exited, invalidate_cache);
                 }
-                push_log(state, "usage: process switch <pid>".into());
+                out.push("usage: process switch <pid>".into());
             } else {
                 match process_action(sess, &parts[1..]) {
-                    Ok(lines) => lines.into_iter().for_each(|line| push_log(state, line)),
-                    Err(e) => push_log(state, e),
+                    Ok(lines) => lines.into_iter().for_each(|line| out.push(line)),
+                    Err(e) => out.push(e),
                 }
             }
         }
         "untilret" | "until_return" => {
-            process_exited = log_stop_result(state, sess.until_return());
+            process_exited = log_stop_result_lines(out, sess.until_return());
         }
         "untilsyscall" | "until_syscall" => {
-            process_exited = log_stop_result(state, sess.until_syscall());
+            process_exited = log_stop_result_lines(out, sess.until_syscall());
         }
         "traceinto" | "trace_into" | "traceover" | "trace_over" => {
             let cond = parts[1..].join(" ");
             if cond.trim().is_empty() {
-                push_log(state, "usage: traceinto <condition> (e.g. traceinto rip == 0x140001000)".into());
+                out.push("usage: traceinto <condition> (e.g. traceinto rip == 0x140001000)".into());
             } else {
                 let step_over = matches!(head, "traceover" | "trace_over");
-                process_exited = log_stop_result(state, sess.trace_until(cond.trim(), step_over, 10_000));
+                process_exited = log_stop_result_lines(out, sess.trace_until(cond.trim(), step_over, 10_000));
             }
         }
         "peb" => {
@@ -221,7 +273,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     .ok()
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     .unwrap_or(0);
-                push_log(state, format!("PEB64=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
+                out.push(format!("PEB64=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
             }
             if let Some(base) = rdbg_win32::ffi::query_wow64_peb(sess.process_handle()) {
                 let bd = mem.read_exact(base + 0x02, 1).ok().map(|b| b[0]).unwrap_or(0);
@@ -230,7 +282,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     .ok()
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     .unwrap_or(0);
-                push_log(state, format!("PEB32=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
+                out.push(format!("PEB32=0x{base:x} BeingDebugged={bd} NtGlobalFlag=0x{ngf:x}"));
             }
         }
         "teb" => {
@@ -239,30 +291,30 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 let sb = mem.read_exact(teb + 0x08, 8).ok().and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).unwrap_or(0);
                 let sl = mem.read_exact(teb + 0x10, 8).ok().and_then(|b| b.try_into().ok()).map(u64::from_le_bytes).unwrap_or(0);
                 let err = mem.read_exact(teb + 0x68, 4).ok().map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
-                push_log(state, format!("TEB64=0x{teb:x} Stack=0x{sl:x}..0x{sb:x} LastError={err}"));
+                out.push(format!("TEB64=0x{teb:x} Stack=0x{sl:x}..0x{sb:x} LastError={err}"));
             } else {
-                push_log(state, "active thread TEB unavailable".into());
+                out.push("active thread TEB unavailable".into());
             }
         }
         "runtouser" | "run_to_user_code" => {
-            process_exited = log_stop_result(state, sess.run_to_user_code());
+            process_exited = log_stop_result_lines(out, sess.run_to_user_code());
         }
         "runtocursor" | "run_to_cursor" => match parts.get(1).and_then(|s| parse_hex(s)) {
             Some(addr) => {
-                process_exited = log_stop_result(state, sess.run_to_cursor(addr));
+                process_exited = log_stop_result_lines(out, sess.run_to_cursor(addr));
             }
-            None => push_log(state, "usage: runtocursor 0xADDR".into()),
+            None => out.push("usage: runtocursor 0xADDR".into()),
         },
         "setrip" | "set_rip" => match parts.get(1).and_then(|s| parse_hex(s)) {
             Some(addr) => match sess.set_rip(addr) {
-                Ok(()) => push_log(state, format!("RIP set to 0x{addr:x}")),
-                Err(e) => push_log(state, format!("setrip failed: {e}")),
+                Ok(()) => out.push(format!("RIP set to 0x{addr:x}")),
+                Err(e) => out.push(format!("setrip failed: {e}")),
             },
-            None => push_log(state, "usage: setrip 0xADDR".into()),
+            None => out.push("usage: setrip 0xADDR".into()),
         },
         "restart" => match sess.restart() {
-            Ok(()) => push_log(state, "restarted".into()),
-            Err(e) => push_log(state, format!("restart failed: {e}")),
+            Ok(()) => out.push("restarted".into()),
+            Err(e) => out.push(format!("restart failed: {e}")),
         },
         "regs" => {
             let frame_index = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
@@ -284,36 +336,34 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     } else {
                         format!("frame #{frame_index} ")
                     };
-                    push_log(
-                        state,
-                        format!(
+                    out.push(format!(
                             "{prefix}RIP=0x{:x} RSP=0x{:x} RAX=0x{:x} RFLAGS=0x{:x}",
                             r.rip, r.rsp, r.rax, r.rflags
                         ),
                     );
                 }
-                Err(e) => push_log(state, format!("regs failed: {e}")),
+                Err(e) => out.push(format!("regs failed: {e}")),
             }
         }
         "bt" => {
             for line in format_callstack(&sess.callstack(16).unwrap_or_default()) {
-                push_log(state, line);
+                out.push(line);
             }
         }
         "stack" => {
             for line in format_stack_rows(&sess.read_stack(8).unwrap_or_default()) {
-                push_log(state, line);
+                out.push(line);
             }
         }
         "bp" => match parts.get(1) {
             Some(token) => match resolve_address_token(&sess.modules, token) {
                 Ok(addr) => match add_software_breakpoint(sess, addr) {
-                    Ok(id) => push_log(state, format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
-                    Err(e) => push_log(state, format!("bp at 0x{addr:x} failed: {e}")),
+                    Ok(id) => out.push(format!("Breakpoint #{id} (software) set at 0x{addr:x}")),
+                    Err(e) => out.push(format!("bp at 0x{addr:x} failed: {e}")),
                 },
-                Err(e) => push_log(state, format!("bp {token} failed: {e}")),
+                Err(e) => out.push(format!("bp {token} failed: {e}")),
             },
-            None => push_log(state, "usage: bp <addr|module!api>".into()),
+            None => out.push("usage: bp <addr|module!api>".into()),
         },
         "bph" => match parts.get(1) {
             Some(token) => match resolve_address_token(&sess.modules, token) {
@@ -327,16 +377,14 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                         .and_then(|s| s.parse::<u8>().ok())
                         .unwrap_or(1);
                     match add_hardware_breakpoint(sess, addr, slot, size) {
-                        Ok(id) => push_log(
-                            state,
-                            format!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
+                        Ok(id) => out.push(format!("Breakpoint #{id} (hardware slot {slot} size {size}) set at 0x{addr:x}"),
                         ),
-                        Err(e) => push_log(state, format!("bph at 0x{addr:x} failed: {e}")),
+                        Err(e) => out.push(format!("bph at 0x{addr:x} failed: {e}")),
                     }
                 }
-                Err(e) => push_log(state, format!("bph {token} failed: {e}")),
+                Err(e) => out.push(format!("bph {token} failed: {e}")),
             },
-            None => push_log(state, "usage: bph <addr|module!api> [slot] [size]".into()),
+            None => out.push("usage: bph <addr|module!api> [slot] [size]".into()),
         },
         "bpm" => match parts.get(1) {
             Some(token) => match resolve_address_token(&sess.modules, token) {
@@ -346,24 +394,22 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                         .and_then(|s| s.parse::<u64>().ok().or_else(|| parse_hex(s)))
                         .unwrap_or(0x1000);
                     match add_memory_breakpoint(sess, addr, size) {
-                        Ok(id) => push_log(
-                            state,
-                            format!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
+                        Ok(id) => out.push(format!("Breakpoint #{id} (memory size 0x{size:x}) set at 0x{addr:x}"),
                         ),
-                        Err(e) => push_log(state, format!("bpm at 0x{addr:x} failed: {e}")),
+                        Err(e) => out.push(format!("bpm at 0x{addr:x} failed: {e}")),
                     }
                 }
-                Err(e) => push_log(state, format!("bpm {token} failed: {e}")),
+                Err(e) => out.push(format!("bpm {token} failed: {e}")),
             },
-            None => push_log(state, "usage: bpm <addr|module!api> [size]".into()),
+            None => out.push("usage: bpm <addr|module!api> [size]".into()),
         },
         "bl" => {
-            let lines = format_breakpoints(&sess.breakpoints.list());
-            if lines.is_empty() {
-                push_log(state, "(no breakpoints)".into());
+            let breakpoints = format_breakpoints(&sess.breakpoints.list());
+            if breakpoints.is_empty() {
+                out.push("(no breakpoints)".into());
             }
-            for line in lines {
-                push_log(state, line);
+            for line in breakpoints {
+                out.push(line);
             }
         }
         "bpc" => {
@@ -376,13 +422,13 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 match resolve_breakpoint_ids(sess, Some(target)) {
                     Ok(ids) => {
                         for line in set_breakpoints_condition(sess, &ids, cond) {
-                            push_log(state, line);
+                            out.push(line);
                         }
                     }
-                    Err(e) => push_log(state, e),
+                    Err(e) => out.push(e),
                 }
             } else {
-                push_log(state, "usage: bpc <id|addr> [expr]".into());
+                out.push("usage: bpc <id|addr> [expr]".into());
             }
         }
         "bpskip" => {
@@ -392,17 +438,15 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                     Ok(ids) => {
                         for id in ids {
                             match sess.set_breakpoint_skip(id, count) {
-                                Ok(()) => push_log(
-                                    state,
-                                    format!("breakpoint #{id} ignores first {count} hits"),
+                                Ok(()) => out.push(format!("breakpoint #{id} ignores first {count} hits"),
                                 ),
-                                Err(e) => push_log(state, format!("bpskip #{id} failed: {e}")),
+                                Err(e) => out.push(format!("bpskip #{id} failed: {e}")),
                             }
                         }
                     }
-                    Err(e) => push_log(state, e),
+                    Err(e) => out.push(e),
                 },
-                _ => push_log(state, "usage: bpskip <id|addr> <count>".into()),
+                _ => out.push("usage: bpskip <id|addr> <count>".into()),
             }
         }
         "bc" => {
@@ -410,7 +454,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 match resolve_breakpoint_ids(sess, Some(parts[1])) {
                     Ok(ids) => ids,
                     Err(e) => {
-                        push_log(state, e);
+                        out.push(e);
                         Vec::new()
                     }
                 }
@@ -418,10 +462,10 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                 sess.breakpoints.list().iter().map(|b| b.id).collect()
             };
             if ids.is_empty() && parts.len() <= 1 {
-                push_log(state, "(no breakpoints)".into());
+                out.push("(no breakpoints)".into());
             }
             for line in remove_breakpoints(sess, &ids) {
-                push_log(state, line);
+                out.push(line);
             }
         }
         "bd" | "be" => {
@@ -429,115 +473,147 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             match resolve_breakpoint_ids(sess, parts.get(1).copied()) {
                 Ok(ids) => {
                     for line in set_breakpoints_enabled(sess, &ids, enable) {
-                        push_log(state, line);
+                        out.push(line);
                     }
                 }
-                Err(e) => push_log(state, e),
+                Err(e) => out.push(e),
             }
         }
         "e" if parts.get(1) == Some(&"dbg.trace=true") => {
             sess.trace.enabled = true;
-            push_log(state, "(trace enabled)".into());
+            out.push("(trace enabled)".into());
         }
         "e" if parts.get(1) == Some(&"dbg.trace=false") => {
             sess.trace.enabled = false;
-            push_log(state, "(trace disabled)".into());
+            out.push("(trace disabled)".into());
         }
         "refresh" => {
             let started = std::time::Instant::now();
             let _ = sess.refresh_state();
-            push_log(
-                state,
-                format!("state refreshed in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0),
+            out.push(format!("state refreshed in {:.3} ms", started.elapsed().as_secs_f64() * 1000.0),
             );
         }
         "select" | "thread" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
             Some(tid) => match sess.select_thread(tid) {
-                Ok(()) => push_log(state, format!("thread {tid} selected")),
-                Err(e) => push_log(state, format!("select {tid} failed: {e}")),
+                Ok(()) => out.push(format!("thread {tid} selected")),
+                Err(e) => out.push(format!("select {tid} failed: {e}")),
             },
-            None => push_log(state, "usage: select <tid>".into()),
+            None => out.push("usage: select <tid>".into()),
         },
         "suspend" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
             Some(tid) => match sess.suspend_thread(tid) {
-                Ok(prev) => push_log(
-                    state,
-                    format!("thread {tid} suspended (count {})", prev.saturating_add(1)),
+                Ok(prev) => out.push(format!("thread {tid} suspended (count {})", prev.saturating_add(1)),
                 ),
-                Err(e) => push_log(state, format!("suspend {tid} failed: {e}")),
+                Err(e) => out.push(format!("suspend {tid} failed: {e}")),
             },
-            None => push_log(state, "usage: suspend <tid>".into()),
+            None => out.push("usage: suspend <tid>".into()),
         },
         "resume" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
             Some(tid) => match sess.resume_thread(tid) {
-                Ok(prev) => push_log(
-                    state,
-                    format!("thread {tid} resumed (count {})", prev.saturating_sub(1)),
+                Ok(prev) => out.push(format!("thread {tid} resumed (count {})", prev.saturating_sub(1)),
                 ),
-                Err(e) => push_log(state, format!("resume {tid} failed: {e}")),
+                Err(e) => out.push(format!("resume {tid} failed: {e}")),
             },
-            None => push_log(state, "usage: resume <tid>".into()),
+            None => out.push("usage: resume <tid>".into()),
         },
         "kill" => match parts.get(1).and_then(|s| s.parse::<u32>().ok()) {
             Some(tid) => match sess.terminate_thread(tid) {
-                Ok(()) => push_log(state, format!("thread {tid} terminated")),
-                Err(e) => push_log(state, format!("kill {tid} failed: {e}")),
+                Ok(()) => out.push(format!("thread {tid} terminated")),
+                Err(e) => out.push(format!("kill {tid} failed: {e}")),
             },
-            None => push_log(state, "usage: kill <tid>".into()),
+            None => out.push("usage: kill <tid>".into()),
         },
         "loadlib" => {
             if rest.is_empty() {
-                push_log(state, "usage: loadlib <dll_path>".into());
+                out.push("usage: loadlib <dll_path>".into());
             } else {
                 match sess.load_memory_module(rest.trim_matches('"')) {
-                    Ok(module) => push_log(
-                        state,
-                        format!("loaded {} at 0x{:x}", module.name, module.base),
+                    Ok(module) => out.push(format!("loaded {} at 0x{:x}", module.name, module.base),
                     ),
-                    Err(e) => push_log(state, format!("loadlib failed: {e}")),
+                    Err(e) => out.push(format!("loadlib failed: {e}")),
                 }
-                invalidate_disasm_cache(state);
+                invalidate_cache = true;
             }
         }
         "freelib" => {
             if rest.is_empty() {
-                push_log(state, "usage: freelib <module>".into());
+                out.push("usage: freelib <module>".into());
             } else {
                 match sess.unload_memory_module(rest.trim()) {
-                    Ok(name) => push_log(state, format!("unloaded {name}")),
-                    Err(e) => push_log(state, format!("freelib failed: {e}")),
+                    Ok(name) => out.push(format!("unloaded {name}")),
+                    Err(e) => out.push(format!("freelib failed: {e}")),
                 }
-                invalidate_disasm_cache(state);
+                invalidate_cache = true;
             }
         }
-        "detach" => {
-            drop(guard);
+        _ => out.push("(unknown command; type help)".into()),
+    }
+    (process_exited, invalidate_cache)
+}
+
+fn log_stop_result_lines(
+    out: &mut Vec<String>,
+    result: rdbg_core::Result<rdbg_core::StopReason>,
+) -> bool {
+    let exited = matches!(&result, Ok(rdbg_core::StopReason::ProcessExit(_)));
+    out.push(format!("{result:?}"));
+    exited
+}
+
+fn continue_console_sync(state: &mut GuiState) {
+    let mcp = mcp_arc(state);
+    let mut final_result = None;
+    {
+        let mut guard = lock_mcp(&mcp);
+        let Some(sess) = guard.session.as_mut() else {
+            push_log(state, "(no active debug session)".into());
+            return;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match sess.continue_poll(10) {
+                Ok(Some(reason)) => {
+                    final_result = Some(Ok(reason));
+                    break;
+                }
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    push_log(state, "(running)".into());
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    final_result = Some(Err(e));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(result) = final_result {
+        let process_exited = log_stop_result(state, result);
+        if process_exited {
             if let Some(sess) = take_session_from_state(state) {
-                let _ = sess.detach();
+                drop(sess);
             }
             reset_view_after_live_session(state);
-            push_log(state, "detached".into());
-            return;
+            push_log(state, "(process exited)".into());
         }
-        "stop" => {
-            drop(guard);
-            if let Some(sess) = take_session_from_state(state) {
-                let _ = sess.stop();
-            }
-            reset_view_after_live_session(state);
-            push_log(state, "stopped".into());
-            return;
-        }
-        _ => push_log(state, "(unknown command; type help)".into()),
     }
-    if process_exited {
-        drop(guard);
-        if let Some(sess) = take_session_from_state(state) {
-            drop(sess);
-        }
-        reset_view_after_live_session(state);
-        push_log(state, "(process exited)".into());
+}
+
+fn stop_session_sync(state: &mut GuiState) {
+    if let Some(sess) = take_session_from_state(state) {
+        let _ = sess.stop();
     }
+    reset_view_after_live_session(state);
+    push_log(state, "stopped".into());
+}
+
+fn detach_session_sync(state: &mut GuiState) {
+    if let Some(sess) = take_session_from_state(state) {
+        let _ = sess.detach();
+    }
+    reset_view_after_live_session(state);
+    push_log(state, "detached".into());
 }
 
 pub(crate) fn run_project_command(state: &mut GuiState, rest: &str) {
@@ -566,10 +642,11 @@ pub(crate) fn run_project_command(state: &mut GuiState, rest: &str) {
         }
         _ => {}
     }
-    let (is_err, text) = run_mcp_call(state, "debug_project", &payload);
-    for line in text.lines().take(120) {
-        push_log(state, if is_err { format!("project: {line}") } else { line.to_string() });
-    }
+    submit_mcp_call(state, "debug_project", payload, |state, is_err, text| {
+        for line in text.lines().take(120) {
+            push_log(state, if is_err { format!("project: {line}") } else { line.to_string() });
+        }
+    });
 }
 
 pub(crate) fn log_stop_result(state: &mut GuiState, result: rdbg_core::Result<rdbg_core::StopReason>) -> bool {

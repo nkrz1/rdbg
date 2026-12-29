@@ -465,10 +465,16 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
         }
         "attach" => match rest.parse::<u32>() {
             Ok(pid) => {
-                let (is_err, text) = run_mcp_call(state, "debug_attach", &serde_json::json!({ "pid": pid }));
-                if is_err {
-                    state.console_log.push(format!("[plugin] attach failed: {text}"));
-                }
+                submit_mcp_call(
+                    state,
+                    "debug_attach",
+                    serde_json::json!({ "pid": pid }),
+                    |state, is_err, text| {
+                        if is_err {
+                            state.console_log.push(format!("[plugin] attach failed: {text}"));
+                        }
+                    },
+                );
             }
             Err(_) => state.console_log.push("[plugin] usage: attach <pid>".into()),
         },
@@ -547,39 +553,10 @@ pub fn run_plugin_line(state: &mut GuiState, line: &str) {
                     }
                 }
             };
-            let (is_err, text) = run_mcp_call(state, tool, &args);
-            state.console_log.push(format!(
-                "[plugin] mcp {tool}: {}",
-                if is_err { "error" } else { "ok" }
-            ));
-            for output_line in text.lines().take(60) {
-                state.console_log.push(output_line.to_string());
-            }
-            if !is_err && matches!(tool, "memory_write" | "debug_patch" | "debug_security") {
-                invalidate_disasm_cache(state);
-            }
-            if tool == "pe_open" && !is_err {
-                let entry = {
-                    let mcp = mcp_arc(state);
-                    let guard = lock_mcp(&mcp);
-                    guard
-                        .pe
-                        .as_ref()
-                        .map(|pe| pe.info.image_base + pe.info.entry_point_rva as u64)
-                };
-                if let Some(addr) = entry {
-                    state.cursor_addr = addr;
-                    state.cursor_input = format!("0x{addr:x}");
-                }
-                state.functions.clear();
-                state.functions_loaded = false;
-                state.search_items.clear();
-                state.search_loaded_mode = None;
-                state.search_saved.clear();
-                state.disasm_lines.clear();
-                state.disasm_key.clear();
-                state.last_live_rip = 0;
-            }
+            let tool_owned = tool.to_string();
+            submit_mcp_call(state, tool, args, move |state, is_err, text| {
+                handle_mcp_result(state, "[plugin] ", &tool_owned, is_err, text);
+            });
         }
         "plugin" => {
             let (name, action) = resolve_target_action(state, RdbgFileKind::Plugin, rest);
@@ -638,6 +615,69 @@ fn resolve_target_action(
         })
         .max_by_key(|(name, _)| name.len());
     matched.unwrap_or_else(|| (rest.to_string(), String::new()))
+}
+
+pub(crate) fn submit_mcp_call<F>(
+    state: &mut GuiState,
+    tool: &str,
+    args: serde_json::Value,
+    on_done: F,
+) where
+    F: FnOnce(&mut GuiState, bool, &str) + Send + 'static,
+{
+    if let Some(engine) = state.engine.as_ref() {
+        let submitted = engine.submit_mcp(tool, args, Box::new(on_done));
+        if !submitted {
+            push_log(state, format!("{tool}: engine busy"));
+        }
+        return;
+    }
+    let (is_err, text) = run_mcp_call(state, tool, &args);
+    on_done(state, is_err, &text);
+}
+
+pub(crate) fn handle_mcp_result(
+    state: &mut GuiState,
+    log_prefix: &str,
+    tool: &str,
+    is_err: bool,
+    text: &str,
+) {
+    push_log(
+        state,
+        format!(
+            "{log_prefix}mcp {tool}: {}",
+            if is_err { "error" } else { "ok" }
+        ),
+    );
+    for line in text.lines().take(120) {
+        push_log(state, line.to_string());
+    }
+    if !is_err && matches!(tool, "memory_write" | "debug_patch" | "debug_security") {
+        invalidate_disasm_cache(state);
+    }
+    if tool == "pe_open" && !is_err {
+        let entry = {
+            let mcp = mcp_arc(state);
+            let guard = lock_mcp(&mcp);
+            guard
+                .pe
+                .as_ref()
+                .map(|pe| pe.info.image_base + pe.info.entry_point_rva as u64)
+        };
+        if let Some(addr) = entry {
+            state.cursor_addr = addr;
+            state.cursor_input = format!("0x{addr:x}");
+        }
+        state.functions.clear();
+        state.functions_loaded = false;
+        state.search_items.clear();
+        state.search_loaded_mode = None;
+        state.search_saved.clear();
+        state.disasm_lines.clear();
+        state.disasm_key.clear();
+        state.last_live_rip = 0;
+    }
 }
 
 pub(crate) fn run_mcp_call(state: &mut GuiState, tool: &str, args: &serde_json::Value) -> (bool, String) {

@@ -142,6 +142,15 @@ impl eframe::App for RdbgApp {
         handle_dropped_files(ctx, state);
         render_drop_overlay(ctx, state.mode);
         poll_continue(state);
+        if state
+            .engine
+            .as_ref()
+            .map(|engine| engine.holds_state_lock())
+            .unwrap_or(false)
+        {
+            render_engine_busy(ctx, state);
+            return;
+        }
         settings::sync_session(state);
         settings::sync_fonts(state, ctx);
         settings::sync_shortcuts(state);
@@ -265,7 +274,33 @@ impl eframe::App for RdbgApp {
         if polling || locked || engine_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        if let Some(engine) = state.engine.as_ref() {
+            engine.flush();
+        }
     }
+}
+
+fn render_engine_busy(ctx: &egui::Context, state: &GuiState) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.4);
+            ui.add(egui::Spinner::new().size(28.0));
+            let label = state
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.busy_label())
+                .unwrap_or_default();
+            ui.label(
+                egui::RichText::new(format!("Working: {label}"))
+                    .strong()
+                    .color(theme::orange()),
+            );
+            ui.label(
+                egui::RichText::new("Debugger action is running on the worker thread").weak(),
+            );
+        });
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(16));
 }
 
 fn first_dropped_file(ctx: &egui::Context) -> Option<String> {
@@ -1416,6 +1451,16 @@ fn apply_engine_event(state: &mut GuiState, event: EngineEvent) {
             state
                 .console_log
                 .push(format!("Detached in {elapsed_ms:.3} ms"));
+        }
+        EngineEvent::ConsoleDone { outcome } => {
+            panels::apply_console_outcome(state, outcome);
+        }
+        EngineEvent::McpDone {
+            is_err,
+            text,
+            on_done,
+        } => {
+            on_done(state, is_err, &text);
         }
         EngineEvent::Log(line) => {
             state.console_log.push(line);
