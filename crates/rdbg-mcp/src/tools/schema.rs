@@ -336,10 +336,11 @@ pub fn list_tools() -> Vec<McpToolDef> {
             "type": "object",
             "properties": { "action": { "type": "string" }, "path": { "type": "string" }, "pdb_path": { "type": "string" } }
         })),
-        tool("debug_emulate", "Emulate an x64 code region with the local x64emu engine on static PE or live memory: action run (default), step (one instruction, keeps state and overlay) or reset; returns instruction trace, registers, flags and local memory writes (writes stay in an overlay, imports and Windows APIs are not emulated)", json!({
+        tool("debug_emulate", "Emulate an x64 code region with the local x64emu engine on static PE or live memory: action run (default), step (one instruction, keeps state and overlay), set (registers object like {\"rax\":\"0x10\"} before the next step) or reset; returns instruction trace, registers, flags and local memory writes (writes stay in an overlay, imports and Windows APIs are not emulated)", json!({
             "type": "object",
             "properties": {
                 "action": { "type": "string" },
+                "registers": { "type": "object" },
                 "start": { "type": "string" },
                 "stop": { "type": "string" },
                 "max_instructions": { "type": "integer" },

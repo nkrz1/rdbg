@@ -272,6 +272,7 @@ pub struct GuiState {
     pub emu_trace_limit: String,
     pub emu_trace: bool,
     pub emu_message: String,
+    pub emu_reg_edit: Option<(String, String)>,
 }
 
 impl Default for GuiState {
@@ -410,6 +411,7 @@ impl Default for GuiState {
             emu_trace_limit: String::from("2000"),
             emu_trace: true,
             emu_message: String::new(),
+            emu_reg_edit: None,
         }
     }
 }

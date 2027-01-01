@@ -383,6 +383,23 @@ impl<'a> HeadlessRunner<'a> {
         match head {
             "calc" => self.call_and_push("calc", json!({ "expr": rest })),
             "emulate" => {
+                if let Some(first) = parts.first() {
+                    if matches!(first.to_ascii_lowercase().as_str(), "reg" | "setreg") {
+                        let name = parts.get(1).copied().unwrap_or("");
+                        let value = parts.get(2).copied().unwrap_or("");
+                        if name.is_empty() || value.is_empty() {
+                            self.push(String::from(
+                                "error: usage: emulate reg <name> <hex_value>",
+                            ));
+                        } else {
+                            self.call_and_push(
+                                "debug_emulate",
+                                json!({ "action": "set", "registers": { name: value } }),
+                            );
+                        }
+                        return;
+                    }
+                }
                 let mut payload = json!({});
                 let mut action = "run";
                 for token in &parts {

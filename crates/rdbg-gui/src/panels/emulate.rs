@@ -75,18 +75,10 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     );
 
     if reset {
-        let outcome = {
-            let mcp = mcp_arc(state);
-            let mut guard = lock_mcp(&mcp);
-            rdbg_mcp::call_tool(&mut guard, "debug_emulate", &serde_json::json!({ "action": "reset" }))
-        };
-        let is_error = outcome["isError"].as_bool().unwrap_or(false);
-        let text = outcome["content"][0]["text"].as_str().unwrap_or("").to_string();
-        state.emu_message = text.clone();
+        state.emu_reg_edit = None;
+        let (is_error, text) = execute_emulate_call(state, serde_json::json!({ "action": "reset" }));
         if is_error {
             push_error_log(state, format!("emulate reset failed: {text}"));
-        } else {
-            push_log(state, text);
         }
     }
 
@@ -121,28 +113,7 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             args.insert("trace_limit".into(), serde_json::json!(value));
         }
         args.insert("trace".into(), serde_json::json!(state.emu_trace));
-        let value = serde_json::Value::Object(args);
-        let outcome = {
-            let mcp = mcp_arc(state);
-            let mut guard = lock_mcp(&mcp);
-            rdbg_mcp::call_tool(&mut guard, "debug_emulate", &value)
-        };
-        let is_error = outcome["isError"].as_bool().unwrap_or(false);
-        let text = outcome["content"][0]["text"].as_str().unwrap_or("").to_string();
-        state.emu_message = text.clone();
-        for line in text.lines().take(40) {
-            push_log(
-                state,
-                if is_error {
-                    format!("emulate failed: {line}")
-                } else {
-                    line.to_string()
-                },
-            );
-        }
-        if let Some(error) = emulation_error_text(&text, is_error) {
-            push_error_log(state, error);
-        }
+        execute_emulate_call(state, serde_json::Value::Object(args));
     }
 
     if !state.emu_message.is_empty() {
@@ -215,62 +186,96 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
             egui::CollapsingHeader::new("Registers")
                 .default_open(true)
                 .show(ui, |ui| {
+                let mut register_rows: Vec<(&str, u64)> = Vec::with_capacity(20);
+                register_rows.push(("rip", result.cpu.rip));
+                for (index, name) in rdbg_emu::REGISTER_NAMES.iter().enumerate() {
+                    register_rows.push((name, result.cpu.gpr[index]));
+                }
+                register_rows.push(("rflags", result.cpu.rflags));
+                register_rows.push(("fs_base", result.cpu.fs_base));
+                register_rows.push(("gs_base", result.cpu.gs_base));
+                let mut register_commit: Option<(String, u64)> = None;
+                ui.label(
+                    egui::RichText::new("Double-click a register value to edit it, then press Enter.")
+                        .weak()
+                        .small(),
+                );
                 egui::Grid::new("emulate_regs")
                     .striped(true)
                     .spacing([12.0, 2.0])
                     .show(ui, |ui| {
-                        if ui
-                            .link(
-                                egui::RichText::new(format!(
-                                    "{:<5} 0x{:016x}",
-                                    "rip", result.cpu.rip
-                                ))
-                                .monospace()
-                                .color(theme::cyan()),
-                            )
-                            .clicked()
-                        {
-                            nav = Some(result.cpu.rip);
-                        }
-                        ui.end_row();
-                        for (index, name) in rdbg_emu::REGISTER_NAMES.iter().enumerate() {
-                            let value = result.cpu.gpr[index];
+                        for (name, value) in register_rows {
                             ui.label(
-                                egui::RichText::new(format!("{name:<5}"))
+                                egui::RichText::new(format!("{name:<8}"))
                                     .monospace()
                                     .strong(),
                             );
-                            if ui
-                                .link(
-                                    egui::RichText::new(format!("0x{value:016x}"))
-                                        .monospace()
-                                        .color(theme::cyan()),
-                                )
-                                .clicked()
-                            {
-                                nav = Some(value);
+                            let is_editing = state
+                                .emu_reg_edit
+                                .as_ref()
+                                .map(|(edited, _)| edited == name)
+                                .unwrap_or(false);
+                            if is_editing {
+                                let mut cancel = false;
+                                let mut commit: Option<u64> = None;
+                                if let Some((_, buffer)) = state.emu_reg_edit.as_mut() {
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(buffer)
+                                            .desired_width(170.0)
+                                            .font(egui::TextStyle::Monospace),
+                                    );
+                                    if resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        if let Some(parsed) = parse_hex(buffer) {
+                                            commit = Some(parsed);
+                                        } else {
+                                            cancel = true;
+                                        }
+                                    } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                        cancel = true;
+                                    }
+                                }
+                                if let Some(parsed) = commit {
+                                    register_commit = Some((name.to_string(), parsed));
+                                    state.emu_reg_edit = None;
+                                } else if cancel {
+                                    state.emu_reg_edit = None;
+                                }
+                            } else {
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("0x{value:016x}"))
+                                            .monospace()
+                                            .color(theme::cyan()),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                );
+                                if resp.double_clicked() {
+                                    state.emu_reg_edit =
+                                        Some((name.to_string(), format!("0x{value:x}")));
+                                } else if resp.clicked() {
+                                    nav = Some(value);
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Edit value").clicked() {
+                                        state.emu_reg_edit =
+                                            Some((name.to_string(), format!("0x{value:x}")));
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                             ui.end_row();
                         }
-                        ui.label(egui::RichText::new("rflags").monospace().strong());
-                        ui.label(
-                            egui::RichText::new(format!("0x{:016x}", result.cpu.rflags))
-                                .monospace(),
-                        );
-                        ui.end_row();
-                        ui.label(egui::RichText::new("fs_base").monospace().strong());
-                        ui.label(
-                            egui::RichText::new(format!("0x{:016x}", result.cpu.fs_base))
-                                .monospace(),
-                        );
-                        ui.end_row();
-                        ui.label(egui::RichText::new("gs_base").monospace().strong());
-                        ui.label(
-                            egui::RichText::new(format!("0x{:016x}", result.cpu.gs_base))
-                                .monospace(),
-                        );
-                        ui.end_row();
                     });
+                if let Some((name, value)) = register_commit {
+                    let mut registers = serde_json::Map::new();
+                    registers.insert(name, serde_json::json!(format!("0x{value:x}")));
+                    execute_emulate_call(
+                        state,
+                        serde_json::json!({ "action": "set", "registers": registers }),
+                    );
+                }
             });
 
             egui::CollapsingHeader::new(format!("Memory writes ({})", result.writes.len()))
@@ -347,4 +352,29 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         state.hex_addr_input = format!("0x{addr:x}");
         state.scroll_to_cursor = true;
     }
+}
+
+fn execute_emulate_call(state: &mut GuiState, args: serde_json::Value) -> (bool, String) {
+    let outcome = {
+        let mcp = mcp_arc(state);
+        let mut guard = lock_mcp(&mcp);
+        rdbg_mcp::call_tool(&mut guard, "debug_emulate", &args)
+    };
+    let is_error = outcome["isError"].as_bool().unwrap_or(false);
+    let text = outcome["content"][0]["text"].as_str().unwrap_or("").to_string();
+    state.emu_message = text.clone();
+    for line in text.lines().take(40) {
+        push_log(
+            state,
+            if is_error {
+                format!("emulate failed: {line}")
+            } else {
+                line.to_string()
+            },
+        );
+    }
+    if let Some(error) = emulation_error_text(&text, is_error) {
+        push_error_log(state, error);
+    }
+    (is_error, text)
 }

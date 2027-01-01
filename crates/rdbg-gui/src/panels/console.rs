@@ -25,6 +25,27 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         return;
     }
     if head == "emulate" {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens
+            .first()
+            .map(|token| matches!(token.to_ascii_lowercase().as_str(), "reg" | "setreg"))
+            .unwrap_or(false)
+        {
+            let name = tokens.get(1).copied().unwrap_or("");
+            let value = tokens.get(2).copied().unwrap_or("");
+            if name.is_empty() || value.is_empty() {
+                push_error_log(state, String::from("usage: emulate reg <name> <hex_value>"));
+                return;
+            }
+            let payload = serde_json::json!({ "action": "set", "registers": { name: value } });
+            submit_mcp_call(
+                state,
+                "debug_emulate",
+                payload,
+                apply_emulate_console_result,
+            );
+            return;
+        }
         let mut args = serde_json::Map::new();
         let mut action = "run";
         for token in rest.split_whitespace() {
@@ -64,24 +85,7 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
             state,
             "debug_emulate",
             serde_json::Value::Object(args),
-            |state, is_err, text| {
-                state.center_tab = CenterTab::Emulate;
-                state.main_open = true;
-                state.emu_message = text.to_string();
-                for line in text.lines().take(60) {
-                    push_log(
-                        state,
-                        if is_err {
-                            format!("emulate failed: {line}")
-                        } else {
-                            line.to_string()
-                        },
-                    );
-                }
-                if let Some(error) = emulation_error_text(text, is_err) {
-                    push_error_log(state, error);
-                }
-            },
+            apply_emulate_console_result,
         );
         return;
     }
@@ -752,6 +756,25 @@ pub(crate) fn push_log(state: &mut GuiState, message: String) {
 
 pub(crate) fn push_error_log(state: &mut GuiState, message: String) {
     push_log(state, format!("{ERROR_LOG_PREFIX}{message}"));
+}
+
+fn apply_emulate_console_result(state: &mut GuiState, is_err: bool, text: &str) {
+    state.center_tab = CenterTab::Emulate;
+    state.main_open = true;
+    state.emu_message = text.to_string();
+    for line in text.lines().take(60) {
+        push_log(
+            state,
+            if is_err {
+                format!("emulate failed: {line}")
+            } else {
+                line.to_string()
+            },
+        );
+    }
+    if let Some(error) = emulation_error_text(text, is_err) {
+        push_error_log(state, error);
+    }
 }
 
 pub(crate) fn emulation_error_text(text: &str, is_err: bool) -> Option<String> {

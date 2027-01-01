@@ -18,6 +18,7 @@ pub enum StopReason {
     Fault,
     Memory,
     NullRip,
+    Edited,
 }
 
 impl StopReason {
@@ -39,6 +40,7 @@ impl StopReason {
             Self::Fault => "FAULT",
             Self::Memory => "MEMORY",
             Self::NullRip => "NULL_RIP",
+            Self::Edited => "EDITED",
         }
     }
 
@@ -225,6 +227,61 @@ impl EmulationState {
 
     pub fn executed(&self) -> u64 {
         self.executed
+    }
+
+    pub fn set_register(&mut self, name: &str, value: u64) -> Result<()> {
+        let lower = name.trim().to_ascii_lowercase();
+        let index = match lower.as_str() {
+            "rax" => Some(0),
+            "rcx" => Some(1),
+            "rdx" => Some(2),
+            "rbx" => Some(3),
+            "rsp" => Some(4),
+            "rbp" => Some(5),
+            "rsi" => Some(6),
+            "rdi" => Some(7),
+            "r8" => Some(8),
+            "r9" => Some(9),
+            "r10" => Some(10),
+            "r11" => Some(11),
+            "r12" => Some(12),
+            "r13" => Some(13),
+            "r14" => Some(14),
+            "r15" => Some(15),
+            _ => None,
+        };
+        if let Some(index) = index {
+            self.cpu.gpr[index] = value;
+            return Ok(());
+        }
+        match lower.as_str() {
+            "rip" => self.cpu.rip = value,
+            "rflags" | "eflags" => self.cpu.rflags = value,
+            "fs_base" => self.cpu.fs_base = value,
+            "gs_base" => self.cpu.gs_base = value,
+            _ => {
+                return Err(RdbgError::Unsupported(format!(
+                    "unknown register: {name}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&self, stop_reason: StopReason) -> EmulationResult {
+        EmulationResult {
+            stop_reason,
+            executed: self.executed,
+            initial: self.initial,
+            cpu: self.cpu,
+            fault_address: None,
+            fault_is_write: false,
+            trace: self.trace.clone(),
+            writes: self.overlay.writes.clone(),
+            fault_bytes: Vec::new(),
+            start: self.start,
+            stop: self.stop,
+        }
     }
 }
 
@@ -414,7 +471,7 @@ pub fn format_emulation_failure(
         StopReason::NullRip => Some(String::from(
             "Emulation failed: RIP is 0 (call or jump to address 0)",
         )),
-        StopReason::Address | StopReason::Budget => None,
+        StopReason::Address | StopReason::Budget | StopReason::Edited => None,
     }
 }
 
@@ -675,6 +732,30 @@ mod tests {
         assert_eq!(third.cpu.gpr[3], 0x1122_3344);
         assert_eq!(third.cpu.gpr[4], 0x2000_0000);
         assert_eq!(third.trace.len(), 3);
+    }
+
+    #[test]
+    fn set_register_changes_value_used_by_next_step() {
+        // add rax, 1 ; add rax, 1
+        let mem = blob(&[0x48, 0x83, 0xc0, 0x01, 0x48, 0x83, 0xc0, 0x01]);
+        let mut state = EmulationState::new(CpuState::default(), 0x1000_0000, 0, true, 100);
+        let first = state.step(&mem).unwrap();
+        assert_eq!(first.cpu.gpr[0], 1);
+        state.set_register("rax", 0x100).unwrap();
+        state.set_register("RIP", 0x1000_0000).unwrap();
+        let snapshot = state.snapshot(StopReason::Edited);
+        assert_eq!(snapshot.cpu.gpr[0], 0x100);
+        assert_eq!(snapshot.cpu.rip, 0x1000_0000);
+        let second = state.step(&mem).unwrap();
+        assert_eq!(second.cpu.gpr[0], 0x101);
+        assert_eq!(second.executed, 2);
+    }
+
+    #[test]
+    fn set_register_rejects_unknown_name() {
+        let mut state = EmulationState::new(CpuState::default(), 0x1000_0000, 0, true, 100);
+        let err = state.set_register("eax", 1).unwrap_err();
+        assert!(err.to_string().contains("unknown register: eax"));
     }
 
     #[test]

@@ -10,7 +10,9 @@ Execution emulation bridge to the `cpu-emulator` project (`x64emu`, x64 only).
   page overlay and never touch the target.
 - `EmulationState` keeps registers, overlay pages, trace and writes between
   calls: `run(source, max_instructions)`, `step(source)` (one instruction),
-  `cpu()`, `executed()`. `executed` is cumulative across steps.
+  `cpu()`, `executed()`, `set_register(name, value)` (rax..r15, rip, rflags,
+  fs_base, gs_base) and `snapshot(stop_reason)`. `executed` is cumulative
+  across steps.
 - `EmulationConfig` (`start`, `stop`, `max_instructions`, `trace_enabled`,
   `trace_limit`, `initial: CpuState`). `EmulationResult` gives `stop_reason`
   (`Address`, `Budget`, `Fault`, `Memory`, `NullRip`), `executed`, final `cpu`
@@ -39,11 +41,14 @@ Set `RDBG_EMULATOR_DIR` to use another directory.
 
 - MCP tool `debug_emulate` (`crates/rdbg-mcp/src/tools/dispatch_emulate.rs`):
   `action` = `run` (default), `step` (one instruction, reuses the stored
-  `EmulationState` unless `start`/`stop` is given) or `reset`. Result stored in
+  `EmulationState` unless `start`/`stop` is given), `set` (`registers` object
+  like `{"rax":"0x10"}`, applied before the next step) or `reset`. Result stored in
   `McpEngineState::emulation`, failure message in `emulation_error`, stepping
   state in `emulation_state`.
 - GUI tab `Emulate` (`crates/rdbg-gui/src/panels/emulate.rs`): `Emulate`, `Step`,
-  `Reset`; registers, writes and trace update after each step. Console command:
-  `emulate [step|reset] [start] [stop] [max] [trace=off] [limit=N]`.
+  `Reset`; registers, writes and trace update after each step. Double-click a
+  register value to edit it. Console command:
+  `emulate [step|reset] [start] [stop] [max] [trace=off] [limit=N]` and
+  `emulate reg <name> <hex_value>`.
 - CLI `rdbg emulate <pe> [step|reset] [start] [stop] [max_instructions]` and the
   `emulate` script command.
