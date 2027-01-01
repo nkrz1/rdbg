@@ -26,9 +26,20 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
     }
     if head == "emulate" {
         let mut args = serde_json::Map::new();
+        let mut action = "run";
+        for token in rest.split_whitespace() {
+            match token.to_ascii_lowercase().as_str() {
+                "step" => action = "step",
+                "reset" => action = "reset",
+                _ => {}
+            }
+        }
+        args.insert("action".into(), serde_json::json!(action));
         let positional: Vec<&str> = rest
             .split_whitespace()
-            .filter(|token| !token.contains('='))
+            .filter(|token| {
+                !token.contains('=') && !matches!(token.to_ascii_lowercase().as_str(), "step" | "reset")
+            })
             .collect();
         if let Some(value) = positional.first() {
             args.insert("start".into(), serde_json::json!(value));

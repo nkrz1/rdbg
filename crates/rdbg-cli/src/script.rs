@@ -384,10 +384,22 @@ impl<'a> HeadlessRunner<'a> {
             "calc" => self.call_and_push("calc", json!({ "expr": rest })),
             "emulate" => {
                 let mut payload = json!({});
+                let mut action = "run";
+                for token in &parts {
+                    match token.to_ascii_lowercase().as_str() {
+                        "step" => action = "step",
+                        "reset" => action = "reset",
+                        _ => {}
+                    }
+                }
+                payload["action"] = json!(action);
                 let positional: Vec<&str> = parts
                     .iter()
                     .copied()
-                    .filter(|token| !token.contains('='))
+                    .filter(|token| {
+                        !token.contains('=')
+                            && !matches!(token.to_ascii_lowercase().as_str(), "step" | "reset")
+                    })
                     .collect();
                 if let Some(value) = positional.first() {
                     payload["start"] = json!(value);

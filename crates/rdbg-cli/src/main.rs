@@ -1742,13 +1742,29 @@ fn cmd_emulate(pe: &PeImage, args: &[String]) {
     let mut state = McpEngineState::default();
     state.pe = Some(pe.clone());
     let mut payload = serde_json::Map::new();
-    if let Some(start) = args.first() {
+    let mut rest = args;
+    let mut action = "run";
+    if let Some(first) = args.first() {
+        match first.to_ascii_lowercase().as_str() {
+            "step" => {
+                action = "step";
+                rest = &args[1..];
+            }
+            "reset" => {
+                action = "reset";
+                rest = &args[1..];
+            }
+            _ => {}
+        }
+    }
+    payload.insert("action".into(), serde_json::json!(action));
+    if let Some(start) = rest.first() {
         payload.insert("start".into(), serde_json::json!(start));
     }
-    if let Some(stop) = args.get(1) {
+    if let Some(stop) = rest.get(1) {
         payload.insert("stop".into(), serde_json::json!(stop));
     }
-    if let Some(max) = args.get(2).and_then(|s| s.parse::<u64>().ok()) {
+    if let Some(max) = rest.get(2).and_then(|s| s.parse::<u64>().ok()) {
         payload.insert("max_instructions".into(), serde_json::json!(max));
     }
     let value = rdbg_mcp::call_tool(

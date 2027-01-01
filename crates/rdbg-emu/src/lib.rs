@@ -99,6 +99,7 @@ pub struct EmulationResult {
     pub stop: Address,
 }
 
+#[derive(Clone)]
 struct Overlay {
     pages: HashMap<Address, Box<[u8; PAGE_SIZE]>>,
     writes: Vec<MemoryWrite>,
@@ -128,13 +129,108 @@ impl Overlay {
     }
 }
 
-struct EmuContext<'a> {
-    source: &'a dyn MemorySource,
-    overlay: Overlay,
+#[derive(Clone)]
+pub struct EmulationState {
+    initial: CpuState,
+    cpu: CpuState,
+    start: Address,
+    stop: Address,
+    executed: u64,
     trace_enabled: bool,
     trace_limit: usize,
     trace: Vec<EmulationStep>,
-    executed: u64,
+    overlay: Overlay,
+}
+
+impl EmulationState {
+    pub fn new(
+        initial: CpuState,
+        start: Address,
+        stop: Address,
+        trace_enabled: bool,
+        trace_limit: usize,
+    ) -> Self {
+        let mut cpu = initial;
+        cpu.rip = start;
+        Self {
+            initial,
+            cpu,
+            start,
+            stop,
+            executed: 0,
+            trace_enabled,
+            trace_limit: trace_limit.min(MAX_TRACE_LIMIT),
+            trace: Vec::new(),
+            overlay: Overlay::new(),
+        }
+    }
+
+    pub fn run(
+        &mut self,
+        source: &dyn MemorySource,
+        max_instructions: u64,
+    ) -> Result<EmulationResult> {
+        let max = max_instructions
+            .min(MAX_INSTRUCTIONS_LIMIT)
+            .min(usize::MAX as u64) as usize;
+        let mut ctx = EmuContext { source, state: self };
+        let user = &mut ctx as *mut EmuContext<'_> as *mut c_void;
+        let initial_ptr = &ctx.state.cpu as *const CpuState;
+        let stop = ctx.state.stop;
+        let raw = unsafe {
+            sys::x64emu_run_memory(
+                read_callback,
+                write_callback,
+                Some(step_callback),
+                user,
+                initial_ptr,
+                stop,
+                max,
+            )
+        };
+        let stop_reason = StopReason::from_code(raw.reason).ok_or_else(|| {
+            RdbgError::Unsupported(format!("unknown emulator stop reason {}", raw.reason))
+        })?;
+        let fault_address = (stop_reason == StopReason::Memory).then_some(raw.fault_address);
+        ctx.state.cpu = raw.cpu;
+        let mut fault_bytes = Vec::new();
+        if stop_reason.is_failure() {
+            let mut buf = [0u8; 15];
+            if ctx.read(raw.cpu.rip, &mut buf) {
+                fault_bytes = buf.to_vec();
+            }
+        }
+        Ok(EmulationResult {
+            stop_reason,
+            executed: ctx.state.executed,
+            initial: ctx.state.initial,
+            cpu: raw.cpu,
+            fault_address,
+            fault_is_write: raw.fault_is_write != 0,
+            trace: ctx.state.trace.clone(),
+            writes: ctx.state.overlay.writes.clone(),
+            fault_bytes,
+            start: ctx.state.start,
+            stop: ctx.state.stop,
+        })
+    }
+
+    pub fn step(&mut self, source: &dyn MemorySource) -> Result<EmulationResult> {
+        self.run(source, 1)
+    }
+
+    pub fn cpu(&self) -> CpuState {
+        self.cpu
+    }
+
+    pub fn executed(&self) -> u64 {
+        self.executed
+    }
+}
+
+struct EmuContext<'a> {
+    source: &'a dyn MemorySource,
+    state: &'a mut EmulationState,
 }
 
 impl<'a> EmuContext<'a> {
@@ -145,7 +241,7 @@ impl<'a> EmuContext<'a> {
             let page_base = current & !(PAGE_SIZE as u64 - 1);
             let offset = (current - page_base) as usize;
             let chunk = (out.len() - pos).min(PAGE_SIZE - offset);
-            if let Some(page) = self.overlay.pages.get(&page_base) {
+            if let Some(page) = self.state.overlay.pages.get(&page_base) {
                 out[pos..pos + chunk].copy_from_slice(&page[offset..offset + chunk]);
             } else {
                 match self.source.read_bytes(current, &mut out[pos..pos + chunk]) {
@@ -171,22 +267,22 @@ impl<'a> EmuContext<'a> {
             let offset = (current - page_base) as usize;
             let chunk = (data.len() - pos).min(PAGE_SIZE - offset);
             let source = self.source;
-            let page = self.overlay.read_page(page_base, source);
+            let page = self.state.overlay.read_page(page_base, source);
             page[offset..offset + chunk].copy_from_slice(&data[pos..pos + chunk]);
             pos += chunk;
         }
-        self.overlay.writes.push(MemoryWrite {
+        self.state.overlay.writes.push(MemoryWrite {
             address,
             bytes: data.to_vec(),
-            after_step: self.executed,
+            after_step: self.state.executed,
         });
         true
     }
 
     fn on_step(&mut self, rip: Address, bytes: &[u8], insn_type: u32) {
-        self.executed = self.executed.saturating_add(1);
-        if self.trace_enabled && self.trace.len() < self.trace_limit {
-            self.trace.push(EmulationStep {
+        self.state.executed = self.state.executed.saturating_add(1);
+        if self.state.trace_enabled && self.state.trace.len() < self.state.trace_limit {
+            self.state.trace.push(EmulationStep {
                 rip,
                 bytes: bytes.to_vec(),
                 insn_type,
@@ -249,54 +345,14 @@ unsafe extern "C" fn step_callback(
 }
 
 pub fn emulate(source: &dyn MemorySource, config: &EmulationConfig) -> Result<EmulationResult> {
-    let mut initial = config.initial;
-    initial.rip = config.start;
-    let mut ctx = EmuContext {
-        source,
-        overlay: Overlay::new(),
-        trace_enabled: config.trace_enabled,
-        trace_limit: config.trace_limit.min(MAX_TRACE_LIMIT),
-        trace: Vec::new(),
-        executed: 0,
-    };
-    let max = config
-        .max_instructions
-        .min(MAX_INSTRUCTIONS_LIMIT)
-        .min(usize::MAX as u64) as usize;
-    let raw = unsafe {
-        sys::x64emu_run_memory(
-            read_callback,
-            write_callback,
-            Some(step_callback),
-            &mut ctx as *mut EmuContext<'_> as *mut c_void,
-            &initial as *const CpuState,
-            config.stop,
-            max,
-        )
-    };
-    let stop_reason = StopReason::from_code(raw.reason)
-        .ok_or_else(|| RdbgError::Unsupported(format!("unknown emulator stop reason {}", raw.reason)))?;
-    let fault_address = (stop_reason == StopReason::Memory).then_some(raw.fault_address);
-    let mut fault_bytes = Vec::new();
-    if stop_reason.is_failure() {
-        let mut buf = [0u8; 15];
-        if ctx.read(raw.cpu.rip, &mut buf) {
-            fault_bytes = buf.to_vec();
-        }
-    }
-    Ok(EmulationResult {
-        stop_reason,
-        executed: raw.executed,
-        initial,
-        cpu: raw.cpu,
-        fault_address,
-        fault_is_write: raw.fault_is_write != 0,
-        trace: ctx.trace,
-        writes: ctx.overlay.writes,
-        fault_bytes,
-        start: config.start,
-        stop: config.stop,
-    })
+    let mut state = EmulationState::new(
+        config.initial,
+        config.start,
+        config.stop,
+        config.trace_enabled,
+        config.trace_limit,
+    );
+    state.run(source, config.max_instructions)
 }
 
 pub fn cpu_state_from_registers(regs: &rdbg_core::RegisterState) -> CpuState {
@@ -594,6 +650,41 @@ mod tests {
         assert_eq!(state.gpr[15], 15);
         assert_eq!(state.rip, 0x1000);
         assert_eq!(state.rflags, 0x202);
+    }
+
+    #[test]
+    fn stepping_keeps_overlay_and_registers_between_steps() {
+        // mov eax, 0x11223344 ; push rax ; pop rbx
+        let mem = blob(&[0xb8, 0x44, 0x33, 0x22, 0x11, 0x50, 0x5b]);
+        let mut initial = CpuState::default();
+        initial.gpr[4] = 0x2000_0000;
+        let mut state = EmulationState::new(initial, 0x1000_0000, 0, true, 100);
+        let first = state.step(&mem).unwrap();
+        assert_eq!(first.executed, 1);
+        assert_eq!(first.cpu.gpr[0], 0x1122_3344);
+        assert_eq!(first.cpu.rip, 0x1000_0005);
+        assert_eq!(first.trace.len(), 1);
+        let second = state.step(&mem).unwrap();
+        assert_eq!(second.executed, 2);
+        assert_eq!(second.cpu.rip, 0x1000_0006);
+        assert_eq!(second.cpu.gpr[4], 0x1FFF_FFF8);
+        assert_eq!(second.writes.len(), 1);
+        assert_eq!(second.trace.len(), 2);
+        let third = state.step(&mem).unwrap();
+        assert_eq!(third.executed, 3);
+        assert_eq!(third.cpu.gpr[3], 0x1122_3344);
+        assert_eq!(third.cpu.gpr[4], 0x2000_0000);
+        assert_eq!(third.trace.len(), 3);
+    }
+
+    #[test]
+    fn stepping_stops_at_stop_address_without_progress() {
+        let mem = blob(&[0x90, 0x90]);
+        let mut state = EmulationState::new(CpuState::default(), 0x1000_0000, 0x1000_0000, true, 10);
+        let result = state.step(&mem).unwrap();
+        assert_eq!(result.stop_reason, StopReason::Address);
+        assert_eq!(result.executed, 0);
+        assert_eq!(state.cpu().rip, 0x1000_0000);
     }
 
     #[test]
