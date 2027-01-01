@@ -44,6 +44,7 @@ pub(crate) fn dispatch_tool(
         | "debug_api" | "debug_hook" | "debug_unpack" => {
             dispatch_runtime(state, name, args)
         }
+        "debug_emulate" => emulation_action(state, args),
         "debug_project" => crate::project::project_action(state, args),
         _ => Err(format!("unknown tool: {name}")),
     }

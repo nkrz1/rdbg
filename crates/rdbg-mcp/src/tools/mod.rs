@@ -36,6 +36,7 @@ mod bindiff;
 mod dispatch;
 mod dispatch_analysis;
 mod dispatch_debug;
+mod dispatch_emulate;
 mod dispatch_patch;
 mod dispatch_pe;
 mod dispatch_runtime;
@@ -54,6 +55,7 @@ pub use state::{
 
 pub(crate) use dispatch_analysis::*;
 pub(crate) use dispatch_debug::*;
+pub(crate) use dispatch_emulate::*;
 pub(crate) use dispatch_patch::*;
 pub(crate) use dispatch_pe::*;
 pub(crate) use dispatch_runtime::*;

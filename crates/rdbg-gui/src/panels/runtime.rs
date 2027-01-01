@@ -301,6 +301,7 @@ fn render_center_tab_body(ui: &mut egui::Ui, state: &mut GuiState, tab: CenterTa
     match tab {
         CenterTab::Disassembly => render_disasm_tab(ui, state),
         CenterTab::Cpu => render_cpu_tab(ui, state),
+        CenterTab::Emulate => render_emulate_tab(ui, state),
         CenterTab::Functions => render_functions_tab(ui, state),
         CenterTab::Decompiler => render_decompiler_tab(ui, state),
         CenterTab::Cfg => render_cfg_tab(ui, state),
@@ -327,6 +328,7 @@ pub fn render_center_panel(ui: &mut egui::Ui, state: &mut GuiState) {
     let tabs: Vec<(CenterTab, &'static str)> = [
         (CenterTab::Disassembly, "Disassembly"),
         (CenterTab::Cpu, "CPU"),
+        (CenterTab::Emulate, "Emulate"),
         (CenterTab::Functions, "Functions"),
         (CenterTab::Decompiler, "Decompiler"),
         (CenterTab::Cfg, "Control Flow"),

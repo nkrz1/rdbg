@@ -11,5 +11,6 @@ rdbg-pe = { path = "../rdbg-pe" }
 rdbg-disasm = { path = "../rdbg-disasm" }
 rdbg-decompiler = { path = "../rdbg-decompiler" }
 rdbg-win32 = { path = "../rdbg-win32" }
+rdbg-emu = { path = "../rdbg-emu" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

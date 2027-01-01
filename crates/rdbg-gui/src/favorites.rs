@@ -30,6 +30,7 @@ pub fn center_tab_key(tab: CenterTab) -> &'static str {
     match tab {
         CenterTab::Disassembly => "disassembly",
         CenterTab::Cpu => "cpu",
+        CenterTab::Emulate => "emulate",
         CenterTab::Functions => "functions",
         CenterTab::Decompiler => "decompiler",
         CenterTab::Cfg => "cfg",
@@ -55,6 +56,7 @@ pub fn center_tab_from_key(key: &str) -> Option<CenterTab> {
     let tab = match key.trim().to_ascii_lowercase().as_str() {
         "disassembly" | "disasm" => CenterTab::Disassembly,
         "cpu" => CenterTab::Cpu,
+        "emulate" | "emu" => CenterTab::Emulate,
         "functions" | "funcs" => CenterTab::Functions,
         "decompiler" | "decompile" => CenterTab::Decompiler,
         "cfg" | "controlflow" => CenterTab::Cfg,
@@ -82,6 +84,7 @@ pub fn center_tab_label(tab: CenterTab) -> &'static str {
     match tab {
         CenterTab::Disassembly => "Disassembly",
         CenterTab::Cpu => "CPU",
+        CenterTab::Emulate => "Emulate",
         CenterTab::Functions => "Functions",
         CenterTab::Decompiler => "Decompiler",
         CenterTab::Cfg => "Control Flow",
@@ -239,9 +242,10 @@ pub fn save_favorites(favorites: &[Favorite]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const CENTER_TABS: [CenterTab; 20] = [
+    const CENTER_TABS: [CenterTab; 21] = [
         CenterTab::Disassembly,
         CenterTab::Cpu,
+        CenterTab::Emulate,
         CenterTab::Functions,
         CenterTab::Decompiler,
         CenterTab::Cfg,

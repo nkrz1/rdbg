@@ -334,10 +334,16 @@ pub fn list_tools() -> Vec<McpToolDef> {
         })),
         tool("debug_pdb", "Download (Microsoft symbol server) and load the PDB for the current PE: download, load", json!({
             "type": "object",
+            "properties": { "action": { "type": "string" }, "path": { "type": "string" }, "pdb_path": { "type": "string" } }
+        })),
+        tool("debug_emulate", "Emulate an x64 code region with the local x64emu engine on static PE or live memory: instruction trace, registers, flags and local memory writes (writes stay in an overlay, imports and Windows APIs are not emulated)", json!({
+            "type": "object",
             "properties": {
-                "action": { "type": "string" },
-                "path": { "type": "string" },
-                "pdb_path": { "type": "string" }
+                "start": { "type": "string" },
+                "stop": { "type": "string" },
+                "max_instructions": { "type": "integer" },
+                "trace": { "type": "boolean" },
+                "trace_limit": { "type": "integer" }
             }
         })),
     ]
@@ -411,6 +417,7 @@ mod tests {
         "debug_thread",
         "debug_module",
         "debug_pdb",
+        "debug_emulate",
     ];
 
     #[test]

@@ -155,6 +155,7 @@ fn main() {
             let va = parse_va_arg(&pe, args.get(3));
             cmd_decompile(&pe, va);
         }
+        "emulate" => cmd_emulate(&pe, &args[3..]),
         "rop" => {
             let max_insns = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
             cmd_rop(&pe, max_insns);
@@ -179,6 +180,7 @@ fn print_usage() {
     eprintln!("rdbg v{} - Static & Live Windows Debugger", env!("CARGO_PKG_VERSION"));
     eprintln!("Static:");
     eprintln!("  rdbg info|flags|sections|imports|exports|strings|iocs|hex|disasm|decompile|rop|magic <file>");
+    eprintln!("  rdbg emulate <file> [start] [stop] [max_instructions]   (x64emu instruction emulation)");
     eprintln!("  rdbg bindiff <old_pe> <new_pe>");
     eprintln!("  rdbg patch-apply <file> <patch.1337> <out_file>");
     eprintln!("Live & MCP:");
@@ -1734,6 +1736,33 @@ fn known_pe_symbols(
             )
         })
         .collect()
+}
+
+fn cmd_emulate(pe: &PeImage, args: &[String]) {
+    let mut state = McpEngineState::default();
+    state.pe = Some(pe.clone());
+    let mut payload = serde_json::Map::new();
+    if let Some(start) = args.first() {
+        payload.insert("start".into(), serde_json::json!(start));
+    }
+    if let Some(stop) = args.get(1) {
+        payload.insert("stop".into(), serde_json::json!(stop));
+    }
+    if let Some(max) = args.get(2).and_then(|s| s.parse::<u64>().ok()) {
+        payload.insert("max_instructions".into(), serde_json::json!(max));
+    }
+    let value = rdbg_mcp::call_tool(
+        &mut state,
+        "debug_emulate",
+        &serde_json::Value::Object(payload),
+    );
+    let is_error = value["isError"].as_bool().unwrap_or(false);
+    let text = value["content"][0]["text"].as_str().unwrap_or("");
+    if is_error {
+        eprintln!("emulate error: {text}");
+        process::exit(1);
+    }
+    println!("{text}");
 }
 
 fn cmd_decompile(pe: &PeImage, va: u64) {

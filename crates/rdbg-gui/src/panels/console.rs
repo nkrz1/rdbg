@@ -24,6 +24,53 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
         settings::run_shortcuts_command(state, head, rest);
         return;
     }
+    if head == "emulate" {
+        let mut args = serde_json::Map::new();
+        let positional: Vec<&str> = rest
+            .split_whitespace()
+            .filter(|token| !token.contains('='))
+            .collect();
+        if let Some(value) = positional.first() {
+            args.insert("start".into(), serde_json::json!(value));
+        }
+        if let Some(value) = positional.get(1) {
+            args.insert("stop".into(), serde_json::json!(value));
+        }
+        if let Some(value) = positional.get(2).and_then(|v| v.parse::<u64>().ok()) {
+            args.insert("max_instructions".into(), serde_json::json!(value));
+        }
+        for token in rest.split_whitespace() {
+            if let Some(value) = token.strip_prefix("trace=") {
+                let enabled = !matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "false");
+                args.insert("trace".into(), serde_json::json!(enabled));
+            } else if let Some(value) = token.strip_prefix("limit=") {
+                if let Ok(value) = value.parse::<u64>() {
+                    args.insert("trace_limit".into(), serde_json::json!(value));
+                }
+            }
+        }
+        submit_mcp_call(
+            state,
+            "debug_emulate",
+            serde_json::Value::Object(args),
+            |state, is_err, text| {
+                state.center_tab = CenterTab::Emulate;
+                state.main_open = true;
+                state.emu_message = text.to_string();
+                for line in text.lines().take(60) {
+                    push_log(
+                        state,
+                        if is_err {
+                            format!("emulate failed: {line}")
+                        } else {
+                            line.to_string()
+                        },
+                    );
+                }
+            },
+        );
+        return;
+    }
     if matches!(head, "project" | "proj") {
         run_project_command(state, rest);
         return;
@@ -703,6 +750,7 @@ pub(crate) fn center_tab_key(tab: CenterTab) -> &'static str {
     match tab {
         CenterTab::Disassembly => "tab.disassembly",
         CenterTab::Cpu => "tab.cpu",
+        CenterTab::Emulate => "tab.emulate",
         CenterTab::Functions => "tab.functions",
         CenterTab::Decompiler => "tab.decompiler",
         CenterTab::Cfg => "tab.cfg",

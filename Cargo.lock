@@ -2495,6 +2495,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdbg-emu"
+version = "0.2.0"
+dependencies = [
+ "rdbg-core",
+]
+
+[[package]]
 name = "rdbg-fuzz"
 version = "0.2.0"
 dependencies = [
@@ -2511,6 +2518,7 @@ dependencies = [
  "rdbg-core",
  "rdbg-decompiler",
  "rdbg-disasm",
+ "rdbg-emu",
  "rdbg-mcp",
  "rdbg-pe",
  "rdbg-win32",
@@ -2539,6 +2547,7 @@ dependencies = [
  "rdbg-core",
  "rdbg-decompiler",
  "rdbg-disasm",
+ "rdbg-emu",
  "rdbg-pe",
  "rdbg-win32",
  "serde",

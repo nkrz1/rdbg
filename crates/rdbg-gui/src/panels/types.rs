@@ -4,6 +4,7 @@ use super::*;
 pub enum CenterTab {
     Disassembly,
     Cpu,
+    Emulate,
     Functions,
     Decompiler,
     Cfg,
@@ -265,6 +266,12 @@ pub struct GuiState {
     pub selected_frame: Option<usize>,
     pub bookmark_edit: Option<(Address, String, String)>,
     pub shortcuts_revision: u64,
+    pub emu_start: String,
+    pub emu_stop: String,
+    pub emu_max: String,
+    pub emu_trace_limit: String,
+    pub emu_trace: bool,
+    pub emu_message: String,
 }
 
 impl Default for GuiState {
@@ -397,6 +404,12 @@ impl Default for GuiState {
             selected_frame: None,
             bookmark_edit: None,
             shortcuts_revision: 0,
+            emu_start: String::new(),
+            emu_stop: String::new(),
+            emu_max: String::from("100000"),
+            emu_trace_limit: String::from("2000"),
+            emu_trace: true,
+            emu_message: String::new(),
         }
     }
 }

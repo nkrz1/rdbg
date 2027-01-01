@@ -1,0 +1,9 @@
+[package]
+name = "rdbg-emu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Execution emulation bridge to the x64emu engine for rdbg static and live memory."
+
+[dependencies]
+rdbg-core = { path = "../rdbg-core" }

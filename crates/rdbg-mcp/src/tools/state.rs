@@ -159,6 +159,7 @@ pub struct McpEngineState {
     pub project: Option<rdbg_core::project::Project>,
     pub project_path: Option<String>,
     pub project_autosave: bool,
+    pub emulation: Option<rdbg_emu::EmulationResult>,
 }
 
 impl McpEngineState {

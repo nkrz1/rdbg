@@ -13,6 +13,7 @@ members = [
     "crates/rdbg-gui-runtime",
     "crates/rdbg-fuzz",
     "crates/rdbg-testbin",
+    "crates/rdbg-emu",
 ]
 
 [workspace.package]

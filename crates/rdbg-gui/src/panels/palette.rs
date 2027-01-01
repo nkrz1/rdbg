@@ -68,9 +68,10 @@ pub(crate) fn render_shortcuts_dialog(ctx: &egui::Context, state: &mut GuiState)
     }
 }
 
-const ALL_CENTER_TABS: [CenterTab; 20] = [
+const ALL_CENTER_TABS: [CenterTab; 21] = [
     CenterTab::Disassembly,
     CenterTab::Cpu,
+    CenterTab::Emulate,
     CenterTab::Functions,
     CenterTab::Decompiler,
     CenterTab::Cfg,
