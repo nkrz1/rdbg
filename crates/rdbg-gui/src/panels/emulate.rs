@@ -354,11 +354,11 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     }
 }
 
-fn execute_emulate_call(state: &mut GuiState, args: serde_json::Value) -> (bool, String) {
+pub(crate) fn execute_emulate_call(state: &mut GuiState, args: serde_json::Value) -> (bool, String) {
     let outcome = {
         let mcp = mcp_arc(state);
         let mut guard = lock_mcp(&mcp);
-        rdbg_mcp::call_tool(&mut guard, "debug_emulate", &args)
+        rdbg_mcp::call_tool_local(&mut guard, "debug_emulate", &args)
     };
     let is_error = outcome["isError"].as_bool().unwrap_or(false);
     let text = outcome["content"][0]["text"].as_str().unwrap_or("").to_string();

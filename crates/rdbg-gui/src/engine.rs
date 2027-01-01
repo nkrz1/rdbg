@@ -397,10 +397,7 @@ fn execute_job(
         } => {
             let result = {
                 let mut guard = lock_shared(shared);
-                let before = guard.activity.last_sequence();
-                let result = rdbg_mcp::call_tool(&mut guard, &tool, &args);
-                guard.activity.remove_after(before);
-                result
+                rdbg_mcp::call_tool_local(&mut guard, &tool, &args)
             };
             let is_err = result
                 .get("isError")

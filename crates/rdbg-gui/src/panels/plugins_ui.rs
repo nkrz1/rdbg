@@ -688,10 +688,7 @@ pub(crate) fn run_mcp_call(state: &mut GuiState, tool: &str, args: &serde_json::
     let result = {
         let mcp = mcp_arc(state);
         let mut guard = lock_mcp(&mcp);
-        let before = guard.activity.last_sequence();
-        let result = rdbg_mcp::call_tool(&mut guard, tool, args);
-        guard.activity.remove_after(before);
-        result
+        rdbg_mcp::call_tool_local(&mut guard, tool, args)
     };
     let is_err = result
         .get("isError")

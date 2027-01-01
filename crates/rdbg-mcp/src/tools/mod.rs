@@ -46,7 +46,7 @@ mod state;
 pub use bindiff::{
     diff_pe_files, diff_pe_images, format_bin_diff, BinDiff, FunctionDiff, FunctionDiffKind,
 };
-pub use dispatch::call_tool;
+pub use dispatch::{call_tool, call_tool_local};
 pub use schema::list_tools;
 pub use state::{
     address_translation, apply_address_translation, discover_pe_functions, pe_static_address,

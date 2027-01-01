@@ -2,6 +2,17 @@ use super::*;
 
 pub fn call_tool(state: &mut McpEngineState, name: &str, args: &Value) -> Value {
     let sequence = state.activity.begin(name, args);
+    let (is_error, value, summary) = run_tool(state, name, args);
+    state.activity.finish(sequence, is_error, summary);
+    value
+}
+
+/// Runs a tool for a GUI-originated action without recording AI activity.
+pub fn call_tool_local(state: &mut McpEngineState, name: &str, args: &Value) -> Value {
+    run_tool(state, name, args).1
+}
+
+fn run_tool(state: &mut McpEngineState, name: &str, args: &Value) -> (bool, Value, String) {
     let outcome = dispatch_tool(state, name, args);
     if outcome.is_ok() {
         crate::project::autosave_after_tool(state, name);
@@ -10,11 +21,11 @@ pub fn call_tool(state: &mut McpEngineState, name: &str, args: &Value) -> Value 
         Ok(text) => (false, summarize_text(text, 160)),
         Err(err) => (true, summarize_text(err, 160)),
     };
-    state.activity.finish(sequence, is_error, summary);
-    match outcome {
+    let value = match outcome {
         Ok(text) => mcp_tool_result(text, false),
         Err(err) => mcp_tool_result(err, true),
-    }
+    };
+    (is_error, value, summary)
 }
 
 
@@ -149,6 +160,14 @@ mod tests {
         );
         assert_eq!(bad["isError"], true);
         assert_eq!(state.fonts_revision, 1);
+    }
+
+    #[test]
+    fn call_tool_local_does_not_record_activity() {
+        let mut state = McpEngineState::default();
+        let result = call_tool_local(&mut state, "missing_tool", &json!({}));
+        assert_eq!(result["isError"], true);
+        assert!(state.activity.entries().is_empty());
     }
 
     #[test]

@@ -549,6 +549,18 @@
     }
 
     #[test]
+    fn gui_emulate_actions_do_not_record_ai_activity() {
+        let mut state = loaded_state("notepad.exe");
+        let out = run_cmd(&mut state, "emulate 0x140001000 0x140001020 3");
+        assert!(out.contains("emulate start="), "emulate output:\n{out}");
+        execute_emulate_call(&mut state, serde_json::json!({ "action": "step" }));
+        assert!(!state.console_log.join("\n").contains("[AI]"));
+        let mcp = mcp_arc(&state);
+        let entries = lock_mcp(&mcp).activity.entries();
+        assert!(entries.is_empty(), "unexpected activity: {entries:?}");
+    }
+
+    #[test]
     fn push_error_log_uses_error_prefix() {
         let mut state = GuiState::default();
         state.console_log.clear();
