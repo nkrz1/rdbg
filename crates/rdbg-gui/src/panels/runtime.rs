@@ -2719,7 +2719,11 @@ pub fn render_bottom_panel(ui: &mut egui::Ui, state: &mut GuiState) {
                 .max_height(120.0)
                 .show(ui, |ui| {
                     for line in &state.console_log {
-                        ui.label(egui::RichText::new(line).monospace());
+                        let mut rich = egui::RichText::new(line).monospace();
+                        if line.starts_with(ERROR_LOG_PREFIX) {
+                            rich = rich.color(theme::red()).strong();
+                        }
+                        ui.label(rich);
                     }
                 });
             ui.horizontal(|ui| {

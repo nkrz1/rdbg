@@ -98,6 +98,9 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
                 },
             );
         }
+        if let Some(error) = emulation_error_text(&text, is_error) {
+            push_error_log(state, error);
+        }
     }
 
     if !state.emu_message.is_empty() {
@@ -111,15 +114,23 @@ pub(crate) fn render_emulate_tab(ui: &mut egui::Ui, state: &mut GuiState) {
     }
     ui.separator();
 
-    let result = {
+    let (result, failure) = {
         let mcp = mcp_arc(state);
         let guard = lock_mcp(&mcp);
-        guard.emulation.clone()
+        (guard.emulation.clone(), guard.emulation_error.clone())
     };
     let Some(result) = result else {
         ui.label(egui::RichText::new("No emulation result yet.").weak());
         return;
     };
+    if let Some(message) = &failure {
+        ui.label(
+            egui::RichText::new(message)
+                .monospace()
+                .strong()
+                .color(theme::red()),
+        );
+    }
 
     let mut nav: Option<Address> = None;
     ui.horizontal_wrapped(|ui| {

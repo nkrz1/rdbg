@@ -41,6 +41,10 @@ impl StopReason {
             Self::NullRip => "NULL_RIP",
         }
     }
+
+    pub fn is_failure(self) -> bool {
+        matches!(self, Self::Fault | Self::Memory | Self::NullRip)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +94,7 @@ pub struct EmulationResult {
     pub fault_is_write: bool,
     pub trace: Vec<EmulationStep>,
     pub writes: Vec<MemoryWrite>,
+    pub fault_bytes: Vec<u8>,
     pub start: Address,
     pub stop: Address,
 }
@@ -272,6 +277,13 @@ pub fn emulate(source: &dyn MemorySource, config: &EmulationConfig) -> Result<Em
     let stop_reason = StopReason::from_code(raw.reason)
         .ok_or_else(|| RdbgError::Unsupported(format!("unknown emulator stop reason {}", raw.reason)))?;
     let fault_address = (stop_reason == StopReason::Memory).then_some(raw.fault_address);
+    let mut fault_bytes = Vec::new();
+    if stop_reason.is_failure() {
+        let mut buf = [0u8; 15];
+        if ctx.read(raw.cpu.rip, &mut buf) {
+            fault_bytes = buf.to_vec();
+        }
+    }
     Ok(EmulationResult {
         stop_reason,
         executed: raw.executed,
@@ -281,6 +293,7 @@ pub fn emulate(source: &dyn MemorySource, config: &EmulationConfig) -> Result<Em
         fault_is_write: raw.fault_is_write != 0,
         trace: ctx.trace,
         writes: ctx.overlay.writes,
+        fault_bytes,
         start: config.start,
         stop: config.stop,
     })
@@ -313,6 +326,41 @@ pub const REGISTER_NAMES: [&str; 16] = [
     "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
     "r13", "r14", "r15",
 ];
+
+fn format_bytes_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn format_emulation_failure(
+    result: &EmulationResult,
+    instruction_text: Option<&str>,
+) -> Option<String> {
+    let rip = result.cpu.rip;
+    let bytes = format_bytes_hex(&result.fault_bytes);
+    let instruction = match (bytes.is_empty(), instruction_text) {
+        (true, _) => String::new(),
+        (false, Some(text)) if !text.is_empty() => format!(" [{bytes}] ({text})"),
+        (false, _) => format!(" [{bytes}]"),
+    };
+    match result.stop_reason {
+        StopReason::Fault => Some(format!(
+            "Emulation failed: instruction not supported by x64emu or invalid at 0x{rip:x}{instruction}"
+        )),
+        StopReason::Memory => Some(format!(
+            "Emulation failed: memory {} refused at 0x{:x} while executing 0x{rip:x}{instruction}",
+            if result.fault_is_write { "write" } else { "read" },
+            result.fault_address.unwrap_or(0)
+        )),
+        StopReason::NullRip => Some(String::from(
+            "Emulation failed: RIP is 0 (call or jump to address 0)",
+        )),
+        StopReason::Address | StopReason::Budget => None,
+    }
+}
 
 pub fn format_emulation_report(result: &EmulationResult, trace_limit: usize) -> Vec<String> {
     let mut lines = Vec::new();
@@ -546,6 +594,35 @@ mod tests {
         assert_eq!(state.gpr[15], 15);
         assert_eq!(state.rip, 0x1000);
         assert_eq!(state.rflags, 0x202);
+    }
+
+    #[test]
+    fn failure_message_describes_unsupported_instruction() {
+        // ud2 is not handled by the emulator
+        let mem = blob(&[0x0f, 0x0b]);
+        let mut config = EmulationConfig::default();
+        config.start = 0x1000_0000;
+        let result = emulate(&mem, &config).unwrap();
+        let message = format_emulation_failure(&result, Some("ud2")).unwrap();
+        assert!(message.contains("Emulation failed"), "{message}");
+        assert!(message.contains("0x10000000"), "{message}");
+        assert!(message.contains("0f 0b"), "{message}");
+        assert!(message.contains("ud2"), "{message}");
+    }
+
+    #[test]
+    fn failure_message_is_none_for_budget_and_address() {
+        let mem = blob(&[0x90, 0x90]);
+        let mut config = EmulationConfig::default();
+        config.start = 0x1000_0000;
+        config.max_instructions = 1;
+        let result = emulate(&mem, &config).unwrap();
+        assert!(format_emulation_failure(&result, None).is_none());
+        config.max_instructions = 10;
+        config.stop = 0x1000_0002;
+        let result = emulate(&mem, &config).unwrap();
+        assert_eq!(result.stop_reason, StopReason::Address);
+        assert!(format_emulation_failure(&result, None).is_none());
     }
 
     #[test]

@@ -535,6 +535,28 @@
     }
 
     #[test]
+    fn emulation_error_text_extracts_failure_line() {
+        let text = "emulate start=0x1000\nEmulation failed: instruction not supported by x64emu at 0x1000\nregisters rip=0x1000";
+        assert_eq!(
+            emulation_error_text(text, false).as_deref(),
+            Some("Emulation failed: instruction not supported by x64emu at 0x1000")
+        );
+        assert_eq!(emulation_error_text("emulate start=0x1000\nregisters", false), None);
+        assert_eq!(
+            emulation_error_text("bad args", true).as_deref(),
+            Some("emulate failed: bad args")
+        );
+    }
+
+    #[test]
+    fn push_error_log_uses_error_prefix() {
+        let mut state = GuiState::default();
+        state.console_log.clear();
+        push_error_log(&mut state, "boom".into());
+        assert_eq!(state.console_log, vec![format!("{ERROR_LOG_PREFIX}boom")]);
+    }
+
+    #[test]
     fn pdb_prompt_accepts_absolute_existing_pdb() {
         let dir = std::env::temp_dir().join(format!("rdbg_gui_pdb_abs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

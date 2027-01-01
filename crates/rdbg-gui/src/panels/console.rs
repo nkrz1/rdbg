@@ -67,6 +67,9 @@ pub(crate) fn execute_console_cmd(state: &mut GuiState, cmd: &str) {
                         },
                     );
                 }
+                if let Some(error) = emulation_error_text(text, is_err) {
+                    push_error_log(state, error);
+                }
             },
         );
         return;
@@ -726,12 +729,28 @@ pub(crate) fn reset_view_after_live_session(state: &mut GuiState) {
     }
 }
 
+pub(crate) const ERROR_LOG_PREFIX: &str = "\u{2716} ";
+
 pub(crate) fn push_log(state: &mut GuiState, message: String) {
     state.console_log.push(message);
     if state.console_log.len() > 1000 {
         let excess = state.console_log.len() - 1000;
         state.console_log.drain(0..excess);
     }
+}
+
+pub(crate) fn push_error_log(state: &mut GuiState, message: String) {
+    push_log(state, format!("{ERROR_LOG_PREFIX}{message}"));
+}
+
+pub(crate) fn emulation_error_text(text: &str, is_err: bool) -> Option<String> {
+    if is_err {
+        let first = text.lines().next().unwrap_or("emulation failed").trim();
+        return Some(format!("emulate failed: {first}"));
+    }
+    text.lines()
+        .find(|line| line.starts_with("Emulation failed:"))
+        .map(str::to_string)
 }
 
 pub(crate) fn log_once(state: &mut GuiState, key: &'static str, sig: String, message: String) {

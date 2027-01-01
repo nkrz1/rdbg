@@ -160,6 +160,7 @@ pub struct McpEngineState {
     pub project_path: Option<String>,
     pub project_autosave: bool,
     pub emulation: Option<rdbg_emu::EmulationResult>,
+    pub emulation_error: Option<String>,
 }
 
 impl McpEngineState {

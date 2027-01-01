@@ -57,7 +57,7 @@ pub(crate) fn emulation_action(
         .unwrap_or(DEFAULT_TRACE_LIMIT)
         .min(rdbg_emu::MAX_TRACE_LIMIT);
 
-    let (result, effective_trace_limit) = {
+    let (result, effective_trace_limit, failure_line) = {
         let (source, arch, default_start) = active_source(state)?;
         if arch != Arch::X64 {
             return Err(String::from("emulation supports x64 code only"));
@@ -85,11 +85,29 @@ pub(crate) fn emulation_action(
             initial,
         };
         let result = rdbg_emu::emulate(source.as_ref(), &config).map_err(|e| e.to_string())?;
-        (result, trace_limit)
+        let failure_line = if result.stop_reason.is_failure() {
+            let instruction_text = rdbg_disasm::disassemble_slice(
+                Arch::X64,
+                result.cpu.rip,
+                &result.fault_bytes,
+                1,
+            )
+            .into_iter()
+            .next()
+            .map(|insn| insn.text);
+            rdbg_emu::format_emulation_failure(&result, instruction_text.as_deref())
+        } else {
+            None
+        };
+        (result, trace_limit, failure_line)
     };
-    let report = rdbg_emu::format_emulation_report(&result, effective_trace_limit.min(200));
+    let mut lines = rdbg_emu::format_emulation_report(&result, effective_trace_limit.min(200));
+    if let Some(failure) = &failure_line {
+        lines.insert(1.min(lines.len()), failure.clone());
+    }
+    state.emulation_error = failure_line;
     state.emulation = Some(result);
-    Ok(report.join("\n"))
+    Ok(lines.join("\n"))
 }
 
 #[cfg(test)]

@@ -426,7 +426,11 @@ pub(crate) fn render_script_tab(ui: &mut egui::Ui, state: &mut GuiState) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for line in &state.console_log {
-                ui.label(egui::RichText::new(line).monospace().size(12.0));
+                let mut rich = egui::RichText::new(line).monospace().size(12.0);
+                if line.starts_with(ERROR_LOG_PREFIX) {
+                    rich = rich.color(theme::red()).strong();
+                }
+                ui.label(rich);
             }
         });
 }
